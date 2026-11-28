@@ -340,11 +340,15 @@ pub struct ViewArgs {
         long,
         value_name = "LIGAND:RECEPTOR",
         help_heading = "Ligand-receptor pairs (pinto lra)",
-        help = "Colour cells by an lra pair: senders, exposure, competence (--png/--pdf)",
+        help = "Colour cells by an lra pair, or several together (L1:R1,L2:R2) (--png/--pdf)",
         long_help = "Colour cells by a ligand-receptor pair of the run's lra table\n\
                      (pinto lra): senders (cells carrying the ligand), and receivers by\n\
                      exposed or not (contact exposure above the table's threshold) and\n\
-                     receptor-competent or not, computed as lra computes them. In the\n\
+                     receptor-competent or not, computed as lra computes them. Several\n\
+                     pairs (at most 10, comma-separated) are drawn together: each responder\n\
+                     in the colour of the pair it is most exposed to (by exposure\n\
+                     quantile), and with --edges each link in the colour of the pair it\n\
+                     carries most (share times the responder's quantile). In the\n\
                      terminal, I opens the pair list instead."
     )]
     pub pair: Option<Box<str>>,

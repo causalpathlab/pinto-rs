@@ -10,7 +10,7 @@
 use super::super::gene::GeneMap;
 use super::super::lra::{
     change, lra_command, lra_table, probability_text, type_heat, Filter, LraView, PairShow,
-    TableRef, TypeFocus,
+    TableRef, TypeFocus, MOST_PAIRS,
 };
 use super::super::render::Style;
 use super::super::{curve, Level, StillPair};
@@ -26,6 +26,8 @@ use ratatui::text::{Line, Span};
 use ratatui::DefaultTerminal;
 use std::path::{Path, PathBuf};
 
+mod panel;
+
 pub const LRA_HELP: &[&str] = &[
     " ↑ ↓ pair  o sort  / genes",
     " space/m mark  M mark all shown",
@@ -33,6 +35,7 @@ pub const LRA_HELP: &[&str] = &[
     " T next table  e exposure  X stop",
     " c curve, types, none under the map",
     " y links of the next type pair",
+    " v the marked pairs together, or one",
     " s save  z/Z zoom  ? all keys",
     " I or Esc leave the pairs",
 ];
@@ -222,6 +225,7 @@ impl App<'_> {
                 self.need_map = true;
             }
             KeyCode::Char('y') => self.next_type_pair(),
+            KeyCode::Char('v') => self.toggle_together(),
             _ => return Ok(false),
         }
         Ok(true)
@@ -349,8 +353,11 @@ impl App<'_> {
         }
         let (base, level) = (self.base, self.cur);
         let Some(v) = self.lra.as_mut() else { return };
-        if let Err(e) = v.on_map(base, level) {
-            self.fail(format!("cannot draw the pair: {e:#}"));
+        match v.draw_map(base, level) {
+            // drawn together, the marks still to make: said, not a popup
+            Err(e) if v.together => self.status = format!("{e:#}"),
+            Err(e) => self.fail(format!("cannot draw the pair: {e:#}")),
+            Ok(()) => {}
         }
         self.need_map = true;
     }
@@ -373,7 +380,17 @@ impl App<'_> {
             "{name} {}; {n} marked: {RUN_KEY} runs pinto lra --only on them",
             if on { "marked" } else { "unmarked" }
         );
+        self.marks_changed();
+    }
+
+    /// After the marks changed: the panel, and the map when it draws the
+    /// marked pairs together.
+    fn marks_changed(&mut self) {
         self.need_panel = true;
+        if self.lra.as_ref().is_some_and(|v| v.together) {
+            self.pair_pending = true;
+            self.need_map = true;
+        }
     }
 
     /// `M`: mark every pair the filter shows, or, all marked already, unmark
@@ -395,7 +412,24 @@ impl App<'_> {
             if on { "marked" } else { "unmarked" },
             names.len()
         );
-        self.need_panel = true;
+        self.marks_changed();
+    }
+
+    /// `v`: the marked pairs together on the map, each link in the colour of
+    /// the pair it carries most of; again, the selected pair alone.
+    fn toggle_together(&mut self) {
+        let v = self.lra.as_mut().expect("checked");
+        v.together = !v.together;
+        self.status = if v.together {
+            format!(
+                "the {} marked pairs together (at most {MOST_PAIRS}): v for one",
+                v.marked_rows().len()
+            )
+        } else {
+            "the selected pair".into()
+        };
+        self.pair_pending = true;
+        self.need_map = true;
     }
 
     /// `T`: the next table, the full one and each subset in turn.
@@ -429,10 +463,7 @@ impl App<'_> {
     /// pair drawn.
     pub(super) fn lra_drawn(&self) -> Option<(&Level, Style<'static>, Option<&GeneMap>)> {
         let v = self.lra.as_ref().filter(|_| self.lra_on)?;
-        Some(
-            v.shown()?
-                .drawn(self.base, v.show, self.edges, self.point, self.look),
-        )
+        v.map_drawn(self.base, self.edges, self.point, self.look)
     }
 
     /// Whether a chart of the selected pair is under the map: its curve, or
@@ -528,267 +559,11 @@ impl App<'_> {
     /// The pair the map draws, as the export's redraw command names it.
     pub(super) fn still_pair(&self, curve: bool) -> Option<StillPair<'_>> {
         let v = self.lra.as_ref().filter(|_| self.lra_on)?;
-        v.shown()?;
+        // the selected pair is drawn when the map draws it alone
+        if !(v.together && !curve) {
+            v.shown()?;
+        }
         v.still_pair(curve)
-    }
-
-    // * The panel
-
-    /// The layer's panel: the table, the filter, the pairs (each
-    /// clickable), the selected pair's row, the map's key, and the job.
-    pub(super) fn lra_lines(&self, room: usize) -> Vec<(Line<'static>, Option<Pick>)> {
-        let (bold, dim) = (style::bold(), style::dim());
-        let width = usize::from(self.side.width).saturating_sub(2).max(20);
-        let mut out: Vec<(Line<'static>, Option<Pick>)> = vec![(Line::raw(""), None)];
-        let job: Vec<(Line<'static>, Option<Pick>)> = self
-            .lra_job
-            .iter()
-            .flat_map(|j| {
-                [
-                    (
-                        Line::styled(
-                            format!(
-                                " {}  X stops",
-                                style::middle(&j.what, width.saturating_sub(10))
-                            ),
-                            bold,
-                        ),
-                        None,
-                    ),
-                    (Line::raw(format!(" {}", j.queue.row(0, width))), None),
-                ]
-            })
-            .collect();
-        let Some(v) = self.lra.as_ref() else {
-            out.push((Line::styled(" ligand-receptor pairs", bold), None));
-            out.push((Line::raw(" no lra table for this run"), None));
-            out.push((
-                Line::styled(
-                    format!(" {RUN_KEY} runs pinto lra on it (contact effect)"),
-                    dim,
-                ),
-                None,
-            ));
-            out.extend(job);
-            return out;
-        };
-        let table = v.table();
-        let rows = &table.rows;
-        let subset = table.subset_fitted();
-        out.push((
-            Line::from(vec![
-                Span::styled(" pairs ", bold),
-                Span::raw(format!(
-                    "{} · {}",
-                    style::middle(&v.tables[v.at].label(), LABEL_WIDTH),
-                    rows.len()
-                )),
-                Span::styled(
-                    if v.tables.len() > 1 {
-                        format!("  T {}/{}", v.at + 1, v.tables.len())
-                    } else {
-                        String::new()
-                    },
-                    dim,
-                ),
-            ]),
-            None,
-        ));
-        if subset {
-            out.push((
-                Line::styled(" subset-fitted: coexpr lfdr within this subset", dim),
-                None,
-            ));
-        }
-        if !v.marked.is_empty() {
-            out.push((
-                Line::styled(
-                    format!(" {} marked  {RUN_KEY} runs them", v.marked.len()),
-                    dim,
-                ),
-                None,
-            ));
-        }
-        let filter = v.filter();
-        let search = match &self.lra_search {
-            Some(f) => format!("{}▏", f.text),
-            None if filter.search.is_empty() => "—".into(),
-            None => filter.search.clone(),
-        };
-        out.push((
-            Line::from(vec![
-                Span::styled(" sort ", dim),
-                Span::raw(filter.sort.name()),
-                Span::styled("  o   genes ", dim),
-                Span::raw(search),
-                Span::styled("  /", dim),
-            ]),
-            None,
-        ));
-
-        // The selected pair's lines, the key and the job: what the list
-        // leaves room for.
-        let mut tail: Vec<(Line<'static>, Option<Pick>)> = Vec::new();
-        if let Some(row) = v.selected_row() {
-            tail.push((Line::raw(""), None));
-            tail.push((
-                Line::from(vec![Span::styled(
-                    format!(" {} → {}", row.ligand, row.receptor),
-                    bold,
-                )]),
-                None,
-            ));
-            // Prose, wrapped between words to the panel, at most `most`
-            // lines, a cut marked.
-            let mut prose = |text: &str, style: TStyle, most: usize| {
-                let wrapped = legume_tui::cli::wrap(text, width);
-                let lines: Vec<&str> = wrapped.lines().collect();
-                for (k, l) in lines.iter().take(most).enumerate() {
-                    let cut = k + 1 == most && lines.len() > most;
-                    // A word longer than the panel is cut too.
-                    let l = if cut {
-                        style::short(&format!("{l}…"), width)
-                    } else {
-                        style::short(l, width)
-                    };
-                    tail.push((Line::styled(format!(" {l}"), style), None));
-                }
-            };
-            let plain = TStyle::default();
-            prose(&change(row), plain, 2);
-            let fitted_within = if subset { " (subset-fitted)" } else { "" };
-            prose(
-                &format!(
-                    "p {} · coexpr lfdr {}{fitted_within}",
-                    probability_text(row.effect_dr_p),
-                    probability_text(row.coexpr_lfdr)
-                ),
-                plain,
-                2,
-            );
-            if row.tau_top.is_finite() {
-                prose(
-                    &format!(
-                        "weighs τ {} most ({:.0}%)",
-                        tau_text(row.tau_top),
-                        100.0 * row.tau_top_weight
-                    ),
-                    plain,
-                    2,
-                );
-            }
-            prose(
-                &format!(
-                    "{} receivers · {} competent · {} exposed (τ {})",
-                    row.n_receivers,
-                    row.n_competent,
-                    row.n_exposed,
-                    tau_text(row.threshold)
-                ),
-                plain,
-                2,
-            );
-            // The effect against the control, signed, with its p.
-            if row.controls.iter().any(|c| c.p.is_finite()) {
-                let each: Vec<String> = CONTROLS
-                    .iter()
-                    .zip(&row.controls)
-                    .map(|(spec, c)| {
-                        let name = spec.short;
-                        if c.over.is_finite() && c.p.is_finite() {
-                            let pct = super::super::curve::pct(c.over);
-                            let change = percent_short(pct, pct, pct);
-                            format!("{name} {change} p {}", probability_text(c.p))
-                        } else {
-                            format!("{name} —")
-                        }
-                    })
-                    .collect();
-                prose(&format!("effect − control: {}", each.join(" · ")), plain, 3);
-            }
-            // The pair's own warnings in full.
-            prose(&row.warnings, dim, WHY_LINES);
-            match (v.shown(), v.show) {
-                (Some(on), PairShow::Classes) => {
-                    tail.push((Line::styled(" map  e: exposure", dim), None));
-                    for (name, colour, n) in on.legend() {
-                        tail.push((
-                            Line::from(vec![
-                                Span::raw(" "),
-                                Span::styled("██", TStyle::default().fg(rgb(colour))),
-                                Span::raw(format!(" {name:<21} {n:>7}")),
-                            ]),
-                            None,
-                        ));
-                    }
-                }
-                (Some(on), PairShow::Exposure) => {
-                    let ramp = super::super::render::Layer::Gene.ramp(self.base.theme());
-                    let exposure = on.exposure(self.base);
-                    let title = format!("{}  e: classes", exposure.title());
-                    for l in super::ramp_legend(ramp, &title, &exposure.top_label()) {
-                        tail.push((l, None));
-                    }
-                }
-                (None, _) => {}
-            }
-            if let Ok((_, types)) = v.shown_types() {
-                tail.push((Line::styled(" links by type: share  y: next", dim), None));
-                let focus = v.look.focus.as_ref();
-                for c in types.cells.iter().take(TYPE_LINES) {
-                    let at = focus == Some(&types.names_of(c));
-                    let label_w = width.saturating_sub(9).max(8);
-                    let label = style::middle(&types.label(c), label_w);
-                    let text = format!(" {label:<label_w$} {:>7.1}", c.share);
-                    tail.push((Line::styled(text, if at { bold } else { plain }), None));
-                }
-            }
-        }
-        tail.extend(job);
-
-        let shown = v.visible();
-        let fit = room.saturating_sub(out.len() + tail.len()).max(3);
-        // The window of the list that holds the cursor.
-        let first = style::first_row(self.lra_cursor, fit, shown.len());
-        for (k, &i) in shown.iter().enumerate().skip(first).take(fit) {
-            let r = &rows[i];
-            let at = v.selected == Some(i);
-            let mark = if v.marked.contains(&r.name()) {
-                "*"
-            } else {
-                " "
-            };
-            // The columns first, the name in what they leave of the line
-            // (`width + 1`, as the lines starting with a space).
-            let right = format!(
-                " {:>7} {:>7}",
-                percent_short(r.pct, r.pct_lo, r.pct_hi),
-                probability_text(r.effect_dr_p),
-            );
-            let name_w = (width + 1).saturating_sub(2 + right.chars().count()).max(8);
-            let name = style::middle(&r.name(), name_w);
-            let text = format!("{}{mark}{name:<name_w$}{right}", if at { "▸" } else { " " },);
-            let style = if at { bold } else { TStyle::default() };
-            out.push((Line::styled(text, style), Some(Pick::Pair(k))));
-        }
-        if shown.is_empty() {
-            out.push((Line::styled(" no pair matches", dim), None));
-        } else if shown.len() > fit {
-            out.push((
-                Line::styled(
-                    format!(
-                        " {}–{} of {}",
-                        first + 1,
-                        (first + fit).min(shown.len()),
-                        shown.len()
-                    ),
-                    dim,
-                ),
-                None,
-            ));
-        }
-        out.extend(tail);
-        out
     }
 
     // * Running lra
@@ -924,6 +699,3 @@ impl App<'_> {
         self.need_map = true;
     }
 }
-
-/// Type pairs the panel lists under the pair, the largest share first.
-const TYPE_LINES: usize = 5;

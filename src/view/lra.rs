@@ -13,9 +13,11 @@
 use super::color::{Rgb, Theme};
 use super::curve::Curve;
 
+use super::gene::GeneMap;
 use super::lupin::same_file;
-use super::Base;
+use super::render::Style;
 use super::StillPair;
+use super::{Base, FigureLook, Level};
 use crate::lr_activity::args::LraMethod;
 use crate::lr_activity::ligand_effect::link_cell_types::{type_pair_named, CellTypeLinks};
 use crate::lr_activity::ligand_effect::only;
@@ -26,10 +28,15 @@ use crate::util::metadata::{LraOptions, LraSubset};
 use std::path::{Path, PathBuf};
 
 mod on_map;
+mod together;
 pub mod type_heat;
+mod type_look;
 #[cfg(test)]
 pub(in crate::view) use on_map::pair_links;
 pub use on_map::{OnMap, Receivers, TypeCodes, NO_TYPE};
+pub use together::{Together, MOST_PAIRS};
+use type_look::focus_codes;
+pub use type_look::{TypeFocus, TypeLook, NO_CELL_TYPES};
 
 /// Pairs drawn kept, the newest; one drawn again after that is redrawn.
 const DRAWN_KEPT: usize = 3;
@@ -337,6 +344,10 @@ pub struct Staged {
 /// A drawn pair's key: its name and threshold, and the receivers' options.
 type DrawnKey = (String, u64, LraOptions);
 
+/// The pairs drawn together: their names and thresholds, and the
+/// receivers' options.
+type TogetherKey = (Vec<(String, u64)>, LraOptions);
+
 /// The layer's state: which table, which pairs the list shows, the pair
 /// drawn and how, the pairs marked for a `--only` run, and what has been
 /// read and drawn so far.
@@ -359,6 +370,10 @@ pub struct LraView {
     pub receivers: Option<Receivers>,
     /// The last pairs drawn, the newest last.
     drawn: Vec<(DrawnKey, OnMap)>,
+    /// Whether the map draws the marked pairs together, not the selected one.
+    pub together: bool,
+    /// The marked pairs as last drawn together.
+    together_drawn: Option<(TogetherKey, Together)>,
     /// How the pairs' links are read by cell type.
     pub look: TypeLook,
 }
@@ -381,6 +396,8 @@ impl LraView {
             receivers: None,
             drawn: Vec::new(),
             look: TypeLook::default(),
+            together: false,
+            together_drawn: None,
         };
         let first = v.stage(Which::At(0))?;
         v.commit(first);
@@ -605,6 +622,10 @@ impl LraView {
     /// The selected pair as drawn, with its links by cell type; why not
     /// when it has none.
     pub fn shown_types(&self) -> anyhow::Result<(&OnMap, &CellTypeLinks)> {
+        anyhow::ensure!(
+            !self.together,
+            "links by cell type are one pair's: v (over MCP, together: false) draws it alone"
+        );
         let on = self
             .shown()
             .ok_or_else(|| anyhow::anyhow!("no lra pair on the map"))?;
@@ -719,21 +740,123 @@ impl LraView {
         for (_, on) in &mut self.drawn {
             on.retheme(theme);
         }
+        if let Some((_, t)) = self.together_drawn.as_mut() {
+            t.retheme(theme);
+        }
+    }
+
+    /// Mark the pairs `names` names in the table shown.
+    pub fn mark_names(&mut self, names: &[&str]) -> anyhow::Result<()> {
+        for name in names {
+            let i = Self::resolve(self.table(), name)?
+                .ok_or_else(|| anyhow::anyhow!("a pair name, not \"\""))?;
+            let name = self.table().rows[i].name();
+            self.marked.insert(name);
+        }
+        Ok(())
+    }
+
+    /// The marked pairs of the table shown, in its order.
+    pub fn marked_rows(&self) -> Vec<PairRow> {
+        let rows = self.rows();
+        rows.iter()
+            .filter(|r| self.marked.contains(&r.name()))
+            .cloned()
+            .collect()
+    }
+
+    /// The key the marked pairs are drawn together under.
+    fn together_key(&self) -> TogetherKey {
+        let marked = self.rows().iter().filter_map(|r| {
+            let name = r.name();
+            self.marked
+                .contains(&name)
+                .then(|| (name, r.threshold.to_bits()))
+        });
+        (marked.collect(), self.drawn_options())
+    }
+
+    /// Draw the marked pairs together on level `level` when they are not
+    /// drawn so already, the receivers read first when they are not; pairs
+    /// read before on the same receivers are not read again.
+    pub fn draw_together(&mut self, base: &Base, level: usize) -> anyhow::Result<()> {
+        let key = self.together_key();
+        let rx_now = self.receivers.as_ref().filter(|rx| rx.options == key.1);
+        if let (Some((k, t)), Some(rx)) = (self.together_drawn.as_mut(), rx_now) {
+            if *k == key {
+                if t.level() != level {
+                    t.relevel(base, rx, level)?;
+                }
+                return Ok(());
+            }
+        }
+        if self.needs_receivers_for(&key.1) {
+            self.receivers = Some(Receivers::open(base, &key.1)?);
+            self.together_drawn = None;
+        }
+        let before = self.together_drawn.take().map(|(_, t)| t);
+        let rx = self.receivers.as_ref().expect("read above");
+        let t = Together::new(base, rx, &self.marked_rows(), level, before)?;
+        self.together_drawn = Some((key, t));
+        Ok(())
+    }
+
+    /// The marked pairs as drawn together already, without drawing them;
+    /// `None` unless the map draws pairs together.
+    pub fn together_shown(&self) -> Option<&Together> {
+        let (key, t) = self.together_drawn.as_ref().filter(|_| self.together)?;
+        (*key == self.together_key()).then_some(t)
+    }
+
+    /// Draw what the map shows: the marked pairs together, else the
+    /// selected pair.
+    pub fn draw_map(&mut self, base: &Base, level: usize) -> anyhow::Result<()> {
+        if self.together {
+            self.draw_together(base, level)
+        } else {
+            self.on_map(base, level).map(|_| ())
+        }
+    }
+
+    /// The level, style and feature map the map draws, as drawn already:
+    /// the marked pairs together, else the selected pair as `show` asks.
+    pub fn map_drawn(
+        &self,
+        base: &Base,
+        edges: bool,
+        point: f32,
+        look: FigureLook,
+    ) -> Option<(&Level, Style<'static>, Option<&GeneMap>)> {
+        if self.together {
+            let (level, style) = self.together_shown()?.drawn(base, edges, point, look);
+            return Some((level, style, None));
+        }
+        Some(self.shown()?.drawn(base, self.show, edges, point, look))
     }
 
     /// The selected pair as a still's redraw command names it: its table
     /// when that is not the run's first, and with `curve` its curve.
     pub fn still_pair(&self, curve: bool) -> Option<StillPair<'_>> {
-        let row = self.selected_row()?;
         let first = self.tables.first().map(|t| t.path.as_path());
         let at = self.tables.get(self.at).map(|t| t.path.as_path());
+        // the marked pairs together, as the map draws them, else the selected
+        // pair; nothing while they are to be drawn together but are not
+        let together = match self.together && !curve {
+            true => Some(self.together_shown()?),
+            false => None,
+        };
+        let name = match together {
+            Some(t) => t.names().join(","),
+            None => self.selected_row()?.name(),
+        };
         Some(StillPair {
-            name: row.name(),
+            name,
             show: self.show,
             table: at.filter(|&t| Some(t) != first),
             curve,
             cell_types: self.look.cell_types.as_deref(),
-            type_pair: self.look.focus_label(),
+            // a type pair leaves one pair's links
+            type_pair: self.look.focus_label().filter(|_| together.is_none()),
         })
     }
 
@@ -799,67 +922,4 @@ pub fn lra_table(prefix: &str, only: &[String], options: LraOptions) -> TableRef
         subset,
         options,
     }
-}
-
-/// A sender type → receiver type by name, kept across tables whose cell
-/// types differ: each pair resolves it on its own ([`focus_codes`]).
-pub type TypeFocus = (Box<str>, Box<str>);
-
-/// Why a pair's links cannot be read by cell type.
-pub const NO_CELL_TYPES: &str = "no cell types: the run has no lupin round and the table no \
-     --cell-types; give a cell-type table (--lra-cell-types; over MCP, view_lra cell_types)";
-
-/// How the pairs' links are read by cell type: the cell types given to the
-/// viewer in place of the tables' own, and the type pair the links are
-/// left to.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct TypeLook {
-    /// A `cell`, `cell_type` table.
-    pub cell_types: Option<String>,
-    pub focus: Option<TypeFocus>,
-}
-
-impl TypeLook {
-    /// A table's `options` as its receivers are read here: with the cell
-    /// types given to the viewer in place of the table's (runs keep the
-    /// table's own).
-    pub fn options_of(&self, table: &LraOptions) -> LraOptions {
-        let mut o = table.clone();
-        if let Some(f) = &self.cell_types {
-            o.cell_types = Some(f.clone());
-        }
-        o
-    }
-
-    /// This look with the cell types of `file` (checked to be there), or
-    /// the tables' own with `None`; another file lets the type pair go.
-    pub fn with_cell_types(mut self, file: Option<String>) -> anyhow::Result<Self> {
-        if let Some(f) = &file {
-            anyhow::ensure!(Path::new(f).is_file(), "cell types {f}: no such file");
-        }
-        if file != self.cell_types {
-            self.cell_types = file;
-            self.focus = None;
-        }
-        Ok(self)
-    }
-
-    /// The type pair the links are left to, `SENDER > RECEIVER`.
-    pub fn focus_label(&self) -> Option<String> {
-        let (s, r) = self.focus.as_ref()?;
-        Some(format!("{s} > {r}"))
-    }
-}
-
-/// `focus` by its types' codes in `names`; a type `names` lacks matches no
-/// cell, so no link is drawn. `None` without a focus or without types.
-fn focus_codes(focus: Option<&TypeFocus>, names: Option<&[Box<str>]>) -> Option<TypeCodes> {
-    let ((s, r), names) = (focus?, names?);
-    let code = |n: &str| {
-        names
-            .iter()
-            .position(|x| **x == *n)
-            .map_or(NO_TYPE, |p| p as u32)
-    };
-    Some((code(s), code(r)))
 }

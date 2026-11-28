@@ -1106,6 +1106,7 @@ pinto view out --png k3.png --pair L1:R3 --edges --bbox 8200,6800,8800,7250 \
   --lra-table out.lra.link-community-3.parquet   # through community 3's links
 pinto view out --png k3.png --pair L1:R3 --edges --type-pair 'B cell > T cell'
 pinto view out --png types.png --pair L1:R3 --type-heatmap   # links by type
+pinto view out --png both.png --pair L1:R3,L2:R5 --edges   # pairs together
 ```
 
 With edges on (`--edges`, or the edge key in the viewer), a pair's map
@@ -1129,6 +1130,15 @@ shares as a heatmap, receiver type by sender type. In the viewer, `c` puts
 the curve, then the heatmap, under the map, and `y` steps the links through
 the type pairs; over MCP, `view_lra` lists them (`map.cell_types`) and takes
 `type_pair` and `cell_types`, and `view_map type_heatmap` draws them.
+
+Several pairs (at most 10) are drawn together: `--pair L1:R3,L2:R5`, `v`
+in the viewer on the marked pairs, or `view_lra together: true` over MCP.
+Pairs reach receivers at different doses, so exposures are compared by
+quantile (a receiver's exposure ranked among the table's receivers for
+that pair). Each responder (exposed, receptor+) takes the colour of the
+pair it responds to at the highest quantile; with edges, each link takes
+the colour of the pair for which its share of a responder's exposure,
+times that responder's quantile, is largest.
 
 In the viewer, arrows or a drag pan, the wheel or `z`/`Z` zoom, `<`/`>`
 shrink or grow the cell discs (`--point-size` for images), `l`/`L` step
