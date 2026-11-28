@@ -838,6 +838,7 @@ fn draw_edges(
         // From the sender's colour at its end to the exposed receptor-positive
         // receiver's at the other, more opaque the more of its exposure it
         // carries.
+        // Several pairs together: each link in its pair's colour.
         let (sender, receiver) = (paint.community(0), paint.community(1));
         for e in on_top {
             let (ax, ay, bx, by) = ends(e);
@@ -846,9 +847,16 @@ fn draw_edges(
             } else {
                 (bx, by, ax, ay)
             };
+            let colours = match &pair.pair_of {
+                Some(p) => {
+                    let c = paint.community(p[e]);
+                    (c, c)
+                }
+                None => (sender, receiver),
+            };
             let share = pair.share[e].sqrt();
             let alpha = FAINT_LINK + (LINE_ALPHA - FAINT_LINK) * share;
-            draw_line(canvas, vp, line, (sender, receiver), alpha, across);
+            draw_line(canvas, vp, line, colours, alpha, across);
         }
         return;
     }

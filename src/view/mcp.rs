@@ -591,19 +591,22 @@ impl Open {
     }
 
     fn render(&self, vp: &Viewport) -> super::render::Frame {
-        if let Some(on) = self.pair_on_map() {
-            let lra = self.lra.as_ref().expect("a pair is drawn");
-            let (level, style, gene) =
-                on.drawn(&self.base, lra.show, self.edges, self.point, self.look);
+        let lra = self.lra.as_ref().filter(|_| self.pair_drawn);
+        let drawn = lra.and_then(|v| v.map_drawn(&self.base, self.edges, self.point, self.look));
+        if let Some((level, style, gene)) = drawn {
             return self.base.render(level, &style, gene, vp);
         }
         self.base
             .render(self.level(), &self.style(), self.gene.as_ref(), vp)
     }
 
-    /// The lra pair the map draws, when it draws one.
+    /// The lra pair the map draws, when it draws one alone.
     fn pair_on_map(&self) -> Option<&lra_layer::OnMap> {
-        self.lra.as_ref().filter(|_| self.pair_drawn)?.shown()
+        let v = self
+            .lra
+            .as_ref()
+            .filter(|v| self.pair_drawn && !v.together)?;
+        v.shown()
     }
 
     /// The view as someone following the server sees it.
@@ -660,6 +663,9 @@ impl Open {
             .iter()
             .map(|&c| super::focus_name(comm, c))
             .collect();
+        if let Some(state) = self.together_state(vp) {
+            return state;
+        }
         if let Some(on) = self.pair_on_map() {
             let show = self.lra.as_ref().map_or(PairShow::Classes, |v| v.show);
             let legend = match show {
@@ -676,23 +682,14 @@ impl Open {
                     })
                 }
             };
-            return json!({
-                "run": self.base.run.name(),
+            return self.lra_frame(vp, json!({
                 "pair": format!("{}:{}", on.ligand, on.receptor),
                 "pair_show": super::value_name(&show),
                 "threshold": on.map.threshold,
                 "competence": on.map.competence,
-                "point_size": self.point,
-                "theme": super::value_name(&theme),
-                "image": [vp.w, vp.h],
-                "window": rect(vp.window()),
-                "units_per_px": vp.upp,
-                "scale": super::scalebar::per_pixel(self.base.units, vp.upp),
-                "background": hex(theme.background()),
-                "no_receiver": hex(theme.no_community()),
                 "legend": legend,
                 "note": "the lra pair is drawn; view_map with level, round, show, layer, focus or gene draws groups again, view_lra pair: \"\" too",
-            });
+            }));
         }
         json!({
             "run": self.base.run.name(),
@@ -962,6 +959,6 @@ fn value_enum<T: ValueEnum>(s: &str, what: &str) -> anyhow::Result<T> {
     })
 }
 
-fn rect(r: Rect) -> [f32; 4] {
+pub(super) fn rect(r: Rect) -> [f32; 4] {
     [r.x0, r.y0, r.x1, r.y1]
 }

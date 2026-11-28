@@ -149,6 +149,22 @@ fn the_lra_layer_lists_pairs_and_draws_the_one_picked() {
     app.lra_key(key(KeyCode::Char(' ')), None).unwrap();
     assert!(app.lra.as_ref().unwrap().marked.contains("L1:G0"));
     assert!(text(&app).join("\n").contains("*L1:G0"));
+    // v: the marked pairs (two or more) together on the map, their legend in
+    // the panel; v again: the selected pair alone
+    app.lra.as_mut().unwrap().marked.insert("L1:R1".into());
+    app.lra_key(key(KeyCode::Char('v')), None).unwrap();
+    app.draw_pending_pair(None);
+    assert!(app.error.is_none(), "{:?}", app.error);
+    let (level, ..) = app.lra_drawn().expect("drawn together");
+    assert_eq!(level.comm.tag, "lra pairs");
+    assert!(text(&app).join("\n").contains("pairs together"));
+    let still = app.still_pair(false).expect("drawn together");
+    assert_eq!(still.name, "L1:G0,L1:R1");
+    app.lra_key(key(KeyCode::Char('y')), None).unwrap();
+    assert!(app.status.contains("one pair"), "{}", app.status);
+    app.lra_key(key(KeyCode::Char('v')), None).unwrap();
+    app.draw_pending_pair(None);
+    assert_ne!(app.lra_drawn().unwrap().0.comm.tag, "lra pairs");
 
     // T: the subset table, co-expression's lfdr fitted within the subset.
     app.lra_key(key(KeyCode::Char('/')), None).unwrap();

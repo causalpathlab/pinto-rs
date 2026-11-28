@@ -39,6 +39,9 @@ pub(in crate::view) struct LraArgs {
     /// `SENDER > RECEIVER`: the pair's links left to those from that cell
     /// type to that one; `""` for all.
     type_pair: Option<String>,
+    /// Draw the marked pairs together (each link in the colour of the pair
+    /// it carries most of), or the selected pair alone again.
+    together: Option<bool>,
 }
 
 impl Open {
@@ -138,6 +141,7 @@ impl Open {
         // A pair asked for is drawn, and one drawn stays drawn in the
         // table switched to: drawn before anything is kept, as it is the
         // one thing left that can fail.
+        let was_drawn = self.pair_drawn;
         let draw = selected.is_some() && (a.pair.is_some() || self.pair_drawn);
         let row = selected.map(|i| table.rows[i].clone());
         let options = table.r.options.clone();
@@ -173,7 +177,29 @@ impl Open {
             v.show = show;
         }
         v.look = look;
-        Ok(self.lra_reply(a.limit.unwrap_or(LIST)))
+        // the marked pairs together: drawn now, or why not in the reply
+        if let Some(together) = a.together {
+            v.together = together;
+        }
+        let mut together_error = None;
+        // drawn when asked for, or kept drawn: a view_map of groups stays so
+        if v.together && (a.together == Some(true) || was_drawn) {
+            if v.needs_receivers() {
+                progress("reading the run's receivers as lra saw them");
+            }
+            match v.draw_together(&self.base, self.at) {
+                Ok(()) => self.pair_drawn = true,
+                // nothing drawn together: the map shows groups, and says why
+                Err(e) => {
+                    self.pair_drawn = false;
+                    together_error = Some(format!("{e:#}"));
+                }
+            }
+        }
+        let mut reply = self.lra_reply(a.limit.unwrap_or(LIST));
+        let v = self.lra.as_ref().expect("read above");
+        reply["together"] = together_reply(v, together_error);
+        Ok(reply)
     }
 
     /// The lra layer as `view_lra` says it: the table, how many pairs,
@@ -330,6 +356,44 @@ fn find_table(tables: &[lra_layer::TableRef], name: &str) -> Option<usize> {
     })
 }
 
+/// The marked pairs as drawn together, or why not; `null` when the map
+/// draws one pair.
+fn together_reply(v: &LraView, error: Option<String>) -> Value {
+    if !v.together {
+        return Value::Null;
+    }
+    if let Some(e) = error {
+        return json!({"error": e});
+    }
+    let Some(t) = v.together_shown() else {
+        return Value::Null;
+    };
+    json!({"pairs": together_pairs(t), "note": TOGETHER_NOTE})
+}
+
+/// Each pair drawn together, then two or more: its colour, its responders
+/// alone, and the links whose largest share is its.
+pub(super) fn together_pairs(t: &lra_layer::Together) -> Value {
+    let pairs = t.legend().into_iter().map(|(name, colour, n, led)| {
+        json!({
+            "pair": name,
+            "colour": super::super::color::hex(colour),
+            "responders": n,
+            "links": led,
+        })
+    });
+    Value::Array(pairs.collect())
+}
+
+/// How the pairs drawn together read.
+pub(super) const TOGETHER_NOTE: &str = "the marked lra pairs are drawn together: each \
+    responder (exposed, receptor+) in the colour of the pair it responds to at the highest \
+    exposure quantile (its exposure ranked among the table's receivers for that pair, so \
+    pairs compare); with edges, zoomed in, each link in the colour of the pair for which \
+    its share of a responder's exposure, times that responder's quantile, is largest; \
+    responders and links: how many each pair takes; at most 10 pairs; view_lra together: \
+    false draws the selected pair alone";
+
 /// Type pairs `view_lra` lists in `map.cell_types`, the largest share first.
 const TYPE_PAIRS: usize = 30;
 
@@ -357,4 +421,35 @@ fn cell_types_reply(v: &LraView, on: &lra_layer::OnMap) -> Value {
             "share_of_responders": opt_finite(c.share / responders),
         })}).collect::<Vec<_>>(),
     })
+}
+
+impl Open {
+    /// `view_map`'s state while the marked pairs are drawn together.
+    pub(super) fn together_state(&self, vp: &super::super::Viewport) -> Option<Value> {
+        let v = self.lra.as_ref().filter(|_| self.pair_drawn)?;
+        let t = v.together_shown()?;
+        let fields = json!({"pairs": together_pairs(t), "note": TOGETHER_NOTE});
+        Some(self.lra_frame(vp, fields))
+    }
+
+    /// `fields` with what every lra map's state says: the run, the image,
+    /// its window and scale, the theme's colours.
+    pub(super) fn lra_frame(&self, vp: &super::super::Viewport, mut fields: Value) -> Value {
+        let theme = self.base.theme();
+        let frame = json!({
+            "run": self.base.run.name(),
+            "point_size": self.point,
+            "theme": super::super::value_name(&theme),
+            "image": [vp.w, vp.h],
+            "window": super::rect(vp.window()),
+            "units_per_px": vp.upp,
+            "scale": super::super::scalebar::per_pixel(self.base.units, vp.upp),
+            "background": super::super::color::hex(theme.background()),
+            "no_receiver": super::super::color::hex(theme.no_community()),
+        });
+        if let (Value::Object(f), Value::Object(common)) = (&mut fields, frame) {
+            f.extend(common);
+        }
+        fields
+    }
 }

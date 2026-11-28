@@ -404,6 +404,9 @@ pub struct PairLinks {
     pub a_sends: Vec<bool>,
     /// Links in scope, and those carrying a share.
     pub counts: (usize, usize),
+    /// With several pairs drawn together, the pair (its colour in the
+    /// grouping) whose share each link carries: the largest.
+    pub pair_of: Option<Vec<u16>>,
 }
 
 impl Links {

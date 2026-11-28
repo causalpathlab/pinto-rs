@@ -166,6 +166,17 @@ fn pair_layer(run: &data::Run, args: &ViewArgs, pair: &str) -> anyhow::Result<lr
 /// only the run, not its cells), as a PNG and/or a PDF figure.
 fn write_pair_still(args: &ViewArgs, theme: Theme, pair: &str) -> anyhow::Result<()> {
     let t = Instant::now();
+    // the pairs named, once each; two or more are drawn together
+    let mut names: Vec<&str> = Vec::new();
+    for name in pair.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if names.len() > 1 {
+        return write_pairs_together(args, theme, &names, t);
+    }
+    let pair = names.first().copied().unwrap_or(pair);
     if args.curve {
         let run = data::Run::open(args.prefix())?;
         let view = pair_layer(&run, args, pair)?;
@@ -217,6 +228,49 @@ fn write_pair_still(args: &ViewArgs, theme: Theme, pair: &str) -> anyhow::Result
                 println!("  {name:<22} {} {n:>9} receivers", color::hex(colour));
             }
         }
+    }
+    print_written(args);
+    println!("in {:.2?}", t.elapsed());
+    Ok(())
+}
+
+/// `--pair L1:R1,L2:R2`: the pairs together on the map, each link in the
+/// colour of the pair it carries most of, as a PNG and/or a PDF figure.
+fn write_pairs_together(
+    args: &ViewArgs,
+    theme: Theme,
+    names: &[&str],
+    t: Instant,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !(args.curve || args.type_heatmap || args.type_pair.is_some()),
+        "--pair with several pairs draws them together: --curve, --type-heatmap and \
+         --type-pair take one"
+    );
+    let base = Base::load(args.prefix(), &args.units, theme)?;
+    let mut view = pair_layer(&base.run, args, names[0])?;
+    view.mark_names(names)?;
+    view.together = true;
+    let level = base.run.level_index(args.level.as_deref())?;
+    view.draw_together(&base, level)?;
+    let together = view.together_shown().expect("drawn above");
+    let vp = still_viewport(args, &base)?;
+    let (level, style) = together.drawn(&base, args.edges, args.point_size, args.look());
+    write_outputs(
+        &base,
+        level,
+        &style,
+        None,
+        &vp,
+        args.png.as_deref().map(Path::new),
+        args.pdf.as_deref().map(Path::new),
+    )?;
+    println!(
+        "  {:<32} {:<8} {:>10} {:>9}",
+        "pair", "colour", "responders", "links"
+    );
+    for (name, colour, n, led) in together.legend() {
+        println!("  {name:<32} {} {n:>10} {led:>9}", color::hex(colour));
     }
     print_written(args);
     println!("in {:.2?}", t.elapsed());

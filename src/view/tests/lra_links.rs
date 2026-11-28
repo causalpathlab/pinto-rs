@@ -15,7 +15,7 @@ use crate::view::Base;
 const SIDE: usize = 10;
 
 /// The fixture's contacts: each cell to its right and lower neighbour.
-fn grid_pairs() -> Vec<(usize, usize)> {
+pub(super) fn grid_pairs() -> Vec<(usize, usize)> {
     let mut pairs = Vec::new();
     for c in 0..SIDE * SIDE {
         if c % SIDE + 1 < SIDE {
@@ -35,7 +35,7 @@ fn left(c: usize) -> bool {
 
 /// The map's links on `pairs`, and one between two cells that touch no
 /// more than the corners of the tissue (no contact).
-fn links_on(base: &Base, pairs: &[(usize, usize)]) -> Links {
+pub(super) fn links_on(base: &Base, pairs: &[(usize, usize)]) -> Links {
     let geom = &base.geom;
     let mut edges = Edges::default();
     for &(i, j) in pairs.iter().chain(&[(0, SIDE * SIDE - 1)]) {

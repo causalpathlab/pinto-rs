@@ -128,6 +128,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     "start": {"type": "boolean", "description": "Start pinto lra --only on the marked pairs (else the selected one) as a background job"},
                     "cell_types": {"type": "string", "description": "A cell-type table (cell, cell_type; TSV, CSV or parquet) read in place of the table's own (its --cell-types, else the run's newest lupin round); \"\" for theirs again"},
                     "type_pair": {"type": "string", "description": "SENDER > RECEIVER, two cell types: the pair's links drawn are left to those from the first type to the second; \"\" for all"},
+                    "together": {"type": "boolean", "description": "true: view_map draws the marked pairs (mark; at most 10) together: each responder in the colour of the pair it is most exposed to (by exposure quantile), each link in the colour of the pair it carries most (share times the responder's quantile); false: the selected pair alone again"},
                 },
                 "additionalProperties": false,
             }),

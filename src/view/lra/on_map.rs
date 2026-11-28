@@ -82,7 +82,7 @@ impl Receivers {
     }
 
     /// The receiver row of map cell `cell`, if it is one.
-    fn row(&self, cell: u32) -> Option<usize> {
+    pub(super) fn row(&self, cell: u32) -> Option<usize> {
         let r = *self.row_of_cell.get(cell as usize)?;
         (r != NO_ROW).then_some(r as usize)
     }
@@ -230,8 +230,54 @@ impl OnMap {
     }
 }
 
-/// The pair `map` on `links`, each link's ends matched to `rx`'s rows: in
-/// scope when they are contacts its exposure is summed over, carrying the
+/// What a link carries: its share of a responder's exposure (for its
+/// opacity), whether its `a` end sends it, and its pair among several (0
+/// for one).
+pub(super) struct Carried {
+    pub share: f32,
+    pub a_sends: bool,
+    pub pair: u16,
+}
+
+/// `links`, each link's ends matched to `rx`'s rows: in scope when they are
+/// contacts the exposure is summed over and `carry` (on the two rows) says
+/// what it carries, else left out; each link's pair from `carry` beside.
+pub(super) fn walk_links(
+    links: &Links,
+    rx: &Receivers,
+    mut carry: impl FnMut(usize, usize) -> Option<Carried>,
+) -> (PairLinks, Vec<u16>) {
+    let edges = &links.edges;
+    let n = edges.a.len();
+    let mut out = PairLinks {
+        in_scope: vec![false; n],
+        share: vec![0.; n],
+        a_sends: vec![true; n],
+        counts: (0, 0),
+        pair_of: None,
+    };
+    let mut pair_of = vec![0u16; n];
+    for e in 0..n {
+        let (Some(a), Some(b)) = (rx.row(edges.a[e]), rx.row(edges.b[e])) else {
+            continue;
+        };
+        if !rx.frame.joined(a, b) {
+            continue;
+        }
+        let Some(c) = carry(a, b) else {
+            continue;
+        };
+        out.in_scope[e] = true;
+        out.share[e] = c.share;
+        out.a_sends[e] = c.a_sends;
+        pair_of[e] = c.pair;
+        out.counts.0 += 1;
+        out.counts.1 += (c.share > 0.) as usize;
+    }
+    (out, pair_of)
+}
+
+/// The pair `map` on `links` ([`walk_links`]), each link carrying the
 /// larger share of the two directions ([`PairMap::share`]). With `focus`,
 /// only the directions from its sender type to its receiver type count:
 /// the other links are left out.
@@ -246,40 +292,29 @@ pub(in crate::view) fn pair_links(
         (Some((s, r)), Some(t)) => t[from] == s && t[to] == r,
         _ => true,
     };
-    let edges = &links.edges;
-    let n = edges.a.len();
-    let mut out = PairLinks {
-        in_scope: vec![false; n],
-        share: vec![0.; n],
-        a_sends: vec![true; n],
-        counts: (0, 0),
-    };
-    for e in 0..n {
-        let (Some(a), Some(b)) = (rx.row(edges.a[e]), rx.row(edges.b[e])) else {
-            continue;
-        };
+    let carry = |a, b| {
         let (keep_ab, keep_ba) = (kept(a, b), kept(b, a));
-        if !(keep_ab || keep_ba) || !rx.frame.joined(a, b) {
-            continue;
+        if !(keep_ab || keep_ba) {
+            return None;
         }
-        out.in_scope[e] = true;
         let share = |keep: bool, from, to| if keep { map.share(from, to) } else { 0. };
         let (a_to_b, b_to_a) = (share(keep_ab, a, b), share(keep_ba, b, a));
-        out.share[e] = a_to_b.max(b_to_a) as f32;
-        // with one direction kept, it runs from the sender type's end
-        out.a_sends[e] = if keep_ab != keep_ba {
-            keep_ab
-        } else {
-            a_to_b >= b_to_a
-        };
-        out.counts.0 += 1;
-        out.counts.1 += (out.share[e] > 0.) as usize;
-    }
-    out
+        Some(Carried {
+            share: a_to_b.max(b_to_a) as f32,
+            // with one direction kept, it runs from the sender type's end
+            a_sends: if keep_ab != keep_ba {
+                keep_ab
+            } else {
+                a_to_b >= b_to_a
+            },
+            pair: 0,
+        })
+    };
+    walk_links(links, rx, carry).0
 }
 
 /// Each receiver row of `rx` in `map`'s scope, with its map cell.
-fn in_scope_cells<'a>(
+pub(super) fn in_scope_cells<'a>(
     rx: &'a Receivers,
     map: &'a PairMap,
 ) -> impl Iterator<Item = (usize, usize)> + 'a {
