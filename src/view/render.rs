@@ -554,7 +554,20 @@ pub fn mode(scene: &Scene, vp: &Viewport, point: f32) -> Mode {
 }
 
 pub fn render(scene: &Scene, vp: &Viewport, style: &Style, palette: &[Rgb]) -> Frame {
-    let paint = Paint::new(style, palette);
+    render_on_ramp(scene, vp, style, palette, style.layer.ramp(style.theme))
+}
+
+/// [`render`] with the layer's values on `ramp` in place of the layer's own
+/// (a signed feature map's diverging ramp).
+pub fn render_on_ramp(
+    scene: &Scene,
+    vp: &Viewport,
+    style: &Style,
+    palette: &[Rgb],
+    ramp: &'static Ramp,
+) -> Frame {
+    let mut paint = Paint::new(style, palette);
+    paint.ramp = ramp;
     let background = style.theme.background();
     let mut frame = Frame {
         w: vp.w,

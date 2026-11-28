@@ -363,9 +363,34 @@ pub struct ViewArgs {
         value_enum,
         default_value = "classes",
         help_heading = "Ligand-receptor pairs (pinto lra)",
-        help = "With --pair: classes (senders, exposed, competent) or exposure"
+        help = "With --pair: classes, exposure, or a potential outcome (response, if-unexposed, if-exposed, effect)",
+        long_help = "With --pair: what the map shows. classes: senders, and receivers\n\
+                     exposed or not and receptor-competent or not; exposure: each\n\
+                     receiver's contact exposure. Each competent receiver's potential\n\
+                     outcomes from lra's own fits for the pair (made again, at the\n\
+                     threshold its average leans on most), by --lra-estimate:\n\
+                     response (observed),\n\
+                     if-unexposed (Y(0)), if-exposed (Y(1)) and effect (Y(1) − Y(0), on a\n\
+                     diverging ramp)."
     )]
     pub pair_show: lra::PairShow,
+
+    #[arg(
+        long,
+        value_enum,
+        default_value = "dr",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --pair: the estimate the potential outcomes are read by: dr, outcome or ipw"
+    )]
+    pub lra_estimate: crate::lr_activity::ligand_effect::output::Estimator,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --pair: write each receiver's potential outcomes, every estimate, to FILE (TSV)"
+    )]
+    pub pair_outcomes: Option<String>,
 
     #[arg(
         long,

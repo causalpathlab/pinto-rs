@@ -195,19 +195,7 @@ fn estimate_on(
     let ex = timing::time(timing::FRAME, || {
         Exposure::build(tissue, pair.ligand_counts, opts)
     });
-    let detected: Vec<bool> = pair.receptor_counts.iter().map(|&r| r > 0.0).collect();
-    let mut comps =
-        super::contacts::competence_grid(&tissue.identity_bin, &detected, opts.competences);
-    // under `--link-community` a row outside the community is never a
-    // competent receiver: it is out of every fold and scope already, and so
-    // out of the curve's threshold grid too
-    if let Some(inside_of_row) = tissue.rows_in_community() {
-        for level in &mut comps {
-            for (competent, &inside) in level.iter_mut().zip(inside_of_row) {
-                *competent &= inside;
-            }
-        }
-    }
+    let comps = competence_levels(tissue, pair.receptor_counts, opts);
     let taus = thresholds(&ex, &comps, opts);
     let responses = timing::time(timing::FRAME, || pair_responses(tissue, pair));
     let fit = PairFit {
@@ -277,6 +265,28 @@ fn estimate_on(
 
 /// The pair's response per weighting of its program: one joint build when the
 /// reweighted program lies on the same genes, else one build each.
+/// Each receiver's receptor competence at each level of the grid, from
+/// its `receptor_counts`. Under `--link-community` a row outside the
+/// community is never a competent receiver: it is out of every fold and
+/// scope already, and so out of the curve's threshold grid too.
+pub(super) fn competence_levels(
+    tissue: &Tissue,
+    receptor_counts: &[f64],
+    opts: &EffectOpts,
+) -> Vec<Vec<bool>> {
+    let detected: Vec<bool> = receptor_counts.iter().map(|&r| r > 0.0).collect();
+    let mut levels =
+        super::contacts::competence_grid(&tissue.identity_bin, &detected, opts.competences);
+    if let Some(inside_of_row) = tissue.rows_in_community() {
+        for level in &mut levels {
+            for (competent, &inside) in level.iter_mut().zip(inside_of_row) {
+                *competent &= inside;
+            }
+        }
+    }
+    levels
+}
+
 fn pair_responses(tissue: &Tissue, pair: &PairData<'_>) -> Vec<Response> {
     match pair.reweighted.and_then(|b| aligned(pair.targets, b)) {
         Some(wb) => {

@@ -11,6 +11,7 @@ mod index;
 pub(super) mod lra;
 mod lra_cell_types;
 mod lra_links;
+mod lra_outcomes;
 mod lra_together;
 mod lupin;
 mod markers;

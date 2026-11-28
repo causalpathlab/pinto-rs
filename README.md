@@ -1101,6 +1101,8 @@ pinto view out --png gene.png --gene SYMBOL --expected --clip 95
 pinto view out --png pair.png --pair L1:R3  # an lra pair: senders, exposed
                                                 # and receptor+ receivers
 pinto view out --png pair.png --pair L1:R3 --pair-show exposure
+pinto view out --pdf effect.pdf --pair L1:R3 --pair-show effect \
+  --pair-outcomes L1-R3.outcomes.tsv   # per-receiver effects, and their table
 pinto view out --png curve.png --pdf curve.pdf --pair L1:R3 --curve
 pinto view out --png k3.png --pair L1:R3 --edges --bbox 8200,6800,8800,7250 \
   --lra-table out.lra.link-community-3.parquet   # through community 3's links
@@ -1108,6 +1110,32 @@ pinto view out --png k3.png --pair L1:R3 --edges --type-pair 'B cell > T cell'
 pinto view out --png types.png --pair L1:R3 --type-heatmap   # links by type
 pinto view out --png both.png --pair L1:R3,L2:R5 --edges   # pairs together
 ```
+
+A pair's potential outcomes come from lra's own fits for it, made again
+with the table's options, at the threshold its average leans on most
+(`tau_top`, written in the layer's title) and competence at the middle of
+its grid. Each receptor-competent receiver's `Y(0)` and `Y(1)` are read by
+`--lra-estimate`: `outcome` the outcome model's predictions without and with
+the exposure (`m₀`, `m₁`); `ipw` the overlap weighting's terms, `(1 − T)
+y / (1 − e)` and `T y / e`; `dr` (the default, the headline) the doubly
+robust `m₀ + (1 − T)(y − m₀) / (1 − e)` and `m₁ + T (y − m₁) / e`.
+`--pair-show response` draws the response observed, `if-unexposed` and
+`if-exposed` draw `Y(0)` and `Y(1)` on one scale, and `effect` draws
+`Y(1) − Y(0)` on a diverging ramp; the other cells have no value. The
+doubly robust effects, averaged by the overlap weights `e(1 − e)`, are the
+pair's curve point at that threshold. The outcome model is linear with an
+exposure effect that differs only by competence, so its `m₁ − m₀` is one
+number for every competent receiver; the `ipw` terms are taken one
+receiver at a time, so their mean is not the table's `effect_ipw`, which
+normalizes the weights within each arm. `--pair-outcomes FILE` writes every
+receiver's reads as a TSV: its exposure, whether exposed and competent,
+the response, `m0`, `m1`, the propensity, and `y0_`, `y1_` and `effect_`
+for each estimate (empty where there is none). Where lra has no estimate at
+that threshold, or the files the table was made with have moved, nothing is
+fitted and the map keeps the pair's classes. In the viewer `e` steps the
+map through classes, exposure and the outcome layers, and `d` the estimate
+the list sorts by and the layers read; over MCP, `view_lra` takes `show`
+and `estimate`, and `view_export` writes the table (`outcomes`).
 
 With edges on (`--edges`, or the edge key in the viewer), a pair's map
 zoomed in far enough shows its links too: those its exposure is summed over
@@ -1441,8 +1469,8 @@ flag's short help, and a flag hidden from `--help` is in no tool's schema nor in
 | `view_map` | draws the map as a PNG with its state and legend; level, layer, focus, gene (source, clip), round and `show`, theme, edges, point size, box / fit / batch / center / zoom, width; settings stay until changed, and a call that fails changes nothing |
 | `view_markers` | a group's top features, by fold over the other groups |
 | `view_cell` | the cell under a pixel of the last map, at a world point, or by name: batch, group, strongest propensities, entropy |
-| `view_lra` | the run's lra tables (the full one and `--only` subsets, `table`) and their pairs: how many have an estimate and a list searched by `search` (genes), `sort`ed by p, effect or name, each with its percent change and p; `pair` returns that pair's row and makes `view_map` draw it (senders, receivers exposed or not and receptor-competent or not; `show: exposure` the exposure itself) until a group layer, gene or `pair: ""` is asked for; `mark`, `unmark`, `mark_shown` and `clear_marks` keep a set of marked pairs, and `start` runs `pinto lra --only` on them (or on the selected pair) as a background job, as space, `M` and ctrl+r do in the terminal; settings stay until changed |
-| `view_export` | writes the view as a PNG and/or a PDF figure (only `.png`/`.pdf`, replacing one only with `overwrite`), by running the `pinto view` command it returns; with `curve: true`, the selected lra pair's threshold-response curve |
+| `view_lra` | the run's lra tables (the full one and `--only` subsets, `table`) and their pairs: how many have an estimate and a list searched by `search` (genes), `sort`ed by p, effect or name, each with its percent change and p by `estimate` (dr, outcome or ipw); `pair` returns that pair's row and makes `view_map` draw it (senders, receivers exposed or not and receptor-competent or not; `show: exposure` the exposure itself; `response`, `if-unexposed`, `if-exposed` or `effect` each competent receiver's potential outcomes by `estimate`) until a group layer, gene or `pair: ""` is asked for; `mark`, `unmark`, `mark_shown` and `clear_marks` keep a set of marked pairs, and `start` runs `pinto lra --only` on them (or on the selected pair) as a background job, as space, `M` and ctrl+r do in the terminal; settings stay until changed |
+| `view_export` | writes the view as a PNG and/or a PDF figure (only `.png`/`.pdf`, replacing one only with `overwrite`), by running the `pinto view` command it returns; with `curve: true`, the selected lra pair's threshold-response curve; with `outcomes` (a `.tsv`), the drawn pair's potential outcomes per receiver |
 | `notebook` | (from legume-mcp) an entry in the day's lab notebook |
 | `job_status`, `job_wait`, `job_cancel` | (from legume-mcp) follow a `run_fit` (or `run_predict`, `run_lra`, `run_lra_simulate`, `run_lra_merge`, `run_simulate`, `run_sim_baseline`) in the background, or stop it |
 

@@ -1,6 +1,6 @@
 //! Drawing the map, the panel, the legend and the help.
 
-use super::super::color::{Ramp, Rgb};
+use super::super::color::{Ramp, Rgb, Theme};
 use super::super::gene::GeneMap;
 use super::super::render::{self, Frame, Layer, Style};
 use super::super::{legend_swatch, markers, scalebar, thousands, EdgesShown, Level, Show};
@@ -560,10 +560,25 @@ pub(super) fn legend_text(comm: &super::super::data::Communities, c: usize, n: u
 
 /// A colour ramp from 0 to `top`, under `title`.
 pub(super) fn ramp_legend(ramp: &Ramp, title: &str, top: &str) -> Vec<Line<'static>> {
+    ramp_legend_between(ramp, title, "0", top)
+}
+
+/// A feature map's legend: its ramp (diverging when signed) from its low
+/// end to its top, titled `title`.
+pub(super) fn gene_legend(gene: &GeneMap, theme: Theme, title: &str) -> Vec<Line<'static>> {
+    ramp_legend_between(
+        gene.ramp(theme),
+        title,
+        &gene.bottom_label(),
+        &gene.top_label(),
+    )
+}
+
+fn ramp_legend_between(ramp: &Ramp, title: &str, bottom: &str, top: &str) -> Vec<Line<'static>> {
     let bar: Vec<Span> = (0..24)
         .map(|i| Span::styled("█", TStyle::default().fg(rgb(ramp.at(i as f32 / 23.)))))
         .collect();
-    let mut first = vec![Span::raw(" 0 ")];
+    let mut first = vec![Span::raw(format!(" {bottom} "))];
     first.extend(bar);
     first.push(Span::raw(format!(" {top}")));
     vec![Line::raw(format!(" {title}")), Line::from(first)]

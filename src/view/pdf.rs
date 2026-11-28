@@ -61,11 +61,12 @@ pub struct Figure<'a> {
 
 pub enum Legend {
     Communities(Vec<Entry>),
-    /// A continuous layer: its title, colours from 0 up, and the label of
-    /// the top of the ramp.
+    /// A continuous layer: its title, colours from the bottom up, and the
+    /// labels of the ramp's bottom (0, or `−top` for a signed layer) and top.
     Ramp {
         title: String,
         stops: Vec<Rgb>,
+        bottom: String,
         top: String,
     },
 }
@@ -150,7 +151,12 @@ pub fn write(fig: &Figure, path: &std::path::Path) -> anyhow::Result<()> {
                 y -= LINE;
             }
         }
-        Legend::Ramp { title, stops, top } => {
+        Legend::Ramp {
+            title,
+            stops,
+            bottom,
+            top,
+        } => {
             text(&mut c, BOLD, 8.5, (x, y), [0.1; 3], title);
             y -= LINE + 2.;
             let bar_w = COLUMN - 20.;
@@ -162,7 +168,7 @@ pub fn write(fig: &Figure, path: &std::path::Path) -> anyhow::Result<()> {
                 c.fill_nonzero();
             }
             y -= LINE;
-            text(&mut c, REGULAR, 8., (x, y - 1.), [0.3; 3], "0");
+            text(&mut c, REGULAR, 8., (x, y - 1.), [0.3; 3], bottom);
             text(
                 &mut c,
                 REGULAR,
@@ -299,7 +305,7 @@ fn text(c: &mut Content, font: Name, size: f32, (x, y): (f32, f32), rgb: [f32; 3
     c.begin_text();
     c.set_font(font, size);
     c.set_text_matrix([1., 0., 0., 1., x, y]);
-    c.show(Str(&win_ansi(s)));
+    c.show(Str(&win_ansi(&standard_font_text(s))));
     c.end_text();
 }
 
@@ -310,5 +316,11 @@ fn unit(v: u8) -> f32 {
 /// Width of `s` in Helvetica (the regular face every number and label
 /// this measures is set in) at `size`, points: for right-aligning.
 fn width(s: &str, size: f32) -> f32 {
-    helvetica_width(&win_ansi(s), false) * size
+    helvetica_width(&win_ansi(&standard_font_text(s)), false) * size
+}
+
+/// `s` with the signs the standard fonts lack written as they have them: a
+/// minus as an en dash, τ as `tau`.
+fn standard_font_text(s: &str) -> String {
+    s.replace('−', "–").replace('τ', "tau")
 }

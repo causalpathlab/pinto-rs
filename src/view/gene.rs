@@ -14,6 +14,7 @@
 //! pyramid, so the renderer draws them like a single community's
 //! propensity.
 
+use super::color::{Ramp, Theme};
 use super::data::{Communities, Geometry, NO_CLUSTER};
 use super::index::{Grid, Pyramid};
 use super::markers::{symbol, FeatureRates};
@@ -64,6 +65,9 @@ pub struct GeneMap {
     /// What the ramp measures, when it is not the feature's own level
     /// (an lra pair's exposure).
     pub label: Option<Box<str>>,
+    /// Signed values on a diverging ramp, 0 at its middle and `±top` at its
+    /// ends ([`GeneMap::on_scale`]).
+    pub signed: bool,
 }
 
 impl GeneMap {
@@ -77,33 +81,78 @@ impl GeneMap {
         clip: f32,
         grid: &Grid,
     ) -> Self {
+        let all;
+        let measured = match measured {
+            Some(m) => m,
+            None => {
+                all = vec![true; values.len()];
+                &all
+            }
+        };
         let top = top_of(values, clip);
+        GeneMap {
+            source,
+            ..Self::on_scale(feature, (values, measured), (top, clip), false, grid)
+        }
+    }
+
+    /// `values` per cell on a scale given: up to `top` (the `clip`
+    /// percentile it was read at), from 0 or, `signed`, from `−top` on a
+    /// diverging ramp; a cell `measured` marks false has no value, drawn as
+    /// such, and adds nothing to the averages of a zoomed-out map.
+    pub(super) fn on_scale(
+        feature: &str,
+        (values, measured): (&[f32], &[bool]),
+        (top, clip): (f32, f32),
+        signed: bool,
+        grid: &Grid,
+    ) -> Self {
         let scaled: Vec<u8> = values
             .iter()
-            .map(|&v| {
-                if top > 0. {
-                    ((v / top).min(1.) * 255.).round() as u8
-                } else {
-                    0
+            .zip(measured)
+            .map(|(&v, &m)| {
+                let t = if top > 0. && m { v / top } else { 0. };
+                match (m, signed) {
+                    (false, _) => 0,
+                    (true, true) => (127.5 + 127.5 * t.clamp(-1., 1.)).round() as u8,
+                    (true, false) => (t.clamp(0., 1.) * 255.).round() as u8,
                 }
             })
             .collect();
         let mut comm = Communities::single(feature, scaled);
-        if let Some(measured) = measured {
-            for (c, _) in comm.cluster.iter_mut().zip(measured).filter(|(_, &m)| !m) {
-                *c = NO_CLUSTER;
-            }
-            comm.sizes = vec![measured.iter().filter(|&&m| m).count()];
+        for (c, _) in comm.cluster.iter_mut().zip(measured).filter(|(_, &m)| !m) {
+            *c = NO_CLUSTER;
         }
+        comm.sizes = vec![measured.iter().filter(|&&m| m).count()];
         let pyramid = Pyramid::build(grid, &comm);
         GeneMap {
             feature: feature.into(),
-            source,
+            source: Source::Observed,
             top,
             clip,
             comm,
             pyramid,
             label: None,
+            signed,
+        }
+    }
+
+    /// The ramp it is drawn on: diverging when signed, else the theme's
+    /// levels.
+    pub fn ramp(&self, theme: Theme) -> &'static Ramp {
+        if self.signed {
+            super::color::diverging_ramp()
+        } else {
+            theme.expression()
+        }
+    }
+
+    /// The legend's low end: `−top` when signed, else 0.
+    pub fn bottom_label(&self) -> String {
+        if self.signed {
+            format!("−{}", significant(self.top, 3))
+        } else {
+            "0".into()
         }
     }
 
@@ -348,4 +397,21 @@ pub fn find(names: &[Box<str>], feature: &str) -> Option<usize> {
         .iter()
         .position(|n| n.as_ref() == feature)
         .or_else(|| names.iter().position(|n| symbol(n) == feature))
+}
+
+/// The `clip` percentile of the sizes of every measured value of `maps`
+/// (values and whether each cell has one): one scale for maps read side by
+/// side.
+pub(super) fn top_of_sizes(maps: &[(&[f32], &[bool])], clip: f32) -> f32 {
+    let sizes: Vec<f32> = maps
+        .iter()
+        .flat_map(|(values, measured)| {
+            values
+                .iter()
+                .zip(measured.iter())
+                .filter(|(_, &m)| m)
+                .map(|(v, _)| v.abs())
+        })
+        .collect();
+    top_of(&sizes, clip)
 }

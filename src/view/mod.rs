@@ -126,10 +126,11 @@ pub fn run_view(args: &ViewArgs) -> anyhow::Result<()> {
         return layout::write_layout(&table, method, out);
     }
     // A summary or a still prints and exits; the rest is on screen.
-    if args.summary || args.png.is_some() || args.pdf.is_some() {
+    let still = args.png.is_some() || args.pdf.is_some() || args.pair_outcomes.is_some();
+    if args.summary || still {
         anyhow::ensure!(
             args.prefix.is_some(),
-            "--summary, --png and --pdf need the run: pinto view <prefix>"
+            "--summary, --png, --pdf and --pair-outcomes need the run: pinto view <prefix>"
         );
         return if args.summary {
             summarize(args)
@@ -330,7 +331,7 @@ impl Base {
                     point: style.point,
                     look: style.look,
                 };
-                render::render(&scene, vp, &style, &[[255; 3]])
+                render::render_on_ramp(&scene, vp, &style, &[[255; 3]], g.ramp(self.theme()))
             }
             None => render::render(&self.scene(level), vp, style, &level.palette),
         }

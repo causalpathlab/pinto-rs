@@ -14,6 +14,8 @@ mod only;
 mod overlap;
 mod pairs;
 #[cfg(feature = "view")]
+mod potential_outcomes;
+#[cfg(feature = "view")]
 mod receivers;
 mod regions;
 mod reporting;

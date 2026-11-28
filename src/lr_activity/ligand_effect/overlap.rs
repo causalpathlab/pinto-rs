@@ -86,6 +86,10 @@ pub struct OverlapTerms {
     pub outcome: Vec<f64>,
     /// The overlap weight of the row's own arm: `1 − e` if exposed, `e` if not.
     pub arm_weight: Vec<f64>,
+    /// Each row's cross-fitted predictions (what the viewer draws of a
+    /// pair, [`super::potential_outcomes`]).
+    #[cfg(feature = "view")]
+    pub predicted: RowPredictions,
     /// What deleting a tile moves the outcome model by, when asked for
     /// ([`overlap_terms_with`]'s `influence`).
     pub influence: Option<OutcomeInfluence>,
@@ -392,6 +396,8 @@ pub fn overlap_terms_with(
     let mut num = vec![0.0; n];
     let mut outcome = vec![0.0; n];
     let mut arm_weight = vec![0.0; n];
+    #[cfg(feature = "view")]
+    let mut predicted = RowPredictions::none(n);
     let mut fits = Vec::with_capacity(cf.k);
     for (k, fold) in products.iter().enumerate() {
         let (train, test) = (&cf.train[k], &cf.test[k]);
@@ -416,6 +422,8 @@ pub fn overlap_terms_with(
             let m0 = base;
             let m1 = base + effect;
             let ei = e[i];
+            #[cfg(feature = "view")]
+            predicted.set(i, (m0, m1, ei));
             let w = ei * (1.0 - ei);
             let yi = pair.y[i];
             h[i] = w;
@@ -438,6 +446,8 @@ pub fn overlap_terms_with(
         num,
         outcome,
         arm_weight,
+        #[cfg(feature = "view")]
+        predicted,
         influence,
     })
 }
@@ -613,5 +623,32 @@ pub fn difference(a: &Estimate, sums_a: &[f64], b: &Estimate, sums_b: &[f64]) ->
         mean_h: f64::NAN,
         ess: f64::NAN,
         df,
+    }
+}
+
+/// The outcome model's cross-fitted predictions without and with the
+/// exposure, `m₀` and `m₁`, and the propensity `e`, per row; NaN for a row
+/// no fold holds out.
+#[cfg(feature = "view")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowPredictions {
+    pub m0: Vec<f64>,
+    pub m1: Vec<f64>,
+    pub propensity: Vec<f64>,
+}
+
+#[cfg(feature = "view")]
+impl RowPredictions {
+    /// `n` rows, none predicted.
+    pub fn none(n: usize) -> Self {
+        RowPredictions {
+            m0: vec![f64::NAN; n],
+            m1: vec![f64::NAN; n],
+            propensity: vec![f64::NAN; n],
+        }
+    }
+
+    fn set(&mut self, i: usize, (m0, m1, e): (f64, f64, f64)) {
+        (self.m0[i], self.m1[i], self.propensity[i]) = (m0, m1, e);
     }
 }

@@ -105,6 +105,8 @@ pub mod output;
 mod overlap;
 mod pairs;
 pub mod pipeline;
+#[cfg(feature = "view")]
+pub mod potential_outcomes;
 mod receivers;
 mod reference;
 mod regression;

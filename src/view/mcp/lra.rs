@@ -3,6 +3,7 @@
 
 use super::super::lra::{self as lra_layer, LraView, PairShow, Sort};
 use super::{value_enum, Open};
+use crate::lr_activity::ligand_effect::output::Estimator;
 use crate::lr_activity::ligand_effect::output::{has_estimate, CONTROLS};
 use crate::lr_activity::outputs::opt_finite;
 use crate::mcp::shown_path;
@@ -33,6 +34,8 @@ pub(in crate::view) struct LraArgs {
     /// Start `pinto lra --only` on the marked pairs, or the one selected
     /// when none is (ctrl+r in the terminal), as a background job.
     start: bool,
+    /// Which estimate the list shows and sorts by: dr, outcome or ipw.
+    estimate: Option<String>,
     /// A `cell`, `cell_type` table read in place of the tables' cell
     /// types; `""` for theirs again.
     cell_types: Option<String>,
@@ -109,6 +112,9 @@ impl Open {
         if let Some(sort) = a.sort.as_deref() {
             filter.sort = value_enum::<Sort>(sort, "sort")?;
         }
+        if let Some(estimate) = a.estimate.as_deref() {
+            filter.estimator = value_enum::<Estimator>(estimate, "estimate")?;
+        }
         let show = a
             .show
             .as_deref()
@@ -155,6 +161,14 @@ impl Open {
         }
         if let (true, Some(row)) = (draw, &row) {
             v.draw(&self.base, &options, &look, row, self.at)?;
+            // a potential outcome shown on the pair alone: lra's fits for it
+            // made again, once, with the table's own options
+            let show_after = show.unwrap_or(v.show);
+            if show_after.needs_outcomes() && !a.together.unwrap_or(v.together) {
+                v.draw_outcomes(&self.base, &options, row, || {
+                    progress("fitting the pair's outcome and propensity models again")
+                })?;
+            }
         }
         if let Some(s) = staged {
             v.commit(s);
@@ -208,9 +222,13 @@ impl Open {
         let v = self.lra.as_ref().expect("the layer is read");
         let table = v.table();
         let rows = &table.rows;
+        let estimator = v.filter().estimator;
         let estimable = rows
             .iter()
-            .filter(|r| has_estimate(r.effect, r.effect_dr_p))
+            .filter(|r| {
+                let e = r.estimate(estimator);
+                has_estimate(e.effect, e.p)
+            })
             .count();
         let shown = v.visible();
         let list: Vec<Value> = shown
@@ -220,8 +238,8 @@ impl Open {
                 let r = &rows[i];
                 json!({
                     "pair": r.name(),
-                    "change": lra_layer::change(r),
-                    "p": opt_finite(r.effect_dr_p),
+                    "change": lra_layer::change(r, estimator),
+                    "p": opt_finite(r.estimate(estimator).p),
                     "marked": v.marked.contains(&r.name()),
                 })
             })
@@ -232,7 +250,16 @@ impl Open {
             let mut out = json!({
                 "pair": r.name(),
                 "warnings": r.warnings,
-                "change": lra_layer::change(r),
+                "change": lra_layer::change(r, estimator),
+                "estimates": <Estimator as clap::ValueEnum>::value_variants().iter().map(|&e| {
+                    let x = r.estimate(e);
+                    (super::super::value_name(&e), json!({
+                        "effect": opt_finite(x.effect),
+                        "se": opt_finite(x.se),
+                        "p": opt_finite(x.p),
+                        "change": lra_layer::change(r, e),
+                    }))
+                }).collect::<serde_json::Map<_, _>>(),
                 "effect_dr": opt_finite(r.effect),
                 "effect_dr_se": opt_finite(r.effect_dr_se),
                 "effect_dr_p": opt_finite(r.effect_dr_p),
@@ -278,6 +305,19 @@ impl Open {
                     "competence": on.map.competence,
                 });
                 out["map"]["cell_types"] = cell_types_reply(v, on);
+                if let Some(e) = on.outcomes_error() {
+                    out["map"]["outcomes"] = json!({ "error": e });
+                }
+                if let Some(o) = on.outcomes_read() {
+                    // the outcome layers split exposed and not at their own
+                    // threshold, the one lra's average leans on most
+                    out["map"]["outcomes"] = json!({
+                        "threshold": o.reads.threshold,
+                        "threshold_note": "the potential outcomes split exposed and unexposed at this threshold (tau_top), not at map.threshold",
+                        "competent_receivers_fitted": o.reads.n_fitted(),
+                        "estimate": super::super::value_name(&estimator),
+                    });
+                }
                 out["drawn"] = self.pair_drawn.into();
             }
             out
@@ -293,6 +333,7 @@ impl Open {
             "filter": {
                 "search": f.search,
                 "sort": f.sort.name(),
+                "estimate": super::super::value_name(&f.estimator),
             },
             "shown": shown.len(),
             "marked": v.marked.iter().collect::<Vec<_>>(),
@@ -304,6 +345,9 @@ impl Open {
                         (one threshold when lra was given --threshold); \
                         tau_top: the threshold the average weighs most, at weight \
                         tau_top_weight; threshold: the one the counts and the map read; \
+                        estimate (filter.estimate): which estimate the list and change \
+                        show, dr (the headline) unless outcome or ipw is asked; \
+                        selected.estimates: all three, each its effect, se, p and change; \
                         controls: the effect minus the negative control \
                         (receptor-negative receivers) as a log rate ratio, with its \
                         two-sided p (a small p with a negative difference falls short of \

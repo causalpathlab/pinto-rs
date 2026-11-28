@@ -1,6 +1,6 @@
 use super::fixture::synth_cells;
 use crate::util::common::*;
-use crate::view::data::{Communities, Geometry};
+use crate::view::data::{Communities, Geometry, NO_CLUSTER};
 use crate::view::gene::*;
 use crate::view::index::Grid;
 use crate::view::markers::FeatureRates;
@@ -290,4 +290,37 @@ fn the_legend_names_the_scale_shown() {
     let expr = Expression::open(&files, &geom).unwrap();
     let g = expr.observed("GENE1", &geom, 100., &grid).unwrap();
     assert_eq!(g.title(), "GENE1 log1p CP10k");
+}
+
+/// A signed map zoomed out: a bin averages the cells with a value, so the
+/// cells without one (receivers not competent, cells not receivers) do not
+/// pull it to the ramp's middle.
+#[test]
+fn a_signed_map_zoomed_out_averages_only_the_cells_with_a_value() {
+    let geom = Geometry::from_cells(synth_cells(5, 1));
+    let grid = Grid::build(&geom.x, &geom.y, geom.bounds(), 6.);
+    let values = [-2., 0., 0., 0., 0.];
+    let measured = [true, false, false, false, false];
+    let top = top_of_sizes(&[(&values, &measured)], 100.);
+    assert_eq!(top, 2.);
+    let g = GeneMap::on_scale("effect", (&values, &measured), (top, 100.), true, &grid);
+    assert_eq!(g.comm.prop[0], 0, "−top at the ramp's bottom");
+    assert_eq!(&g.comm.cluster[1..], &[NO_CLUSTER; 4]);
+    let all = g.pyramid.levels.last().unwrap();
+    let with_value = (all.count[0] - all.absent[0]) as f32;
+    assert_eq!(with_value, 1.);
+    assert_eq!(
+        all.prop[0] / with_value,
+        0.,
+        "still at the bottom zoomed out"
+    );
+    assert_eq!(g.bottom_label(), "−2.00");
+    assert!(g.top_label().starts_with("2"));
+
+    // two maps on one scale: the larger of their sizes
+    let other = [3., 0., 0., 0., 0.];
+    assert_eq!(
+        top_of_sizes(&[(&values, &measured), (&other, &measured)], 100.),
+        3.
+    );
 }
