@@ -74,11 +74,8 @@ fn contrast_gradient_matches_finite_differences_with_and_without_a_section() {
         number_of_donors: 3,
     };
     let deviation = vec![0.3, -0.2, 0.1, 0.5, -0.4, 0.2];
-    let left_out_section_3 = LeftOutSection {
-        section_index_of_pair: &sections,
-        left_out_section: 3,
-    };
-    for left_out in [None, Some(&left_out_section_3)] {
+    let left_out_section_3: (&[usize], usize) = (&sections, 3);
+    for left_out in [None, Some(left_out_section_3)] {
         let mut gradient = vec![0f32; 6];
         contrast_loss_and_gradient(&deviation, &sets, &states, left_out, &mut gradient);
         let mut scratch = vec![0f32; 6];
@@ -117,15 +114,12 @@ fn leaving_out_a_section_with_no_pairs_changes_nothing() {
     let mut gradient = vec![0f32; 6];
     let mut gradient_without_empty = vec![0f32; 6];
     let loss = contrast_loss_and_gradient(&deviation, &sets, &states, None, &mut gradient);
-    let empty_section = LeftOutSection {
-        section_index_of_pair: &sections,
-        left_out_section: 6,
-    };
+    let empty_section: (&[usize], usize) = (&sections, 6);
     let loss_without_empty = contrast_loss_and_gradient(
         &deviation,
         &sets,
         &states,
-        Some(&empty_section),
+        Some(empty_section),
         &mut gradient_without_empty,
     );
     assert_eq!(loss, loss_without_empty);
@@ -157,15 +151,12 @@ fn a_refit_without_a_section_from_the_full_fit_lands_where_one_from_zero_does() 
         gradient_mapping_tolerance: 1e-7,
     };
     let full = fit_deviation_of_gene(&sets, &states, None, None, &settings).deviation;
-    let left_out = LeftOutSection {
-        section_index_of_pair: &sections,
-        left_out_section: 4,
-    };
+    let left_out: (&[usize], usize) = (&sections, 4);
     let from_zero =
-        fit_deviation_of_gene(&sets, &states, None, Some(&left_out), &settings).deviation;
-    let from_full = super::section_jackknife::deviation_without_each_section(
-        &full, &sets, &states, &sections, 6, &settings,
-    );
+        fit_deviation_of_gene(&sets, &states, None, Some(left_out), &settings).deviation;
+    let gathered = GatheredSets::new(&sets, &states, &sections);
+    let from_full =
+        super::section_jackknife::refit_without_each_section(&gathered, &full, 6, &settings);
     for (w, z) in from_full[4].deviation.iter().zip(&from_zero) {
         assert!(
             (w - z).abs() < 1e-3,
@@ -373,8 +364,9 @@ fn batched_candle_fit_agrees_with_the_cpu_fit_and_its_jackknife() {
     for (activity, fit) in genes.iter().zip(&batched) {
         let sets = contrast_sets_of_gene(activity, &anchors, &matched);
         let deviation = fit_deviation_of_gene(&sets, &states, None, None, &settings).deviation;
-        let refits = super::section_jackknife::deviation_without_each_section(
-            &deviation, &sets, &states, &sections, 6, &settings,
+        let gathered = GatheredSets::new(&sets, &states, &sections);
+        let refits = super::section_jackknife::refit_without_each_section(
+            &gathered, &deviation, 6, &settings,
         );
         let close = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3);
         assert!(
@@ -410,4 +402,57 @@ fn pb_pairs_keep_self_loops_and_average_counts_and_coordinates() {
     let coordinates = [1.0, 0.0, 1.0, 2.0, 1.0, 4.0, 1.0, 6.0];
     let means = mean_flat_rows_over_units(&coordinates, 2, &unit_of_cell_pair, &[1, 1, 2]);
     assert_eq!(means, vec![1.0, 0.0, 1.0, 2.0, 1.0, 5.0]);
+}
+
+/// The step's curvature bound is at least the loss's largest curvature: the
+/// top eigenvalue of its Hessian, by finite differences of the gradient, at
+/// a few deviations, with and without a section.
+#[test]
+fn the_curvature_bound_holds_the_losss_hessian() {
+    let (coordinates, donors, state) = pairs_on_a_line(3, 5);
+    // a far state, so the bound is not the same for every set
+    let coordinates: Vec<f32> = coordinates
+        .chunks(2)
+        .zip(&state)
+        .flat_map(|(c, &s)| [c[0], if s == 1.0 { 4.0 } else { c[1] }])
+        .collect();
+    let matched = matched_at_same_state(3, 5);
+    let sections = two_sections_per_donor(3, 5);
+    let activity: Vec<f32> = (0..15).map(|p| 1.0 + (p % 4) as f32).collect();
+    let anchors: Vec<u32> = (0..15).collect();
+    let sets = contrast_sets_of_gene(&activity, &anchors, &matched);
+    let states = PairStates {
+        state_coordinates: &coordinates,
+        coordinates_per_pair: 2,
+        donor_index_of_pair: &donors,
+        number_of_donors: 3,
+    };
+    let gathered = GatheredSets::new(&sets, &states, &sections);
+    let left_out_section_3: (&[usize], usize) = (&sections, 3);
+    for left_out in [None, Some(left_out_section_3)] {
+        let bound = gathered
+            .kept_activity_and_curvature(left_out.map(|l| l.1 as u32))
+            .1;
+        for deviation in [vec![0f32; 6], vec![0.3, -0.2, 0.1, 0.5, -0.4, 0.2]] {
+            let gradient_at = |x: &[f32]| {
+                let mut g = vec![0f32; 6];
+                contrast_loss_and_gradient(x, &sets, &states, left_out, &mut g);
+                g
+            };
+            let h = 1e-2;
+            let hessian = Mat::from_fn(6, 6, |i, j| {
+                let (mut up, mut down) = (deviation.clone(), deviation.clone());
+                up[j] += h;
+                down[j] -= h;
+                (gradient_at(&up)[i] - gradient_at(&down)[i]) / (2.0 * h)
+            });
+            let symmetric = (&hessian + hessian.transpose()) / 2.0;
+            let top = symmetric.symmetric_eigen().eigenvalues.max();
+            assert!(top > 0.0, "the loss curves");
+            assert!(
+                top <= bound * 1.01,
+                "largest curvature {top} above the bound {bound}"
+            );
+        }
+    }
 }

@@ -36,12 +36,6 @@ pub struct ContrastSetsOfGene {
     pub members_per_set: usize,
 }
 
-impl ContrastSetsOfGene {
-    pub fn number_of_sets(&self) -> usize {
-        self.member_pair.len() / self.members_per_set.max(1)
-    }
-}
-
 /// The sets of `anchor_pairs` in which the gene has any activity
 /// (`activity_of_pair`, dense over all pairs); a set with none adds nothing
 /// to the loss and is left out.
@@ -93,94 +87,243 @@ impl PairStates<'_> {
 /// (donor `d`'s coefficients at `d * coordinates_per_pair ..`).
 pub type DeviationOfGene = Vec<f32>;
 
-/// A section whose pairs the loss leaves out (for the section jackknife):
-/// a set anchored in it is dropped, and its pairs drop out of every other
-/// set (neither drawn as the positive nor in the softmax).
-pub struct LeftOutSection<'a> {
-    pub section_index_of_pair: &'a [usize],
-    pub left_out_section: usize,
+/// A gene's sets laid out for its fits: each member's state coordinates and
+/// their squared norm, donor, activity and section side by side in set
+/// order, gathered once so that the fits' iterations read them in order
+/// (once for the full fit and its refits alike,
+/// `section_jackknife::fit_with_section_jackknife`), rather than from every
+/// pair of the tissue. With its gene's sets, it holds about
+/// (anchors × members) × (state axes + 7) numbers per gene in fitting, one
+/// gene per thread.
+pub struct GatheredSets {
+    width: usize,
+    members_per_set: usize,
+    /// `[members × width]`.
+    coordinates: Vec<f32>,
+    squared_norm: Vec<f32>,
+    donor: Vec<u32>,
+    activity: Vec<f32>,
+    section: Vec<u32>,
 }
 
-impl LeftOutSection<'_> {
-    fn leaves_out(&self, pair: u32) -> bool {
-        self.section_index_of_pair[pair as usize] == self.left_out_section
+impl GatheredSets {
+    /// `sets` on `states`, each member with its section from
+    /// `section_index_of_pair`.
+    pub fn new(
+        sets: &ContrastSetsOfGene,
+        states: &PairStates,
+        section_index_of_pair: &[usize],
+    ) -> Self {
+        let width = states.coordinates_per_pair;
+        let mut coordinates = Vec::with_capacity(sets.member_pair.len() * width);
+        for &pair in &sets.member_pair {
+            coordinates.extend_from_slice(states.coordinates_of(pair));
+        }
+        let pairs = sets.member_pair.iter().map(|&p| p as usize);
+        GatheredSets {
+            width,
+            members_per_set: sets.members_per_set,
+            squared_norm: coordinates
+                .chunks(width.max(1))
+                .map(|z| z.iter().map(|x| x * x).sum())
+                .collect(),
+            coordinates,
+            donor: pairs
+                .clone()
+                .map(|p| states.donor_index_of_pair[p] as u32)
+                .collect(),
+            activity: sets.member_activity.clone(),
+            section: pairs.map(|p| section_index_of_pair[p] as u32).collect(),
+        }
+    }
+
+    fn number_of_sets(&self) -> usize {
+        self.donor.len() / self.members_per_set.max(1)
+    }
+
+    fn members(&self, set: usize) -> std::ops::Range<usize> {
+        set * self.members_per_set..(set + 1) * self.members_per_set
+    }
+
+    /// Whether member `m` is outside the section `left_out` leaves out. A
+    /// member counts in that fit when it and its set's anchor (the set's
+    /// first member) both are; a set whose anchor is not has no kept
+    /// activity ([`GatheredSets::kept_activity_and_curvature`]) and is
+    /// skipped whole.
+    fn outside(&self, m: usize, left_out: Option<u32>) -> bool {
+        left_out.is_none_or(|s| self.section[m] != s)
+    }
+
+    /// In a fit leaving out `left_out`: each set's kept activity (0 for a set
+    /// anchored in it), and a bound on the smooth loss's curvature, each
+    /// kept set's largest squared norm of a kept member averaged by the
+    /// set's kept activity (the loss's Hessian averages each set's softmax
+    /// covariance of its members' coordinates the same way, and a covariance
+    /// is at most the largest squared norm). Both are fixed for the fit.
+    pub(super) fn kept_activity_and_curvature(&self, left_out: Option<u32>) -> (Vec<f32>, f32) {
+        let (mut weighted, mut total) = (0f64, 0f64);
+        let kept_activity = (0..self.number_of_sets())
+            .map(|set| {
+                let members = self.members(set);
+                if !self.outside(members.start, left_out) {
+                    return 0.0;
+                }
+                let (mut activity, mut largest) = (0f32, 0f32);
+                for m in members.filter(|&m| self.outside(m, left_out)) {
+                    activity += self.activity[m];
+                    largest = largest.max(self.squared_norm[m]);
+                }
+                weighted += activity as f64 * largest as f64;
+                total += activity as f64;
+                activity
+            })
+            .collect();
+        let bound = if total > 0.0 {
+            ((weighted / total) as f32).max(1e-6)
+        } else {
+            1e-6
+        };
+        (kept_activity, bound)
+    }
+
+    /// For every fit still running, the gradient of the smooth part of its
+    /// loss at its `extrapolated` deviation, normalized by the activity it
+    /// keeps (and with `loss`, the loss itself): one pass over the sets for
+    /// all of them, each set's members read once.
+    fn gradients(&self, fits: &mut [Fit], loss: bool) {
+        let width = self.width;
+        for fit in fits.iter_mut().filter(|f| f.running) {
+            fit.gradient.iter_mut().for_each(|g| *g = 0.0);
+            fit.loss = 0.0;
+        }
+        // each member's exp(score − max score) in its set, 0 when left out
+        let mut weight = vec![0f32; self.members_per_set];
+        for set in 0..self.number_of_sets() {
+            let members = self.members(set);
+            for fit in fits.iter_mut().filter(|f| f.running) {
+                let set_activity = fit.kept_activity[set];
+                if set_activity <= 0.0 {
+                    continue;
+                }
+                let left_out = fit.left_out;
+                let mut max_score = f32::NEG_INFINITY;
+                for (w, m) in weight.iter_mut().zip(members.clone()) {
+                    *w = if self.outside(m, left_out) {
+                        let d = self.donor[m] as usize;
+                        dot(
+                            &fit.extrapolated[d * width..(d + 1) * width],
+                            &self.coordinates[m * width..(m + 1) * width],
+                        )
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                    max_score = max_score.max(*w);
+                }
+                let mut partition = 0f32;
+                for w in weight.iter_mut() {
+                    *w = (*w - max_score).exp();
+                    partition += *w;
+                }
+                let log_partition = if loss {
+                    max_score + partition.ln()
+                } else {
+                    0.0
+                };
+                for (&w, m) in weight.iter().zip(members.clone()) {
+                    if w == 0.0 && !self.outside(m, left_out) {
+                        continue;
+                    }
+                    let a = self.activity[m];
+                    if loss {
+                        let score = max_score + w.ln();
+                        fit.loss += (a * (log_partition - score)) as f64;
+                    }
+                    // d loss / d score(m) = set activity · P(m) − activity(m)
+                    let g = set_activity * w / partition - a;
+                    let d = self.donor[m] as usize;
+                    for (gradient, x) in fit.gradient[d * width..(d + 1) * width]
+                        .iter_mut()
+                        .zip(&self.coordinates[m * width..(m + 1) * width])
+                    {
+                        *gradient += g * x;
+                    }
+                }
+            }
+        }
+        for fit in fits.iter_mut().filter(|f| f.running) {
+            let total = fit.total_activity;
+            fit.gradient
+                .iter_mut()
+                .for_each(|g| *g = (*g as f64 / total) as f32);
+            fit.loss /= total;
+        }
     }
 }
 
+/// One fit in progress: FISTA's iterates, the section it leaves out, and
+/// what that fixes (each set's kept activity, their total, the step).
+struct Fit {
+    left_out: Option<u32>,
+    kept_activity: Vec<f32>,
+    total_activity: f64,
+    step: f32,
+    deviation: Vec<f32>,
+    extrapolated: Vec<f32>,
+    gradient: Vec<f32>,
+    loss: f64,
+    momentum: f32,
+    running: bool,
+}
+
+impl Fit {
+    /// A fit on `gathered` from `start`, leaving out `left_out`.
+    fn new(gathered: &GatheredSets, start: Vec<f32>, left_out: Option<u32>) -> Self {
+        let (kept_activity, curvature) = gathered.kept_activity_and_curvature(left_out);
+        let total_activity = kept_activity.iter().map(|&a| a as f64).sum();
+        Fit {
+            left_out,
+            kept_activity,
+            total_activity,
+            step: 1.0 / curvature,
+            extrapolated: start.clone(),
+            gradient: vec![0f32; start.len()],
+            deviation: start,
+            loss: 0.0,
+            momentum: 1.0,
+            running: total_activity > 0.0,
+        }
+    }
+}
+
+/// Every pair in section 0, for fits that leave no section out.
+#[cfg(test)]
+fn one_section(states: &PairStates) -> Vec<usize> {
+    vec![0; states.donor_index_of_pair.len()]
+}
+
 /// The smooth part of the loss at `deviation`, optionally without one
-/// section's pairs, normalized by the activity it keeps; its gradient goes
-/// into `gradient` (same layout).
+/// section's pairs (`left_out`: each pair's section, the one left out),
+/// normalized by the activity it keeps; its gradient goes into `gradient`
+/// (same layout).
+#[cfg(test)]
 pub fn contrast_loss_and_gradient(
     deviation: &[f32],
     sets: &ContrastSetsOfGene,
     states: &PairStates,
-    left_out: Option<&LeftOutSection>,
+    left_out: Option<(&[usize], usize)>,
     gradient: &mut [f32],
 ) -> f32 {
-    let width = states.coordinates_per_pair;
-    gradient.iter_mut().for_each(|g| *g = 0.0);
-    let kept = |pair: u32| left_out.is_none_or(|l| !l.leaves_out(pair));
-    let mut total_activity = 0f64;
-    let mut loss = 0f64;
-    let mut member_scores = vec![0f32; sets.members_per_set];
-    for set in 0..sets.number_of_sets() {
-        let range = set * sets.members_per_set..(set + 1) * sets.members_per_set;
-        let pairs = &sets.member_pair[range.clone()];
-        let activity = &sets.member_activity[range];
-        // the set belongs to its anchor, the first member
-        if !kept(pairs[0]) {
-            continue;
-        }
-        for (score, &pair) in member_scores.iter_mut().zip(pairs) {
-            let donor = states.donor_index_of_pair[pair as usize];
-            *score = if kept(pair) {
-                dot(
-                    &deviation[donor * width..(donor + 1) * width],
-                    states.coordinates_of(pair),
-                )
-            } else {
-                f32::NEG_INFINITY
-            };
-        }
-        let set_activity: f32 = pairs
-            .iter()
-            .zip(activity)
-            .filter(|(&p, _)| kept(p))
-            .map(|(_, &a)| a)
-            .sum();
-        if set_activity <= 0.0 {
-            continue;
-        }
-        total_activity += set_activity as f64;
-        let max_score = member_scores
-            .iter()
-            .copied()
-            .fold(f32::NEG_INFINITY, f32::max);
-        let partition: f32 = member_scores.iter().map(|s| (s - max_score).exp()).sum();
-        let log_partition = max_score + partition.ln();
-        for ((&score, &pair), &a) in member_scores.iter().zip(pairs).zip(activity) {
-            if !kept(pair) {
-                continue;
-            }
-            loss += (a * (log_partition - score)) as f64;
-            // d loss / d score(m) = set activity · P(m) − activity(m)
-            let weight = set_activity * (score - log_partition).exp() - a;
-            let donor = states.donor_index_of_pair[pair as usize];
-            for (g, x) in gradient[donor * width..(donor + 1) * width]
-                .iter_mut()
-                .zip(states.coordinates_of(pair))
-            {
-                *g += weight * x;
-            }
-        }
-    }
-    if total_activity <= 0.0 {
-        return 0.0;
-    }
-    gradient
-        .iter_mut()
-        .for_each(|g| *g = (*g as f64 / total_activity) as f32);
-    (loss / total_activity) as f32
+    let whole = one_section(states);
+    let sections = left_out.map_or(whole.as_slice(), |l| l.0);
+    let gathered = GatheredSets::new(sets, states, sections);
+    let mut fits = [Fit::new(
+        &gathered,
+        deviation.to_vec(),
+        left_out.map(|l| l.1 as u32),
+    )];
+    gathered.gradients(&mut fits, true);
+    gradient.copy_from_slice(&fits[0].gradient);
+    fits[0].loss as f32
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
@@ -222,84 +365,101 @@ pub struct ContrastFitSettings {
 }
 
 /// Fit one gene's deviation by FISTA, from 0 or from `start`, optionally
-/// without one section's pairs (a section jackknife replicate, started from
-/// the full fit: `section_jackknife`). The step is 1 / L with L the largest
-/// squared norm of a member's state coordinates, a bound on the smooth
-/// loss's curvature (a softmax's covariance of the members' coordinates).
+/// without one section's pairs (`left_out`: each pair's section, the one
+/// left out).
+#[cfg(test)]
 pub fn fit_deviation_of_gene(
     sets: &ContrastSetsOfGene,
     states: &PairStates,
     start: Option<&[f32]>,
-    left_out: Option<&LeftOutSection>,
+    left_out: Option<(&[usize], usize)>,
     settings: &ContrastFitSettings,
 ) -> FitOfGene {
     let size = states.number_of_donors * states.coordinates_per_pair;
-    let mut deviation = match start {
-        Some(start) => start.to_vec(),
-        None => vec![0f32; size],
-    };
-    if sets.number_of_sets() == 0 {
-        return FitOfGene {
-            deviation,
-            reached_iteration_cap: false,
-        };
-    }
-    let curvature_bound = sets
-        .member_pair
-        .iter()
-        .map(|&p| states.coordinates_of(p).iter().map(|x| x * x).sum::<f32>())
-        .fold(0f32, f32::max)
-        .max(1e-6);
-    let step = 1.0 / curvature_bound;
-    let threshold = step * settings.group_lasso_penalty;
+    let start = start.map_or_else(|| vec![0f32; size], <[f32]>::to_vec);
+    let whole = one_section(states);
+    let sections = left_out.map_or(whole.as_slice(), |l| l.0);
+    let gathered = GatheredSets::new(sets, states, sections);
+    fit_together(&gathered, &start, &[left_out.map(|l| l.1 as u32)], settings)
+        .pop()
+        .expect("one fit")
+}
 
-    let mut extrapolated = deviation.clone();
-    let mut gradient = vec![0f32; size];
-    let mut momentum = 1f32;
+/// Fit several deviations of one gene at once by FISTA, each from `start`
+/// and leaving out its section in `left_outs` (`None`: none), all on
+/// `gathered`: each iteration is one pass over the sets for every fit still
+/// running (the full fit alone, or the refits of the section jackknife
+/// together). Each fit's step is 1 / L with L the activity-weighted bound on
+/// its loss's curvature ([`GatheredSets::kept_activity_and_curvature`]): a
+/// bound for the whole loss, not its one most extreme pair, so the step is
+/// as long as the loss allows. Each fit stops at its own optimum.
+pub fn fit_together(
+    gathered: &GatheredSets,
+    start: &[f32],
+    left_outs: &[Option<u32>],
+    settings: &ContrastFitSettings,
+) -> Vec<FitOfGene> {
+    let width = gathered.width;
+    let mut fits: Vec<Fit> = left_outs
+        .iter()
+        .map(|&left_out| Fit::new(gathered, start.to_vec(), left_out))
+        .collect();
     for _ in 0..settings.max_iterations {
-        contrast_loss_and_gradient(&extrapolated, sets, states, left_out, &mut gradient);
-        let mut next: Vec<f32> = extrapolated
-            .iter()
-            .zip(&gradient)
-            .map(|(y, g)| y - step * g)
-            .collect();
-        shrink_each_donor_row_by_group_lasso(&mut next, states.coordinates_per_pair, threshold);
-        // restart the momentum when the step goes against the gradient
-        let against_gradient: f32 = extrapolated
-            .iter()
-            .zip(&next)
-            .zip(&deviation)
-            .map(|((y, n), d)| (y - n) * (n - d))
-            .sum();
-        let blend = if against_gradient > 0.0 {
-            momentum = 1.0;
-            0.0
-        } else {
-            let next_momentum = (1.0 + (1.0 + 4.0 * momentum * momentum).sqrt()) / 2.0;
-            let blend = (momentum - 1.0) / next_momentum;
-            momentum = next_momentum;
-            blend
-        };
-        // the gradient mapping (y − next) / step: 0 only at an optimum
-        let gradient_mapping_squared: f32 = extrapolated
-            .iter()
-            .zip(&next)
-            .map(|(y, n)| (y - n) * (y - n))
-            .sum::<f32>()
-            / (step * step);
-        for ((y, n), d) in extrapolated.iter_mut().zip(&next).zip(&deviation) {
-            *y = n + blend * (n - d);
+        if !fits.iter().any(|f| f.running) {
+            break;
         }
-        deviation = next;
-        if gradient_mapping_squared.sqrt() <= settings.gradient_mapping_tolerance {
-            return FitOfGene {
-                deviation,
-                reached_iteration_cap: false,
+        gathered.gradients(&mut fits, false);
+        for fit in fits.iter_mut().filter(|f| f.running) {
+            let step = fit.step;
+            let mut next: Vec<f32> = fit
+                .extrapolated
+                .iter()
+                .zip(&fit.gradient)
+                .map(|(y, g)| y - step * g)
+                .collect();
+            shrink_each_donor_row_by_group_lasso(
+                &mut next,
+                width,
+                step * settings.group_lasso_penalty,
+            );
+            // restart the momentum when the step goes against the gradient
+            let against_gradient: f32 = fit
+                .extrapolated
+                .iter()
+                .zip(&next)
+                .zip(&fit.deviation)
+                .map(|((y, n), d)| (y - n) * (n - d))
+                .sum();
+            let blend = if against_gradient > 0.0 {
+                fit.momentum = 1.0;
+                0.0
+            } else {
+                let next_momentum = (1.0 + (1.0 + 4.0 * fit.momentum * fit.momentum).sqrt()) / 2.0;
+                let blend = (fit.momentum - 1.0) / next_momentum;
+                fit.momentum = next_momentum;
+                blend
             };
+            // the gradient mapping (y − next) / step: 0 only at an optimum
+            let gradient_mapping_squared: f32 = fit
+                .extrapolated
+                .iter()
+                .zip(&next)
+                .map(|(y, n)| (y - n) * (y - n))
+                .sum::<f32>()
+                / (step * step);
+            for ((y, n), d) in fit.extrapolated.iter_mut().zip(&next).zip(&fit.deviation) {
+                *y = n + blend * (n - d);
+            }
+            fit.deviation = next;
+            if gradient_mapping_squared.sqrt() <= settings.gradient_mapping_tolerance {
+                fit.running = false;
+            }
         }
     }
-    FitOfGene {
-        deviation,
-        reached_iteration_cap: true,
-    }
+    fits.into_iter()
+        .map(|f| FitOfGene {
+            reached_iteration_cap: f.running,
+            deviation: f.deviation,
+        })
+        .collect()
 }

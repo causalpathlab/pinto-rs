@@ -10,9 +10,7 @@
 //! pooled counts on each pair, divided by its same-section factor.
 
 use super::batched_contrast_fit::{fit_block_of_genes, SharedContrastTensors};
-use super::contrast_fit::{
-    contrast_sets_of_gene, fit_deviation_of_gene, ContrastFitSettings, PairStates,
-};
+use super::contrast_fit::{contrast_sets_of_gene, ContrastFitSettings, PairStates};
 use super::matched_other_donor_pairs::MatchedOtherDonorPairs;
 use super::outputs::FittedGene;
 use super::{same_section_gene_factor, section_jackknife, IndexedSections};
@@ -117,9 +115,7 @@ pub(super) fn fit_genes_on_cpu_threads(
                 let sets =
                     contrast_sets_of_gene(&scratch.activity_of_pair, anchor_pairs, inputs.matched);
                 clear_activity_of_gene(nonzero_pairs, scratch);
-                let full_fit = fit_deviation_of_gene(&sets, states, None, None, settings);
-                let refits = section_jackknife::deviation_without_each_section(
-                    &full_fit.deviation,
+                let (full_fit, refits) = section_jackknife::fit_with_section_jackknife(
                     &sets,
                     states,
                     &inputs.sections.section_index_of_pair,

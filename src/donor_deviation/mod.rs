@@ -145,7 +145,11 @@ pub struct DonorDeviationArgs {
     #[arg(
         long,
         default_value_t = 50_000,
-        help = "Anchor pairs the contrast uses at most (sampled; every pair is read out)"
+        help = "Anchor pairs the contrast uses at most (sampled; every pair is read out)",
+        long_help = "Anchor pairs the contrast uses at most, sampled; every pair is read\n\
+                     out. Each thread fitting a gene holds its sets laid out: about\n\
+                     anchors × (--matched-pairs + 1) × (state axes + 7) numbers (about\n\
+                     20 MB at the defaults), so memory grows with this and the threads."
     )]
     pub max_anchor_pairs: usize,
 
