@@ -26,7 +26,7 @@
 //! ```
 //!
 //! then the group-lasso proximal step on each donor row, and momentum with
-//! a gradient-based restart, per item, as in `fit_deviation_of_gene`. An item
+//! a gradient-based restart, per item, as in `contrast_fit::fit_together`. An item
 //! stops at its own tolerance and is frozen until the block finishes.
 //!
 //! A block runs in two phases: the genes' full fits, then their refits
@@ -61,8 +61,8 @@ pub struct SharedContrastTensors {
     member_block_coordinates: Tensor,
     /// Z̃ᵀ, contiguous: `[donors × width, sets × members]`.
     member_block_coordinates_transposed: Tensor,
-    /// The squared norm of each member's state coordinates,
-    /// `[sets, members]`: the per-gene step size's curvature bound.
+    /// Each member's squared norm of its state coordinates, `[sets,
+    /// members]`, for each item's curvature bound.
     member_squared_norm: Tensor,
     /// `[fits, sets, members]`, 1 for a member that counts in that fit.
     member_kept_of_fit: Tensor,
@@ -186,29 +186,11 @@ pub fn fit_block_of_genes(
         (genes, sets, members),
         device,
     )?;
-    // per gene, the step's curvature bound: the largest squared norm of a
-    // member of a set the gene has any activity in
-    let set_has_activity = activity_of_gene
-        .sum_keepdim(D::Minus1)?
-        .gt(0.0)?
-        .to_dtype(DType::F32)?;
-    let curvature_bound_of_gene = set_has_activity
-        .broadcast_mul(
-            &shared
-                .member_squared_norm
-                .max_keepdim(D::Minus1)?
-                .unsqueeze(0)?,
-        )?
-        .flatten_from(1)?
-        .max_keepdim(1)?
-        .maximum(1e-6)?;
-
     // phase 1: each gene's full fit (fit 0), from 0
     let gene_index: Vec<u32> = (0..genes as u32).collect();
     let full_fits = fista_on_items(
         shared,
         &activity_of_gene,
-        &curvature_bound_of_gene,
         &gene_index,
         &vec![0u32; genes],
         None,
@@ -239,7 +221,6 @@ pub fn fit_block_of_genes(
         let refits = fista_on_items(
             shared,
             &activity_of_gene,
-            &curvature_bound_of_gene,
             &item_gene,
             &item_fit,
             Some(starts),
@@ -273,7 +254,6 @@ struct ItemFits {
 fn fista_on_items(
     shared: &SharedContrastTensors,
     activity_of_gene: &Tensor,
-    curvature_bound_of_gene: &Tensor,
     item_gene: &[u32],
     item_fit: &[u32],
     start: Option<Tensor>,
@@ -298,9 +278,22 @@ fn fista_on_items(
         .flatten_from(1)?
         .sum_keepdim(1)?
         .maximum(f32::MIN_POSITIVE as f64)?;
+    // per item: step 1 / L, L its curvature bound: each set's largest squared
+    // norm of a kept member, averaged by the set's kept activity (as
+    // `GatheredSets::curvature_bound`)
+    let set_largest = kept
+        .broadcast_mul(&shared.member_squared_norm.unsqueeze(0)?)?
+        .max_keepdim(D::Minus1)?;
+    let curvature = set_largest
+        .mul(&set_activity)?
+        .flatten_from(1)?
+        .sum_keepdim(1)?
+        .div(&total_activity)?
+        .maximum(1e-6)?;
     drop(kept);
-    // per item: step 1 / L and the proximal threshold step · λ
-    let step = gather_items(curvature_bound_of_gene, &item_gene)?.recip()?;
+    drop(set_largest);
+    // and the proximal threshold step · λ
+    let step = curvature.recip()?;
     let threshold = step.affine(settings.group_lasso_penalty as f64, 0.0)?;
 
     let mut deviation = match start {
@@ -310,7 +303,7 @@ fn fista_on_items(
     let mut extrapolated = deviation.clone();
     let mut momentum = Tensor::ones((items, 1), DType::F32, device)?;
     // 1 while the item is still being fitted (an item left without activity
-    // has a zero gradient and shrinks to 0, as in `fit_deviation_of_gene`)
+    // has a zero gradient and shrinks to 0, as in `contrast_fit::fit_together`)
     let mut active = Tensor::ones((items, 1), DType::F32, device)?;
     let z = &shared.member_block_coordinates;
     let z_transposed = &shared.member_block_coordinates_transposed;
