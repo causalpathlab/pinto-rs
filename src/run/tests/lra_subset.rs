@@ -31,3 +31,30 @@ fn a_subset_run_passes_what_the_terminal_passes() {
     tui.sort();
     assert_eq!(mcp, tui);
 }
+
+#[test]
+fn a_subset_of_a_link_community_table_runs_in_its_community() {
+    let options = LraOptions {
+        link_community: Some(3),
+        ..LraOptions::default()
+    };
+    let only = vec!["L1:R1".to_string()];
+    let manifest = Path::new("r.pinto.json");
+    let a = crate::mcp::parse(subset_args(manifest, "r", &options, &only)).unwrap();
+    let mut mcp =
+        super::super::lra::lra_argv(&a, LraMethod::ContactEffect, Some("r.pinto.json"), "r");
+    // the community comes with the options; the terminal adds the fitted
+    // --min-receivers (lra_command)
+    let mut tui = options.argv(
+        Some("r.pinto.json"),
+        Some("r"),
+        LraMethod::ContactEffect,
+        &only,
+    );
+    tui.push("--min-receivers=1".to_string());
+    mcp.sort();
+    tui.sort();
+    assert_eq!(mcp, tui);
+    assert!(mcp.contains(&"--link-community=3".to_string()), "{mcp:?}");
+    assert!(mcp.contains(&"--min-receivers=1".to_string()), "{mcp:?}");
+}

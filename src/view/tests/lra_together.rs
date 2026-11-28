@@ -155,3 +155,35 @@ fn view_lra_draws_the_marked_pairs_together_and_view_map_says_so() {
     let r = lra(&mut open, json!({"together": false, "pair": "L1:R1"})).unwrap();
     assert!(r["together"].is_null());
 }
+
+#[test]
+fn a_link_community_table_is_named_and_picked_by_its_label() {
+    use crate::view::mcp::{LraArgs, Open};
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let (prefix, _) = lra_run(dir.path());
+    // a community's table the manifest does not record, read by its path
+    let path = format!("{prefix}.lra.link-community-3.parquet");
+    std::fs::copy(format!("{prefix}.lra.parquet"), &path).unwrap();
+    let mut open = Open::new(&prefix, None).unwrap();
+    let lra = |open: &mut Open, a: serde_json::Value| {
+        let a: LraArgs = serde_json::from_value(a).unwrap();
+        open.lra_with(a, &|_| {})
+    };
+    let r = lra(&mut open, json!({"table": path})).unwrap();
+    assert_eq!(r["table"], "link community 3");
+    let r = lra(&mut open, json!({"table": "full"})).unwrap();
+    assert_eq!(r["table"], "full table");
+    let r = lra(&mut open, json!({"table": "Link Community 3"})).unwrap();
+    assert_eq!(r["table"], "link community 3");
+    // a pair list names the marginal run's subset, never a community's
+    let r = lra(&mut open, json!({"table": "L1:R1"})).unwrap();
+    assert_eq!(r["table"], "only L1:R1");
+    let r = lra(&mut open, json!({"table": "link community 3"})).unwrap();
+    assert_eq!(r["table"], "link community 3");
+    // a pair it lacks: the error names the table
+    let e = lra(&mut open, json!({"pair": "NOPE:X"}))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("in link community 3;"), "{e}");
+}

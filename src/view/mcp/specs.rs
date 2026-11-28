@@ -115,7 +115,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             json!({
                 "type": "object",
                 "properties": {
-                    "table": {"type": "string", "description": "full, a subset by its --only list (L1,L2), or a table's path [default: the full table]"},
+                    "table": {"type": "string", "description": "full, a subset by its --only list (L1,L2), a table by its label (link community 3), or a table's path [default: the full table]"},
                     "search": {"type": "string", "description": "Genes: each word must be in the ligand's or receptor's name; \"\" for all"},
                     "sort": {"enum": ["p", "effect", "name"], "description": "Order of the list [default: p]"},
                     "limit": {"type": "integer", "minimum": 0, "description": "Pairs listed, this call only [default: 20]"},

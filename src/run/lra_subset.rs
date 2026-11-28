@@ -52,6 +52,13 @@ fn subset_args(manifest: &Path, prefix: &str, options: &LraOptions, only: &[Stri
     if let Some(k) = options.null_permutations {
         a["null_permutations"] = k.into();
     }
+    // a --link-community table: its community, with any number of
+    // receivers, as the table was fitted
+    if let Some(k) = options.link_community {
+        a["link_community"] = k.into();
+        a["min_receivers"] =
+            crate::lr_activity::ligand_effect::link_community_scope::FITTED_MIN_RECEIVERS.into();
+    }
     a
 }
 

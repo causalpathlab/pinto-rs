@@ -54,16 +54,28 @@ pub struct TableRef {
 }
 
 impl TableRef {
-    /// `full table`, or the subset's list.
+    /// `full table`, or `link community K`, with a subset's list after it
+    /// (`only L1:R1,L2:R2`), or, for a subset that names no pairs (read by
+    /// its path, not recorded), its file's tag (`only-<tag>`).
     pub fn label(&self) -> String {
-        match &self.subset {
-            None => "full table".into(),
-            Some(s) => format!("only {}", s.only.join(",")),
+        use crate::lr_activity::ligand_effect::link_community_scope::only_tag_in_name;
+        let community = self
+            .options
+            .link_community
+            .map(|k| format!("link community {k}"));
+        let only = self.subset.as_ref().and_then(|s| match s.only.is_empty() {
+            false => Some(format!("only {}", s.only.join(","))),
+            true => only_tag_in_name(&self.path.to_string_lossy()).map(|t| format!("only-{t}")),
+        });
+        match (community, only) {
+            (None, None) => "full table".into(),
+            (c, o) => [c, o].into_iter().flatten().collect::<Vec<_>>().join(" "),
         }
     }
 
     /// A table named by its path (`--lra-table`): a subset when its name
-    /// says so, its curve beside it.
+    /// says `--only`, its link community when it names one, its curve
+    /// beside it.
     pub fn at(path: &Path, run: &Run) -> Self {
         let recorded = run.tables().into_iter().find(|t| same_file(&t.path, path));
         if let Some(t) = recorded {
@@ -78,15 +90,26 @@ impl TableRef {
         TableRef {
             path: path.to_path_buf(),
             curve: curve.is_file().then_some(curve),
-            subset: (name.contains(".lra.only-") || link_community.is_some()).then(|| LraSubset {
+            subset: name.contains(".only-").then(|| LraSubset {
                 table: name.to_string(),
                 ..Default::default()
             }),
-            options: LraOptions {
-                link_community,
-                ..run.lra_options()
-            },
+            options: Self::options_of_unrecorded(run, link_community),
         }
+    }
+
+    /// The options of a table the manifest does not record: the run's, and
+    /// for a `--link-community` table its community, without the marginal
+    /// run's baselines and null draws, which no community run makes.
+    fn options_of_unrecorded(run: &Run, link_community: Option<i64>) -> LraOptions {
+        let mut options = run.lra_options();
+        if link_community.is_some() {
+            options.link_community = link_community;
+            options.marginal_baselines = None;
+            options.marginal_permutations = None;
+            options.null_permutations = None;
+        }
+        options
     }
 }
 
@@ -893,12 +916,22 @@ impl LraView {
 /// `pinto lra --from {manifest}` with `only`, as the viewer starts it: no
 /// `-o`, so a subset lands beside the run and the full table is its own.
 pub fn lra_command(manifest: &Path, options: &LraOptions, only: &[String]) -> Vec<String> {
-    options.argv(
+    use crate::lr_activity::ligand_effect::link_community_scope::FITTED_MIN_RECEIVERS;
+    let mut argv = options.argv(
         Some(&manifest.to_string_lossy()),
         None,
         LraMethod::ContactEffect,
         only,
-    )
+    );
+    // a --link-community table's community (in `argv`), with any number of
+    // receivers, as the table was fitted
+    if options.link_community.is_some() {
+        argv.push(crate::tui::flag_value(
+            "--min-receivers",
+            FITTED_MIN_RECEIVERS,
+        ));
+    }
+    argv
 }
 
 /// The table `pinto lra --from {manifest}` writes beside the run at
@@ -906,8 +939,13 @@ pub fn lra_command(manifest: &Path, options: &LraOptions, only: &[String]) -> Ve
 /// ([`crate::lr_activity::lra_outputs`]).
 pub fn lra_table(prefix: &str, only: &[String], options: LraOptions) -> TableRef {
     let list: Vec<Box<str>> = only.iter().map(|s| s.as_str().into()).collect();
-    let mut made =
-        crate::lr_activity::lra_outputs(LraMethod::ContactEffect, prefix, &list).into_iter();
+    let mut made = crate::lr_activity::lra_outputs_of_link_community(
+        LraMethod::ContactEffect,
+        prefix,
+        &list,
+        options.link_community,
+    )
+    .into_iter();
     let path = made.next().expect("lra writes a table");
     let curve = made.next().expect("and its curve");
     let subset = (!list.is_empty()).then(|| LraSubset {

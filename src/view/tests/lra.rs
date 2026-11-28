@@ -559,6 +559,44 @@ fn the_layer_starts_lra_beside_the_run() {
         Some(Path::new("/r/run.lra.curve.parquet"))
     );
     assert_eq!(t.label(), "full table");
+
+    // A --link-community table's run stays in its community, its table
+    // named so; any number of receivers, as the table was fitted.
+    let community = LraOptions {
+        link_community: Some(3),
+        ..LraOptions::default()
+    };
+    let argv = lra_command(Path::new("/r/run.pinto.json"), &community, &only);
+    assert!(argv.contains(&"--link-community=3".to_string()), "{argv:?}");
+    assert!(argv.contains(&"--min-receivers=1".to_string()), "{argv:?}");
+    crate::run::form::check(&cli, &argv).unwrap();
+    let t = lra_table("/r/run", &only, community.clone());
+    assert_eq!(
+        t.path,
+        Path::new("/r/run.lra.link-community-3.only-liga1-reca1+ligb1.parquet")
+    );
+    assert_eq!(t.label(), "link community 3 only LIGA1:RECA1,LIGB1");
+    let t = lra_table("/r/run", &[], community);
+    assert_eq!(t.label(), "link community 3");
+}
+
+#[test]
+fn a_table_read_by_its_path_is_named_by_what_it_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let (prefix, _) = lra_run(dir.path());
+    let run = crate::view::data::Run::open(&prefix).unwrap();
+    let at = |name: &str| crate::view::lra::TableRef::at(&dir.path().join(name), &run);
+    let community = at("run.lra.link-community-39.parquet");
+    assert_eq!(community.label(), "link community 39");
+    assert_eq!(community.options.link_community, Some(39));
+    // no marginal baselines or null draws: no community run makes them
+    assert!(community.options.marginal_baselines.is_none());
+    assert!(community.options.null_permutations.is_none());
+    // an --only table the manifest does not record names no pairs: its tag
+    let only = at("other.lra.only-abc.parquet");
+    assert_eq!(only.label(), "only-abc");
+    let community_only = at("run.lra.link-community-39.only-abc.parquet");
+    assert_eq!(community_only.label(), "link community 39 only-abc");
 }
 
 // * The run's tables and view_lra
