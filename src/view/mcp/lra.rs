@@ -341,17 +341,23 @@ impl Open {
     }
 }
 
-/// The table `name` names among `tables`: `full`, or a subset by its
-/// list (`L1,L2`, order and case aside), or by its path.
+/// The table `name` names among `tables`: `full`, a subset by its list
+/// (`L1,L2`, order and case aside), a table by its label (`link community
+/// 3`), or by its path.
 fn find_table(tables: &[lra_layer::TableRef], name: &str) -> Option<usize> {
     let list: Vec<Box<str>> = name.split(',').map(|s| s.trim().into()).collect();
     let canonical = crate::lr_activity::ligand_effect::only::canonical(&list);
     let path = shown_path(Path::new(name));
     tables.iter().position(|t| {
         shown_path(&t.path) == path
+            || t.label().eq_ignore_ascii_case(name.trim())
             || match &t.subset {
-                None => name.eq_ignore_ascii_case("full"),
-                Some(s) => s.only == canonical,
+                None => t.options.link_community.is_none() && name.eq_ignore_ascii_case("full"),
+                // a list names the marginal run's subset (a community's goes
+                // by its label); one read by its path names no pairs to match
+                Some(s) => {
+                    t.options.link_community.is_none() && !s.only.is_empty() && s.only == canonical
+                }
             }
     })
 }

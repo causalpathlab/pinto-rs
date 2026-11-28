@@ -541,9 +541,6 @@ pub(super) fn lra_argv(
     if let Some(s) = &a.shard {
         argv.push(flag_value("--shard", s));
     }
-    if let Some(k) = a.link_community {
-        argv.push(flag_value("--link-community", k));
-    }
     if let Some(n) = a.min_receivers {
         argv.push(flag_value("--min-receivers", n));
     }

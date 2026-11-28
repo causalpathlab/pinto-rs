@@ -21,6 +21,12 @@ use super::contacts::Contacts;
 /// `--min-receivers`' default: the fewest receivers of a community to fit it.
 pub const MIN_RECEIVERS: usize = 200;
 
+/// `--min-receivers` of another run on a community already fitted (the
+/// viewer's `--only` runs on a `--link-community` table): any number, as
+/// its receivers were enough for the table.
+#[cfg(feature = "view")]
+pub const FITTED_MIN_RECEIVERS: usize = 1;
+
 /// What a `--link-community` run reads from the contacts: the community, its
 /// links as data columns, and the fewest receivers it needs.
 pub struct LinkCommunityInputs {
@@ -325,4 +331,13 @@ pub fn merge_output_of_inputs(inputs: &[String], out: &str) -> String {
         .first()
         .and_then(|shard| link_community_in_name(shard));
     table_and_curve_paths(out, &[], link_community).0
+}
+
+/// The tag of a `--only` table's file name (`….only-TAG.parquet`, or the
+/// curve's `….only-TAG.curve.parquet`); `None` for any other name.
+#[cfg(feature = "view")]
+pub fn only_tag_in_name(name: &str) -> Option<&str> {
+    let (_, rest) = name.rsplit_once(".only-")?;
+    let rest = rest.strip_suffix(".parquet").unwrap_or(rest);
+    Some(rest.strip_suffix(".curve").unwrap_or(rest))
 }

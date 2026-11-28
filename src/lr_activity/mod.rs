@@ -144,6 +144,9 @@ impl crate::util::metadata::LraOptions {
         if self.seed != d.seed {
             flag("--seed", self.seed.to_string());
         }
+        if let Some(k) = self.link_community {
+            flag("--link-community", k.to_string());
+        }
         if !only.is_empty() {
             flag("--only", only.join(","));
         }

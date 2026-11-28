@@ -638,6 +638,10 @@ impl App<'_> {
             [one] => format!("pinto lra --only {one}"),
             many => format!("pinto lra --only ({} pairs)", many.len()),
         };
+        let what = match options.link_community {
+            Some(k) => format!("{what} in link community {k}"),
+            None => what,
+        };
         match std::env::current_exe() {
             Ok(exe) => {
                 self.status = format!("{what} started; the table opens here when it is done");
