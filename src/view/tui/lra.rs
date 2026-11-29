@@ -18,6 +18,7 @@ use super::{rgb, App, Pick};
 use crate::lr_activity::ligand_effect::output::{percent_short, strip_zeros, CONTROLS};
 use crate::run::tui::{JobQueue, JobState, QueuedJob};
 use crate::tui::style;
+use crate::util::cli::next_value;
 use legume_tui::save::Field;
 use legume_tui::RUN_KEY;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -32,7 +33,9 @@ pub const LRA_HELP: &[&str] = &[
     " ↑ ↓ pair  o sort  / genes",
     " space/m mark  M mark all shown",
     " ctrl+r run lra --only: marked or this pair",
-    " T next table  e exposure  X stop",
+    " T next table  X stop",
+    " e map: classes, exposure, outcomes",
+    " d estimate: dr, outcome, ipw",
     " c curve, types, none under the map",
     " y links of the next type pair",
     " v the marked pairs together, or one",
@@ -190,8 +193,17 @@ impl App<'_> {
             KeyCode::Char(' ' | 'm') => self.mark_pair(),
             KeyCode::Char('M') => self.mark_shown(),
             KeyCode::Char('o') => {
-                let sort = self.change_filter(|f| f.sort = f.sort.next()).sort;
+                let sort = self.change_filter(|f| f.sort = next_value(&f.sort)).sort;
                 self.status = format!("sorted by {}", sort.name());
+            }
+            KeyCode::Char('d') => {
+                let shown = self.change_filter(|f| f.estimator = next_value(&f.estimator));
+                // an outcome layer drawn is the estimate's own
+                self.need_map = true;
+                self.status = format!(
+                    "the {} estimate shown and sorted by",
+                    super::super::value_name(&shown.estimator)
+                );
             }
             KeyCode::Char('/') => {
                 let now = self.lra.as_ref().map(|v| v.filter().search.clone());
@@ -200,11 +212,12 @@ impl App<'_> {
             KeyCode::Char('T') => self.next_table(terminal)?,
             KeyCode::Char('e') => {
                 let v = self.lra.as_mut().expect("checked");
-                v.show = v.show.other();
-                self.status = match v.show {
-                    PairShow::Classes => "senders, exposed and competent receivers".into(),
-                    PairShow::Exposure => "contact exposure to the ligand".into(),
-                };
+                v.show = next_value(&v.show);
+                self.status = format!("{}  (e: next)", v.show.describe());
+                // the potential outcomes are read with the pair's next draw
+                if v.show.needs_outcomes() {
+                    self.pair_pending = true;
+                }
                 self.need_map = true;
             }
             KeyCode::Char('c') => {
@@ -343,23 +356,37 @@ impl App<'_> {
 
     /// Draw the selected pair, reading the run's receivers first when they
     /// are not read yet.
-    pub(super) fn draw_pair(&mut self, terminal: Option<&mut DefaultTerminal>) {
+    pub(super) fn draw_pair(&mut self, mut terminal: Option<&mut DefaultTerminal>) {
         let first = self.lra.as_ref().is_some_and(LraView::needs_receivers);
         if first {
             let _ = self.busy(
-                terminal,
+                terminal.as_deref_mut(),
                 "reading the run's receivers as lra saw them ...".into(),
             );
         }
         let (base, level) = (self.base, self.cur);
         let Some(v) = self.lra.as_mut() else { return };
+        self.need_map = true;
         match v.draw_map(base, level) {
             // drawn together, the marks still to make: said, not a popup
             Err(e) if v.together => self.status = format!("{e:#}"),
             Err(e) => self.fail(format!("cannot draw the pair: {e:#}")),
-            Ok(()) => {}
+            Ok(()) if v.together || !v.show.needs_outcomes() => {}
+            // a potential outcome shown: the pair's fits made again, once;
+            // where they cannot be, its classes are drawn and the reason said
+            Ok(()) => {
+                if v.outcomes_to_read() {
+                    let _ = self.busy(
+                        terminal,
+                        "fitting the pair's outcome and propensity models again ...".into(),
+                    );
+                }
+                let v = self.lra.as_mut().expect("drawn above");
+                if let Err(e) = v.read_outcomes(base, level) {
+                    self.status = format!("classes drawn: {e:#}");
+                }
+            }
         }
-        self.need_map = true;
     }
 
     /// Space or `m`: mark or unmark the pair under the cursor; marked,

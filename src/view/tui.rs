@@ -22,7 +22,7 @@ mod plots;
 mod relabel;
 mod save;
 
-use draw::{legend_text, ramp_legend};
+use draw::{gene_legend, legend_text};
 
 pub use browse::pick_run;
 pub(super) use follow::pick_server;

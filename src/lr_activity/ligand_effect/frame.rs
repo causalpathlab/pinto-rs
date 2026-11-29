@@ -246,6 +246,11 @@ pub struct RunFrame {
 }
 
 impl RunFrame {
+    /// The run's data and contacts, as read.
+    pub fn contacts(&self) -> &RunContacts {
+        &self.run
+    }
+
     /// The receivers of the run at `manifest` (its `.pinto.json`), with
     /// the identity the analysis made with `options`.
     pub fn open(manifest: &std::path::Path, options: &LraOptions) -> anyhow::Result<Self> {

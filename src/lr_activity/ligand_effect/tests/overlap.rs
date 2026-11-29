@@ -212,6 +212,8 @@ fn a_group_with_one_arm_is_not_estimable() {
         num: vec![0.0; 500],
         outcome: vec![0.0; 500],
         arm_weight: vec![0.5; 500],
+        #[cfg(feature = "view")]
+        predicted: super::super::overlap::RowPredictions::none(500),
         influence: None,
     };
     let (e, _) = subset_estimate(&terms, &t, &all_rows(500), &w.cf);

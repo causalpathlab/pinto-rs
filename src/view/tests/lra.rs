@@ -5,7 +5,7 @@
 
 use crate::lr_activity::input::Contacts;
 use crate::lr_activity::ligand_effect::frame::RunFrame;
-use crate::lr_activity::ligand_effect::output::{Control, PairRow, Q_SCOPE_ALL};
+use crate::lr_activity::ligand_effect::output::{Control, EstimateRead, PairRow, Q_SCOPE_ALL};
 use crate::test_support::boxed;
 use crate::util::feature_axis::FeatureAxis;
 use crate::util::metadata::{LraOptions, LraSubset};
@@ -311,6 +311,8 @@ fn row(ligand: &str, receptor: &str, p: f64, pct: f64) -> PairRow {
             over: f64::NAN,
             p: f64::NAN,
         }; 1],
+        outcome: EstimateRead::NOT_READ,
+        ipw: EstimateRead::NOT_READ,
     }
 }
 
@@ -373,7 +375,8 @@ fn the_list_sorts_by_p_effect_or_name_unestimable_last() {
             "LIGB1:RECE1_RECE2"
         ]
     );
-    assert_eq!(Sort::P.next().next().next(), Sort::P);
+    let next = crate::util::cli::next_value::<Sort>;
+    assert_eq!(next(&next(&next(&Sort::P))), Sort::P);
 }
 
 #[test]
@@ -387,6 +390,7 @@ fn the_list_searches_by_genes() {
                 &Filter {
                     search: search.into(),
                     sort: Sort::Name,
+                    ..Filter::default()
                 },
             ),
         )
@@ -964,4 +968,50 @@ fn view_lra_marks_pairs_by_name_or_as_shown() {
     assert_eq!(marked(&r), ["G1:R1"]);
     let r = call(&mut open, json!({"clear_marks": true})).unwrap();
     assert!(marked(&r).is_empty());
+}
+
+/// The list shows and sorts by the estimate asked for: the headline (DR)
+/// unless the outcome regression or overlap weighting is chosen, each with
+/// its own p and interval; a table without the column reads none.
+#[test]
+fn the_list_shows_and_sorts_by_the_estimate_asked_for() {
+    use crate::lr_activity::ligand_effect::output::Estimator;
+    let mut r = rows();
+    // the outcome regression ranks the pairs the other way round
+    for (k, row) in r.iter_mut().enumerate() {
+        row.outcome = EstimateRead {
+            effect: 0.1,
+            se: 0.05,
+            p: 0.5 - 0.1 * k as f64,
+            pct: 10.0,
+            pct_lo: 1.0,
+            pct_hi: 20.0,
+        };
+    }
+    let by = |estimator| {
+        names(
+            &r,
+            &visible(
+                &r,
+                &Filter {
+                    estimator,
+                    ..Filter::default()
+                },
+            ),
+        )
+    };
+    let dr = by(Estimator::Dr);
+    let mut outcome = by(Estimator::Outcome);
+    assert_ne!(dr, outcome);
+    // sorted by the outcome's p: the last row first
+    assert_eq!(outcome.remove(0), r[r.len() - 1].name());
+    assert!(
+        crate::view::lra::change(&r[0], Estimator::Outcome).starts_with("+10"),
+        "{}",
+        crate::view::lra::change(&r[0], Estimator::Outcome)
+    );
+    assert_eq!(
+        crate::view::lra::change(&r[0], Estimator::Ipw),
+        "not estimable"
+    );
 }

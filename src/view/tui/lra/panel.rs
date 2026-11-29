@@ -3,6 +3,7 @@
 //! together, and the job.
 
 use super::*;
+use crate::lr_activity::ligand_effect::output::Estimator;
 
 impl App<'_> {
     /// The layer's panel: the table, the filter, the pairs (each
@@ -129,12 +130,18 @@ impl App<'_> {
                 }
             };
             let plain = TStyle::default();
-            prose(&change(row), plain, 2);
+            let estimator = v.filter().estimator;
+            let shown_estimate = row.estimate(estimator);
+            let by = match estimator {
+                Estimator::Dr => String::new(),
+                other => format!("{} · ", super::super::super::value_name(&other)),
+            };
+            prose(&format!("{by}{}", change(row, estimator)), plain, 2);
             let fitted_within = if subset { " (subset-fitted)" } else { "" };
             prose(
                 &format!(
                     "p {} · coexpr lfdr {}{fitted_within}",
-                    probability_text(row.effect_dr_p),
+                    probability_text(shown_estimate.p),
                     probability_text(row.coexpr_lfdr)
                 ),
                 plain,
@@ -187,7 +194,7 @@ impl App<'_> {
             }
             match (v.shown().filter(|_| !v.together), v.show) {
                 (Some(on), PairShow::Classes) => {
-                    tail.push((Line::styled(" map  e: exposure", dim), None));
+                    tail.push((Line::styled(" map  e: exposure, outcomes", dim), None));
                     for (name, colour, n) in on.legend() {
                         tail.push((
                             Line::from(vec![
@@ -199,12 +206,18 @@ impl App<'_> {
                         ));
                     }
                 }
-                (Some(on), PairShow::Exposure) => {
-                    let ramp = crate::view::render::Layer::Gene.ramp(self.base.theme());
-                    let exposure = on.exposure(self.base);
-                    let title = format!("{}  e: classes", exposure.title());
-                    for l in super::super::ramp_legend(ramp, &title, &exposure.top_label()) {
-                        tail.push((l, None));
+                (Some(on), show) => {
+                    let gene = on.gene(self.base, show, v.filter().estimator);
+                    if let (None, Some(e)) = (gene, on.outcomes_error()) {
+                        let why = style::short(&format!("classes drawn: {e}"), width);
+                        tail.push((Line::styled(format!(" {why}"), dim), None));
+                    }
+                    if let Some(gene) = gene {
+                        let title = format!("{}  e: next", gene.title());
+                        let theme = self.base.theme();
+                        for l in super::super::gene_legend(gene, theme, &title) {
+                            tail.push((l, None));
+                        }
                     }
                 }
                 (None, _) => {}
@@ -237,10 +250,11 @@ impl App<'_> {
             };
             // The columns first, the name in what they leave of the line
             // (`width + 1`, as the lines starting with a space).
+            let e = r.estimate(v.filter().estimator);
             let right = format!(
                 " {:>7} {:>7}",
-                percent_short(r.pct, r.pct_lo, r.pct_hi),
-                probability_text(r.effect_dr_p),
+                percent_short(e.pct, e.pct_lo, e.pct_hi),
+                probability_text(e.p),
             );
             let name_w = (width + 1).saturating_sub(2 + right.chars().count()).max(8);
             let name = style::middle(&r.name(), name_w);

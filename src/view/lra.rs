@@ -22,12 +22,17 @@ use crate::lr_activity::args::LraMethod;
 use crate::lr_activity::ligand_effect::link_cell_types::{type_pair_named, CellTypeLinks};
 use crate::lr_activity::ligand_effect::only;
 use crate::lr_activity::ligand_effect::output::{
-    curve_beside, percent_text, read_curves, read_pair_rows, CurveRow, Curves, PairRow, Q_SCOPE_ALL,
+    curve_beside, percent_text, read_curves, read_pair_rows, CurveRow, Curves, Estimator, PairRow,
+    Q_SCOPE_ALL,
 };
 use crate::util::metadata::{LraOptions, LraSubset};
 use std::path::{Path, PathBuf};
 
 mod on_map;
+mod tables;
+pub use tables::{lra_command, lra_table, Table, TableRef};
+mod outcome_layers;
+pub use outcome_layers::OutcomeLayers;
 mod together;
 pub mod type_heat;
 mod type_look;
@@ -40,166 +45,6 @@ pub use type_look::{TypeFocus, TypeLook, NO_CELL_TYPES};
 
 /// Pairs drawn kept, the newest; one drawn again after that is redrawn.
 const DRAWN_KEPT: usize = 3;
-
-// * Tables
-
-/// A contact-effect table of the run, and what it was made with.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TableRef {
-    pub path: PathBuf,
-    pub curve: Option<PathBuf>,
-    /// The `--only` subset it holds; `None` for the full table.
-    pub subset: Option<LraSubset>,
-    pub options: LraOptions,
-}
-
-impl TableRef {
-    /// `full table`, or `link community K`, with a subset's list after it
-    /// (`only L1:R1,L2:R2`), or, for a subset that names no pairs (read by
-    /// its path, not recorded), its file's tag (`only-<tag>`).
-    pub fn label(&self) -> String {
-        use crate::lr_activity::ligand_effect::link_community_scope::only_tag_in_name;
-        let community = self
-            .options
-            .link_community
-            .map(|k| format!("link community {k}"));
-        let only = self.subset.as_ref().and_then(|s| match s.only.is_empty() {
-            false => Some(format!("only {}", s.only.join(","))),
-            true => only_tag_in_name(&self.path.to_string_lossy()).map(|t| format!("only-{t}")),
-        });
-        match (community, only) {
-            (None, None) => "full table".into(),
-            (c, o) => [c, o].into_iter().flatten().collect::<Vec<_>>().join(" "),
-        }
-    }
-
-    /// A table named by its path (`--lra-table`): a subset when its name
-    /// says `--only`, its link community when it names one, its curve
-    /// beside it.
-    pub fn at(path: &Path, run: &Run) -> Self {
-        let recorded = run.tables().into_iter().find(|t| same_file(&t.path, path));
-        if let Some(t) = recorded {
-            return t;
-        }
-        let name = path.to_string_lossy();
-        let curve = PathBuf::from(curve_beside(&name));
-        // a --link-community table names its community, which its exposure
-        // runs through, so it is never read as the marginal run's
-        let link_community =
-            crate::lr_activity::ligand_effect::link_community_scope::link_community_in_name(&name);
-        TableRef {
-            path: path.to_path_buf(),
-            curve: curve.is_file().then_some(curve),
-            subset: name.contains(".only-").then(|| LraSubset {
-                table: name.to_string(),
-                ..Default::default()
-            }),
-            options: Self::options_of_unrecorded(run, link_community),
-        }
-    }
-
-    /// The options of a table the manifest does not record: the run's, and
-    /// for a `--link-community` table its community, without the marginal
-    /// run's baselines and null draws, which no community run makes.
-    fn options_of_unrecorded(run: &Run, link_community: Option<i64>) -> LraOptions {
-        let mut options = run.lra_options();
-        if link_community.is_some() {
-            options.link_community = link_community;
-            options.marginal_baselines = None;
-            options.marginal_permutations = None;
-            options.null_permutations = None;
-        }
-        options
-    }
-}
-
-use super::data::Run;
-
-impl Run {
-    /// The options the run's full table was made with, else lra's defaults.
-    pub fn lra_options(&self) -> LraOptions {
-        self.meta.outputs.lra.options.clone().unwrap_or_default()
-    }
-
-    /// The run's contact-effect tables on disk: the full table first, then
-    /// each `--only` subset, as the manifest records them.
-    pub fn tables(&self) -> Vec<TableRef> {
-        let lra = &self.meta.outputs.lra;
-        let file = |p: &str| Some(self.resolve(p)).filter(|p| p.is_file());
-        let mut out = Vec::new();
-        if let Some(path) = lra.table.as_deref().and_then(file) {
-            out.push(TableRef {
-                path,
-                curve: lra.curve.as_deref().and_then(file),
-                subset: None,
-                options: self.lra_options(),
-            });
-        }
-        for s in &lra.subsets {
-            if let Some(path) = file(&s.table) {
-                out.push(TableRef {
-                    path,
-                    curve: file(&s.curve),
-                    options: lra.subset_options(s).unwrap_or_else(|| self.lra_options()),
-                    subset: Some(s.clone()),
-                });
-            }
-        }
-        out
-    }
-}
-
-/// A table read: its pooled rows and its curves.
-pub struct Table {
-    pub r: TableRef,
-    pub rows: Vec<PairRow>,
-    /// Which pairs its local fdrs were fitted over (its `q_scope`
-    /// column).
-    pub q_scope: Box<str>,
-    curves: Curves,
-}
-
-impl Table {
-    pub fn load(r: TableRef) -> anyhow::Result<Self> {
-        let (rows, q_scope) = read_pair_rows(&r.path.to_string_lossy())
-            .map_err(|e| anyhow::anyhow!("{}: {e}", r.path.display()))?;
-        let curves = match &r.curve {
-            Some(c) => read_curves(&c.to_string_lossy())
-                .map_err(|e| anyhow::anyhow!("{}: {e}", c.display()))?,
-            None => Curves::default(),
-        };
-        Ok(Table {
-            r,
-            rows,
-            q_scope,
-            curves,
-        })
-    }
-
-    /// Whether its local fdrs were fitted within a `--only` subset.
-    pub fn subset_fitted(&self) -> bool {
-        self.r.subset.is_some() || &*self.q_scope != Q_SCOPE_ALL
-    }
-
-    /// Row `i`'s threshold–response curve; empty without one.
-    pub fn curve(&self, i: usize) -> &[CurveRow] {
-        let r = &self.rows[i];
-        self.curves
-            .get(&(r.ligand.clone(), r.receptor.clone()))
-            .map_or(&[], Vec::as_slice)
-    }
-
-    /// The row of `name` (`LIGAND:RECEPTOR`, case aside); else the nearest
-    /// names, for the error.
-    pub fn find(&self, name: &str) -> Result<usize, Vec<String>> {
-        let want = name.trim().to_uppercase();
-        let (ligand, receptor) = want.split_once(':').unwrap_or((&want, ""));
-        self.rows
-            .iter()
-            .position(|r| &*r.key.0 == ligand && &*r.key.1 == receptor)
-            .ok_or_else(|| only::nearest(&want, self.rows.iter().map(PairRow::name)))
-    }
-}
 
 // * The list
 
@@ -216,25 +61,20 @@ pub enum Sort {
 }
 
 impl Sort {
-    pub fn next(self) -> Sort {
-        match self {
-            Sort::P => Sort::Effect,
-            Sort::Effect => Sort::Name,
-            Sort::Name => Sort::P,
-        }
-    }
-
     pub fn name(self) -> String {
         super::value_name(&self)
     }
 }
 
-/// Which pairs the list shows, and in what order.
+/// Which pairs the list shows, in what order, and by which estimate.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filter {
     /// Genes: each word must be in the ligand's or the receptor's name.
     pub search: String,
     pub sort: Sort,
+    /// The estimate the list shows and sorts by (the headline, DR, unless
+    /// asked).
+    pub estimator: Estimator,
 }
 
 impl Filter {
@@ -271,22 +111,23 @@ pub fn visible(rows: &[PairRow], f: &Filter) -> Vec<usize> {
         .filter(|&i| passes(&rows[i], &words))
         .collect();
     let name = |a: usize, b: usize| rows[a].key.cmp(&rows[b].key);
+    let read = |i: usize| rows[i].estimate(f.estimator);
     match f.sort {
-        Sort::P => v.sort_by(|&a, &b| {
-            nan_last(rows[a].effect_dr_p, rows[b].effect_dr_p).then_with(|| name(a, b))
-        }),
+        Sort::P => v.sort_by(|&a, &b| nan_last(read(a).p, read(b).p).then_with(|| name(a, b))),
         Sort::Effect => v.sort_by(|&a, &b| {
-            nan_last(-rows[a].pct.abs(), -rows[b].pct.abs()).then_with(|| name(a, b))
+            nan_last(-read(a).pct.abs(), -read(b).pct.abs()).then_with(|| name(a, b))
         }),
         Sort::Name => v.sort_by(|&a, &b| name(a, b)),
     }
     v
 }
 
-/// A row's headline as a percent change with its interval; `—` without.
-pub fn change(row: &PairRow) -> String {
-    if row.pct.is_finite() {
-        percent_text(row.pct, row.pct_lo, row.pct_hi)
+/// A row's estimate by `estimator` as a percent change with its interval;
+/// `not estimable` without.
+pub fn change(row: &PairRow, estimator: Estimator) -> String {
+    let e = row.estimate(estimator);
+    if e.pct.is_finite() {
+        percent_text(e.pct, e.pct_lo, e.pct_hi)
     } else {
         "not estimable".into()
     }
@@ -317,13 +158,33 @@ pub enum PairShow {
     Classes,
     /// Each receiver's contact exposure to the ligand.
     Exposure,
+    /// Each competent receiver's response, as observed.
+    Response,
+    /// Each competent receiver's response were it unexposed, `Y(0)`, by the
+    /// estimate chosen ([`crate::lr_activity::ligand_effect::potential_outcomes`]).
+    IfUnexposed,
+    /// Each competent receiver's response were it exposed, `Y(1)`.
+    IfExposed,
+    /// `Y(1) − Y(0)`: each competent receiver's effect, on a diverging ramp.
+    Effect,
 }
 
 impl PairShow {
-    pub fn other(self) -> PairShow {
+    /// Whether it draws the pair's potential outcomes, which lra's fits for
+    /// the pair are made again for ([`OnMap::ensure_outcomes`]).
+    pub fn needs_outcomes(self) -> bool {
+        !matches!(self, PairShow::Classes | PairShow::Exposure)
+    }
+
+    /// What it draws, for a status line.
+    pub fn describe(self) -> &'static str {
         match self {
-            PairShow::Classes => PairShow::Exposure,
-            PairShow::Exposure => PairShow::Classes,
+            PairShow::Classes => "senders, exposed and competent receivers",
+            PairShow::Exposure => "contact exposure to the ligand",
+            PairShow::Response => "each competent receiver's response, observed",
+            PairShow::IfUnexposed => "each competent receiver's response if unexposed, Y(0)",
+            PairShow::IfExposed => "each competent receiver's response if exposed, Y(1)",
+            PairShow::Effect => "each competent receiver's effect, Y(1) − Y(0)",
         }
     }
 }
@@ -752,6 +613,55 @@ impl LraView {
         Ok(())
     }
 
+    /// The selected pair's potential outcomes per receiver, drawn on level
+    /// `level` and read first when they are not ([`LraView::draw_outcomes`]).
+    pub fn read_outcomes(&mut self, base: &Base, level: usize) -> anyhow::Result<&OutcomeLayers> {
+        let row = self
+            .selected_row()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no lra pair selected"))?;
+        self.on_map(base, level)?;
+        let table = self.options();
+        self.draw_outcomes(base, &table, &row, || {})
+    }
+
+    /// The potential outcomes of `row`, the pair drawn last ([`LraView::draw`]),
+    /// read when they are not (`before_fit` called first): lra's fits made
+    /// again with its table's own options (`table`, never a viewer-only cell
+    /// type file), at [`outcome_threshold`]. A pair whose fits failed once
+    /// fails again without fitting.
+    pub fn draw_outcomes(
+        &mut self,
+        base: &Base,
+        table: &LraOptions,
+        row: &PairRow,
+        before_fit: impl FnOnce(),
+    ) -> anyhow::Result<&OutcomeLayers> {
+        // the receivers read already, when read as the table reads its own
+        // (no viewer-only cell types; a region file is read here)
+        let loaded = self
+            .receivers
+            .as_ref()
+            .filter(|rx| rx.options == *table && table.region.is_none())
+            .map(|rx| rx.frame.contacts());
+        let (_, on) = self
+            .drawn
+            .last_mut()
+            .ok_or_else(|| anyhow::anyhow!("no lra pair drawn"))?;
+        anyhow::ensure!(
+            on.ligand == row.ligand && on.receptor == row.receptor,
+            "{} is not the pair drawn last",
+            row.name()
+        );
+        on.ensure_outcomes(base, table, outcome_threshold(row), (loaded, before_fit))
+    }
+
+    /// Whether the selected pair, drawn, still has its potential outcomes
+    /// to read.
+    pub fn outcomes_to_read(&self) -> bool {
+        self.shown().is_some_and(|on| !on.outcomes_tried())
+    }
+
     /// The selected pair as drawn already, without drawing it.
     pub fn shown(&self) -> Option<&OnMap> {
         let key = Self::key(self.selected_row()?, &self.drawn_options());
@@ -854,7 +764,8 @@ impl LraView {
             let (level, style) = self.together_shown()?.drawn(base, edges, point, look);
             return Some((level, style, None));
         }
-        Some(self.shown()?.drawn(base, self.show, edges, point, look))
+        let shown = (self.show, self.filter.estimator);
+        Some(self.shown()?.drawn(base, shown, edges, point, look))
     }
 
     /// The selected pair as a still's redraw command names it: its table
@@ -880,6 +791,8 @@ impl LraView {
             cell_types: self.look.cell_types.as_deref(),
             // a type pair leaves one pair's links
             type_pair: self.look.focus_label().filter(|_| together.is_none()),
+            estimator: self.filter.estimator,
+            outcomes: None,
         })
     }
 
@@ -913,51 +826,13 @@ impl LraView {
     }
 }
 
-/// `pinto lra --from {manifest}` with `only`, as the viewer starts it: no
-/// `-o`, so a subset lands beside the run and the full table is its own.
-pub fn lra_command(manifest: &Path, options: &LraOptions, only: &[String]) -> Vec<String> {
-    use crate::lr_activity::ligand_effect::link_community_scope::FITTED_MIN_RECEIVERS;
-    let mut argv = options.argv(
-        Some(&manifest.to_string_lossy()),
-        None,
-        LraMethod::ContactEffect,
-        only,
-    );
-    // a --link-community table's community (in `argv`), with any number of
-    // receivers, as the table was fitted
-    if options.link_community.is_some() {
-        argv.push(crate::tui::flag_value(
-            "--min-receivers",
-            FITTED_MIN_RECEIVERS,
-        ));
-    }
-    argv
-}
-
-/// The table `pinto lra --from {manifest}` writes beside the run at
-/// `prefix` with `only` (the full table when empty), and its curve
-/// ([`crate::lr_activity::lra_outputs`]).
-pub fn lra_table(prefix: &str, only: &[String], options: LraOptions) -> TableRef {
-    let list: Vec<Box<str>> = only.iter().map(|s| s.as_str().into()).collect();
-    let mut made = crate::lr_activity::lra_outputs_of_link_community(
-        LraMethod::ContactEffect,
-        prefix,
-        &list,
-        options.link_community,
-    )
-    .into_iter();
-    let path = made.next().expect("lra writes a table");
-    let curve = made.next().expect("and its curve");
-    let subset = (!list.is_empty()).then(|| LraSubset {
-        only: only::canonical(&list),
-        table: path.to_string_lossy().into_owned(),
-        curve: curve.to_string_lossy().into_owned(),
-        ..Default::default()
-    });
-    TableRef {
-        path,
-        curve: Some(curve),
-        subset,
-        options,
+/// The exposure threshold a pair's potential outcomes are drawn at: the one
+/// lra's average over thresholds leans on most (`tau_top`), else the
+/// headline's.
+fn outcome_threshold(row: &PairRow) -> f64 {
+    if row.tau_top.is_finite() {
+        row.tau_top
+    } else {
+        row.threshold
     }
 }

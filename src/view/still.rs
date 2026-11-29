@@ -21,7 +21,16 @@ pub(super) fn write_still(args: &ViewArgs) -> anyhow::Result<()> {
     // Without a terminal to ask, `auto` means dark.
     let theme = args.theme.unwrap_or(Theme::Dark);
     let typed = args.type_heatmap || args.type_pair.is_some();
+    anyhow::ensure!(
+        args.pair_outcomes.is_none() || args.pair.is_some(),
+        "--pair-outcomes writes one lra pair's potential outcomes: give --pair"
+    );
     if let Some(pair) = args.pair.as_deref() {
+        anyhow::ensure!(
+            args.pair_outcomes.is_none() || !(args.curve || pair.contains(',')),
+            "--pair-outcomes writes one pair drawn on the map: not with --curve or \
+             several pairs"
+        );
         anyhow::ensure!(
             !(args.curve && typed),
             "--curve draws the pair's curve alone: drop --type-heatmap and --type-pair"
@@ -134,10 +143,12 @@ fn still_viewport(args: &ViewArgs, base: &Base) -> anyhow::Result<Viewport> {
 
 /// Say each file a still wrote.
 fn print_written(args: &ViewArgs) {
-    for out in [args.png.as_deref(), args.pdf.as_deref()]
-        .into_iter()
-        .flatten()
-    {
+    let outputs = [
+        args.png.as_deref(),
+        args.pdf.as_deref(),
+        args.pair_outcomes.as_deref(),
+    ];
+    for out in outputs.into_iter().flatten() {
         println!("wrote {out}");
     }
 }
@@ -200,7 +211,19 @@ fn write_pair_still(args: &ViewArgs, theme: Theme, pair: &str) -> anyhow::Result
             let options = view.drawn_options();
             view.look.focus = view.type_pair(&base, &options, text)?;
         }
+        view.show = args.pair_show;
+        let mut filter = view.filter().clone();
+        filter.estimator = args.lra_estimate;
+        view.set_filter(filter);
         view.on_map(&base, level)?;
+        // a potential outcome drawn or written: lra's fits for the pair made
+        // again
+        if view.show.needs_outcomes() || args.pair_outcomes.is_some() {
+            let outcomes = view.read_outcomes(&base, level)?;
+            if let Some(path) = args.pair_outcomes.as_deref() {
+                writing(Path::new(path), |p| outcomes.write_table(p))?;
+            }
+        }
         let on = view.shown().expect("a pair is drawn");
         print_type_links(&view, on);
         if args.type_heatmap {
@@ -209,7 +232,7 @@ fn write_pair_still(args: &ViewArgs, theme: Theme, pair: &str) -> anyhow::Result
         let vp = still_viewport(args, &base)?;
         let (level, style, gene) = on.drawn(
             &base,
-            args.pair_show,
+            (args.pair_show, args.lra_estimate),
             args.edges,
             args.point_size,
             args.look(),
@@ -342,6 +365,10 @@ pub(super) struct StillPair<'a> {
     pub cell_types: Option<&'a str>,
     /// The type pair its links are left to, `SENDER > RECEIVER`.
     pub type_pair: Option<String>,
+    /// The estimate its potential outcomes are read by.
+    pub estimator: crate::lr_activity::ligand_effect::output::Estimator,
+    /// Where its receivers' potential outcomes are written, when asked.
+    pub outcomes: Option<&'a Path>,
 }
 
 /// One view as `pinto view` draws it without a terminal, to say the
@@ -427,6 +454,12 @@ impl Still<'_> {
         if let Some(p) = &self.pair {
             flag("--pair", Some(p.name.clone()));
             flag("--pair-show", Some(value_name(&p.show)));
+            if p.estimator != Default::default() {
+                flag("--lra-estimate", Some(value_name(&p.estimator)));
+            }
+            if let Some(path) = p.outcomes {
+                flag("--pair-outcomes", Some(path.display().to_string()));
+            }
             if let Some(t) = p.table {
                 flag("--lra-table", Some(t.display().to_string()));
             }
@@ -508,15 +541,21 @@ fn figure<'a>(
         subtitle.push_str(&format!(" · focus {}", ids(comm, &focused, " ")));
     }
 
-    let ramp = |title: String, layer: Layer, top: String| pdf::Legend::Ramp {
-        title,
-        stops: (0..64)
-            .map(|i| layer.ramp(base.theme()).at(i as f32 / 63.))
-            .collect(),
-        top,
+    let ramp = |title: String, ramp: &super::color::Ramp, (bottom, top): (String, String)| {
+        pdf::Legend::Ramp {
+            title,
+            stops: (0..64).map(|i| ramp.at(i as f32 / 63.)).collect(),
+            bottom,
+            top,
+        }
     };
     let legend = match (gene, style.layer) {
-        (Some(g), _) => ramp(g.title(), Layer::Gene, g.top_label()),
+        // the gene map's own ramp: diverging from `−top` when signed
+        (Some(g), _) => ramp(
+            g.title(),
+            g.ramp(base.theme()),
+            (g.bottom_label(), g.top_label()),
+        ),
         (None, Layer::Argmax | Layer::Soft) => pdf::Legend::Communities(
             comm.by_size
                 .iter()
@@ -531,7 +570,11 @@ fn figure<'a>(
                 })
                 .collect(),
         ),
-        (None, layer) => ramp(layer.legend_title(), layer, "1".into()),
+        (None, layer) => ramp(
+            layer.legend_title(),
+            layer.ramp(base.theme()),
+            ("0".into(), "1".into()),
+        ),
     };
 
     let markers = match level.features.as_ref() {

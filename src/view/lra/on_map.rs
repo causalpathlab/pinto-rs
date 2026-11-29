@@ -3,10 +3,13 @@
 //! summed over, each carrying its share of a responder's exposure, and,
 //! with the run's cell types, those links by sender type and receiver type.
 
-use super::{class_palette, PairShow};
+use super::{class_palette, OutcomeLayers, PairShow};
+use crate::lr_activity::input::Contacts as RunContacts;
 use crate::lr_activity::ligand_effect::frame::{Class, PairMap, RunFrame};
 use crate::lr_activity::ligand_effect::link_cell_types::{links_by_cell_type, CellTypeLinks};
+use crate::lr_activity::ligand_effect::output::Estimator;
 use crate::lr_activity::ligand_effect::output::PairRow;
+use crate::lr_activity::ligand_effect::potential_outcomes::receiver_outcomes_of_run;
 use crate::util::metadata::LraOptions;
 use crate::view::args::EdgesShown;
 use crate::view::color::{Rgb, Theme};
@@ -106,6 +109,9 @@ pub struct OnMap {
     /// The level on screen, whose links `classes` carries, and the type pair
     /// they are left to.
     pub(super) links_of: LinksOf,
+    /// Its potential outcomes per receiver once a show asked for them
+    /// ([`OnMap::ensure_outcomes`]), or why they could not be read.
+    outcomes: Option<Result<OutcomeLayers, String>>,
 }
 
 impl OnMap {
@@ -142,6 +148,7 @@ impl OnMap {
             measured,
             exposure: OnceCell::new(),
             links_of,
+            outcomes: None,
         })
     }
 
@@ -182,20 +189,79 @@ impl OnMap {
         })
     }
 
+    /// The pair's potential outcomes per receiver, from lra's fits for it
+    /// made again on the run at `manifest` with the table's `options`, at
+    /// its `threshold` (`before_fit` called first); tried once, a failure
+    /// kept.
+    pub fn ensure_outcomes(
+        &mut self,
+        base: &Base,
+        options: &LraOptions,
+        threshold: f64,
+        (loaded, before_fit): (Option<&RunContacts>, impl FnOnce()),
+    ) -> anyhow::Result<&OutcomeLayers> {
+        if self.outcomes.is_none() {
+            before_fit();
+            let pair = format!("{}:{}", self.ligand, self.receptor);
+            let threshold = threshold.is_finite().then_some(threshold);
+            let read =
+                receiver_outcomes_of_run(&base.run.manifest, options, &pair, threshold, loaded);
+            self.outcomes = Some(
+                read.map(|reads| OutcomeLayers::new(base, reads))
+                    .map_err(|e| format!("{e:#}")),
+            );
+        }
+        match self.outcomes.as_ref().expect("read above") {
+            Ok(layers) => Ok(layers),
+            Err(e) => Err(anyhow::anyhow!("{e}")),
+        }
+    }
+
+    /// Whether its potential outcomes were read, or tried.
+    pub fn outcomes_tried(&self) -> bool {
+        self.outcomes.is_some()
+    }
+
+    /// Its potential outcomes, read.
+    pub fn outcomes_read(&self) -> Option<&OutcomeLayers> {
+        self.outcomes.as_ref()?.as_ref().ok()
+    }
+
+    /// Why its potential outcomes could not be read, once they could not.
+    pub fn outcomes_error(&self) -> Option<&str> {
+        self.outcomes.as_ref()?.as_ref().err().map(String::as_str)
+    }
+
+    /// The feature map `show` draws by `estimator`: the exposure, or a
+    /// potential outcome once read; `None` for the classes.
+    pub fn gene(&self, base: &Base, show: PairShow, estimator: Estimator) -> Option<&GeneMap> {
+        match show {
+            PairShow::Classes => None,
+            PairShow::Exposure => Some(self.exposure(base)),
+            _ => {
+                let pair = format!("{}:{}", self.ligand, self.receptor);
+                self.outcomes_read()?.layer(base, show, estimator, &pair)
+            }
+        }
+    }
+
     /// The level, style and feature map that draw it on `base` as `show`
-    /// asks, its links with `edges` (where the level has them).
+    /// asks (a potential outcome by `estimator`, once read; the classes
+    /// before), its links with `edges` (where the level has them).
     pub fn drawn(
         &self,
         base: &Base,
-        show: PairShow,
+        (show, estimator): (PairShow, Estimator),
         edges: bool,
         point: f32,
         look: FigureLook,
     ) -> (&Level, Style<'static>, Option<&GeneMap>) {
+        let gene = self.gene(base, show, estimator);
         let style = Style {
-            layer: match show {
-                PairShow::Classes => Layer::Argmax,
-                PairShow::Exposure => Layer::Gene,
+            layer: if gene.is_some() {
+                Layer::Gene
+            } else {
+                Layer::Argmax
             },
             edges: (edges && self.classes.edges.is_some()).then_some(EdgesShown::All),
             focus: None,
@@ -203,7 +269,6 @@ impl OnMap {
             point,
             look,
         };
-        let gene = (show == PairShow::Exposure).then(|| self.exposure(base));
         (&self.classes, style, gene)
     }
 

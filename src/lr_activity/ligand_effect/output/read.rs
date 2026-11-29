@@ -68,12 +68,106 @@ pub struct PairRow {
     pub n_receivers: usize,
     pub n_competent: usize,
     pub n_exposed: usize,
+    /// The competent effect by the outcome regression alone
+    /// (`effect_outcome`) and by overlap weights alone (`effect_ipw`), as
+    /// the table holds them (NaN where it does not).
+    pub outcome: EstimateRead,
+    pub ipw: EstimateRead,
+}
+
+/// Which estimate of a pair's competent effect is read: the headline,
+/// doubly robust (`effect_dr`), or one of its two parts.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    clap::ValueEnum,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Estimator {
+    /// Doubly robust (augmented overlap weighting): the headline.
+    #[default]
+    Dr,
+    /// The outcome regression alone.
+    Outcome,
+    /// Overlap weighting alone.
+    Ipw,
+}
+
+impl Estimator {
+    /// The table's column of this estimate (`effect_dr`, ...).
+    pub fn column(self) -> &'static str {
+        match self {
+            Estimator::Dr => "effect_dr",
+            Estimator::Outcome => "effect_outcome",
+            Estimator::Ipw => "effect_ipw",
+        }
+    }
+}
+
+/// One estimate of a pair's competent effect (a log rate ratio), its SE,
+/// p and 95% interval, and the same as a percent change, `exp(x) − 1`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EstimateRead {
+    pub effect: f64,
+    pub se: f64,
+    pub p: f64,
+    pub pct: f64,
+    pub pct_lo: f64,
+    pub pct_hi: f64,
+}
+
+impl EstimateRead {
+    /// No estimate: what a table without the column gives.
+    #[cfg(test)]
+    pub const NOT_READ: EstimateRead = EstimateRead {
+        effect: f64::NAN,
+        se: f64::NAN,
+        p: f64::NAN,
+        pct: f64::NAN,
+        pct_lo: f64::NAN,
+        pct_hi: f64::NAN,
+    };
+
+    /// From a log rate ratio `effect` with its SE, p and interval.
+    fn of_log_ratio(effect: f64, se: f64, p: f64, (lo, hi): (f64, f64)) -> Self {
+        let pct = |x: f64| 100.0 * x.exp_m1();
+        Self {
+            effect,
+            se,
+            p,
+            pct: pct(effect),
+            pct_lo: pct(lo),
+            pct_hi: pct(hi),
+        }
+    }
 }
 
 impl PairRow {
     /// `LIGAND:RECEPTOR`.
     pub fn name(&self) -> String {
         format!("{}:{}", self.ligand, self.receptor)
+    }
+
+    /// The estimate `estimator` reads.
+    pub fn estimate(&self, estimator: Estimator) -> EstimateRead {
+        match estimator {
+            Estimator::Dr => EstimateRead {
+                effect: self.effect,
+                se: self.effect_dr_se,
+                p: self.effect_dr_p,
+                pct: self.pct,
+                pct_lo: self.pct_lo,
+                pct_hi: self.pct_hi,
+            },
+            Estimator::Outcome => self.outcome,
+            Estimator::Ipw => self.ipw,
+        }
     }
 }
 
@@ -121,6 +215,30 @@ pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
     let names = legume_numeric::matrix::parquet::peek_parquet_field_names(path)?;
     refuse_q_value_columns(names.iter().map(|n| &**n))?;
     let (s, mut x) = read_table_columns(path, &strings, &numbers)?;
+    // the headline's two parts, each with its SE, p and interval, read where
+    // the table has them
+    const PARTS: [Estimator; 2] = [Estimator::Outcome, Estimator::Ipw];
+    const SUFFIXES: [&str; 5] = ["", "_se", "_p", "_lo", "_hi"];
+    let part_columns: Vec<String> = PARTS
+        .iter()
+        .flat_map(|e| SUFFIXES.map(|s| format!("{}{s}", e.column())))
+        .collect();
+    let present: Vec<&str> = part_columns
+        .iter()
+        .map(String::as_str)
+        .filter(|c| names.iter().any(|n| &**n == *c))
+        .collect();
+    let (_, parts) = read_table_columns(path, &[], &present)?;
+    // each part column's place among those read, once: none where absent
+    let read_at: Vec<Option<usize>> = part_columns
+        .iter()
+        .map(|c| present.iter().position(|p| p == c))
+        .collect();
+    let part = |e: Estimator, i: usize| {
+        let first = SUFFIXES.len() * PARTS.iter().position(|&p| p == e).expect("a part");
+        let value = |k: usize| read_at[first + k].map_or(f64::NAN, |at| parts[at][i]);
+        EstimateRead::of_log_ratio(value(0), value(1), value(2), (value(3), value(4)))
+    };
     let q_scope = s[4]
         .first()
         .cloned()
@@ -160,6 +278,8 @@ pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
                 over: controls[c][0][i],
                 p: controls[c][1][i],
             }),
+            outcome: part(Estimator::Outcome, i),
+            ipw: part(Estimator::Ipw, i),
         })
         .collect();
     Ok((rows, q_scope))

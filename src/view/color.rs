@@ -97,3 +97,13 @@ impl Theme {
         }
     }
 }
+
+/// A diverging ramp for signed values: blue below the middle, near-white
+/// at it, red above, equally light at equal distances (legume-tui's
+/// `diverging_lin`).
+pub fn diverging_ramp() -> &'static Ramp {
+    static RAMP: std::sync::LazyLock<Ramp> = std::sync::LazyLock::new(|| {
+        Ramp::from_fn(|t| legume_tui::map::colour::diverging_lin(2.0 * t - 1.0))
+    });
+    &RAMP
+}

@@ -149,6 +149,18 @@ pub(super) fn run_on_the_test_tissue(
     manifest: &Path,
     choices: &TestRunChoices<'_>,
 ) {
+    with_test_tissue_inputs(dir, out, manifest, choices, run).unwrap();
+}
+
+/// `f` on the test tissue's inputs to `pinto lra` into `out` (the run's
+/// manifest at `manifest`) as `choices` ask, under the test reference.
+pub(super) fn with_test_tissue_inputs<R>(
+    dir: &Path,
+    out: &str,
+    manifest: &Path,
+    choices: &TestRunChoices<'_>,
+    f: impl FnOnce(&RunInputs<'_>) -> R,
+) -> R {
     let TestRunChoices {
         only,
         shard,
@@ -176,7 +188,7 @@ pub(super) fn run_on_the_test_tissue(
     let names = type_names();
     let pairs = test_tissue_contacts();
     with_test_root(&dir.join("reference"), || {
-        run(&RunInputs {
+        f(&RunInputs {
             settings: Settings {
                 out,
                 manifest,
@@ -211,7 +223,6 @@ pub(super) fn run_on_the_test_tissue(
             link_community_of_pair: link_community.map(|(_, communities)| communities),
         })
     })
-    .unwrap();
 }
 
 /// The per-type-pair table at `path`: its type names and labels, and the

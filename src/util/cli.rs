@@ -35,6 +35,15 @@ pub fn value_name<T: ValueEnum>(v: &T) -> String {
         .to_string()
 }
 
+/// The value after `v` in `T`'s order, the first after the last: what a key
+/// stepping through a setting's values shows next.
+#[cfg(feature = "view")]
+pub fn next_value<T: ValueEnum + PartialEq + Clone>(v: &T) -> T {
+    let all = T::value_variants();
+    let at = all.iter().position(|x| x == v).unwrap_or(0);
+    all[(at + 1) % all.len()].clone()
+}
+
 /// The values a flag of type `T` takes, as the command line names them.
 #[cfg(feature = "view")]
 pub fn choices<T: ValueEnum>() -> Vec<String> {

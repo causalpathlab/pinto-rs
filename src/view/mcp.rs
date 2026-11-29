@@ -188,6 +188,9 @@ struct ExportArgs {
     width: Option<usize>,
     overwrite: bool,
     curve: bool,
+    /// A TSV path for the drawn pair's receivers' potential outcomes, every
+    /// estimate (`--pair-outcomes`).
+    outcomes: Option<String>,
 }
 
 impl Open {
@@ -672,14 +675,25 @@ impl Open {
                 PairShow::Classes => json!({"groups": on.legend().iter().map(|(name, colour, n)| {
                     json!({"group": name, "colour": hex(*colour), "cells": n})
                 }).collect::<Vec<_>>()}),
-                PairShow::Exposure => {
-                    let exposure = on.exposure(&self.base);
-                    json!({
-                        "ramp": exposure.title(),
-                        "low": hex(Layer::Gene.ramp(theme).at(0.)),
-                        "high": hex(Layer::Gene.ramp(theme).at(1.)),
-                        "top": exposure.top_label(),
-                    })
+                show => {
+                    let estimator = self
+                        .lra
+                        .as_ref()
+                        .map_or_else(Default::default, |v| v.filter().estimator);
+                    match on.gene(&self.base, show, estimator) {
+                        Some(gene) => json!({
+                            "ramp": gene.title(),
+                            "low": hex(gene.ramp(theme).at(0.)),
+                            "middle": gene.signed.then(|| hex(gene.ramp(theme).at(0.5))),
+                            "high": hex(gene.ramp(theme).at(1.)),
+                            "bottom": gene.bottom_label(),
+                            "top": gene.top_label(),
+                            "estimate": show.needs_outcomes().then(|| super::value_name(&estimator)),
+                        }),
+                        None => {
+                            json!({"note": "the potential outcomes are not read yet: view_lra show draws them"})
+                        }
+                    }
                 }
             };
             return self.lra_frame(vp, json!({
@@ -817,14 +831,14 @@ impl Open {
     /// can make them again.
     fn export(&mut self, a: ExportArgs, cx: &Call) -> anyhow::Result<Vec<Content>> {
         anyhow::ensure!(a.png.is_some() || a.pdf.is_some(), "give png, pdf or both");
-        let paths: Vec<&Path> = [a.png.as_deref(), a.pdf.as_deref()]
+        let paths: Vec<&Path> = [a.png.as_deref(), a.pdf.as_deref(), a.outcomes.as_deref()]
             .into_iter()
             .flatten()
             .map(Path::new)
             .collect();
-        // Only figures are written, so no other file (a script, a config,
-        // a run's .json) can be written over.
-        for (path, ext) in [(&a.png, "png"), (&a.pdf, "pdf")] {
+        // Only figures and the outcomes table are written, so no other file
+        // (a script, a config, a run's .json) can be written over.
+        for (path, ext) in [(&a.png, "png"), (&a.pdf, "pdf"), (&a.outcomes, "tsv")] {
             if let Some(path) = path {
                 let ok = Path::new(path)
                     .extension()
@@ -849,9 +863,19 @@ impl Open {
             !a.curve || selected.is_some(),
             "curve: no lra pair selected; view_lra pair first"
         );
-        let pair = lra
+        let outcomes = shown(a.outcomes.as_ref());
+        let mut pair = lra
             .filter(|_| a.curve || self.pair_drawn)
             .and_then(|v| v.still_pair(a.curve));
+        anyhow::ensure!(
+            outcomes.is_none()
+                || (pair.as_ref().is_some_and(|p| !p.curve) && !lra.is_some_and(|v| v.together)),
+            "outcomes: the potential outcomes are one drawn lra pair's, not the curve's \
+             or pairs drawn together; view_lra pair first"
+        );
+        if let Some(p) = pair.as_mut() {
+            p.outcomes = outcomes.as_deref().map(Path::new);
+        }
         if a.curve {
             let w = vp.w;
             vp = Viewport::fit(vp.window(), w, super::curve::still_height(w));
@@ -872,7 +896,7 @@ impl Open {
             vp,
             window: vp.window(),
         };
-        let wrote: Vec<&String> = png.iter().chain(&pdf).collect();
+        let wrote: Vec<&String> = png.iter().chain(&pdf).chain(&outcomes).collect();
         let summary = match &still.pair {
             Some(p) if p.curve => format!("lra curve of {} on {}", p.name, self.base.run.name()),
             Some(p) => format!("lra pair {} on {}", p.name, self.base.run.name()),

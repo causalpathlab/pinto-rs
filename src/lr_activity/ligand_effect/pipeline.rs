@@ -66,9 +66,9 @@ impl Progress {
 }
 
 /// Everything both the analysis and the benchmark start from.
-struct Prepared {
-    tissue: Tissue,
-    pairs: Vec<Pair>,
+pub(super) struct Prepared {
+    pub(super) tissue: Tissue,
+    pub(super) pairs: Vec<Pair>,
     /// Pairs the full analysis would estimate, of which `pairs` are kept.
     n_all: usize,
     /// Each kept pair's place among those `n_all`, and with `--shard` the
@@ -79,22 +79,65 @@ struct Prepared {
     tissue_key: String,
     store: GeneStore,
     local: HashMap<usize, usize>,
-    eopts: EffectOpts,
+    pub(super) eopts: EffectOpts,
     reference_record: Option<std::path::PathBuf>,
     /// The genes the receivers' identity leaves out, by name, sorted.
-    identity_excluded: Vec<String>,
+    pub(super) identity_excluded: Vec<String>,
     /// [`Settings::memory_budget`].
     memory_budget: Option<usize>,
     /// Every gene's name, by the index the pairs hold.
     gene_names: Vec<Box<str>>,
 }
 
+/// A pair's program targets, each with its weight and its counts.
+pub(super) type Program<'a> = Vec<(f64, &'a [(u32, f32)])>;
+
 impl Prepared {
-    fn ligand_counts(&self, p: &Pair) -> Vec<f64> {
+    /// Two weightings of `p`'s program, as given and with hub targets
+    /// down-weighted by specificity: the estimate averages them by Rubin's
+    /// rules, so the spread between them widens the interval instead of a
+    /// switch picking one.
+    pub(super) fn program_weightings(&self, p: &Pair) -> (Program<'_>, Program<'_>) {
+        let weighting = |spec: bool| -> Program<'_> {
+            p.targets
+                .iter()
+                .map(|(g, w, s)| {
+                    let w = if spec { w * s } else { *w };
+                    (w, self.store.nonzeros(self.local[g]))
+                })
+                .filter(|(w, _)| *w != 0.0)
+                .collect()
+        };
+        (weighting(false), weighting(true))
+    }
+
+    /// `p` as the estimate reads it: on the ligand counts `lig` (its own,
+    /// or a null draw's), its receptor counts `rec`, and its two program
+    /// weightings ([`Prepared::program_weightings`]), the second read when
+    /// it keeps enough targets.
+    pub(super) fn pair_data<'a>(
+        &self,
+        p: &'a Pair,
+        lig: &'a [f64],
+        rec: &'a [f64],
+        (plain, specific): (&'a Program<'_>, &'a Program<'_>),
+    ) -> PairData<'a> {
+        PairData {
+            ligand: &p.ligand,
+            receptor: &p.receptor,
+            ligand_counts: lig,
+            receptor_counts: rec,
+            targets: plain,
+            reweighted: (specific.len() >= INTERNALS.min_targets).then_some(specific.as_slice()),
+            n_removed: p.n_removed,
+        }
+    }
+
+    pub(super) fn ligand_counts(&self, p: &Pair) -> Vec<f64> {
         self.complex_counts(&p.ligand_genes)
     }
 
-    fn receptor_counts(&self, p: &Pair) -> Vec<f64> {
+    pub(super) fn receptor_counts(&self, p: &Pair) -> Vec<f64> {
         self.complex_counts(&p.receptor_genes)
     }
 
@@ -194,7 +237,7 @@ fn effect_opts(seed: u64, region_jackknife: RegionJackknife, abf_prior_scale: f6
     }
 }
 
-fn prepare(inp: &RunInputs<'_>) -> anyhow::Result<Prepared> {
+pub(super) fn prepare(inp: &RunInputs<'_>) -> anyhow::Result<Prepared> {
     let a = &inp.settings;
     let gene_names = inp.axis.feature_names().to_vec();
     let index = GeneIndex::build(&gene_names);
@@ -349,29 +392,9 @@ fn estimate_one(
     share: &LigandShare,
     sensitivity: Sensitivity,
 ) -> Vec<rows::EffectRow> {
-    let (store, local) = (&prep.store, &prep.local);
     let rec = prep.receptor_counts(p);
-    // Two weightings of the program, as given and with hub targets
-    // down-weighted by specificity, averaged by Rubin's rules: the
-    // spread between them widens the interval instead of a switch
-    // picking one.
-    let weighting = |spec: bool| -> Vec<(f64, &[(u32, f32)])> {
-        p.targets
-            .iter()
-            .map(|(g, w, s)| (if spec { w * s } else { *w }, store.nonzeros(local[g])))
-            .filter(|(w, _)| *w != 0.0)
-            .collect()
-    };
-    let (plain, specific) = (weighting(false), weighting(true));
-    let data = PairData {
-        ligand: &p.ligand,
-        receptor: &p.receptor,
-        ligand_counts: lig,
-        receptor_counts: &rec,
-        targets: &plain,
-        reweighted: (specific.len() >= INTERNALS.min_targets).then_some(specific.as_slice()),
-        n_removed: p.n_removed,
-    };
+    let (plain, specific) = prep.program_weightings(p);
+    let data = prep.pair_data(p, lig, &rec, (&plain, &specific));
     estimate_pair_shared(&prep.tissue, &data, &prep.eopts, share, sensitivity).unwrap_or_else(|e| {
         warn!(target: LOG_TARGET, "{}-{}: {e}", p.ligand, p.receptor);
         Vec::new()
