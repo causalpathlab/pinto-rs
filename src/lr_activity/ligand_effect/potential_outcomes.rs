@@ -21,7 +21,8 @@
 //! the doubly robust estimator it is the AIPW pseudo-outcome, whose
 //! overlap-weighted mean is the table's `effect_dr` at that threshold. The
 //! outcome model is linear with an exposure effect that differs only by
-//! competence, so its `m₁ − m₀` is one number for every competent receiver.
+//! competence, fitted in each cross-fitting fold, so its `m₁ − m₀` takes one
+//! value per fold and competence level, a handful in all.
 //! The overlap weighting's terms are Horvitz–Thompson's, one receiver at a
 //! time; their overlap-weighted mean is not the table's `effect_ipw`, which
 //! normalizes the weights within each arm.
