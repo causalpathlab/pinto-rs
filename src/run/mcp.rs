@@ -981,10 +981,10 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
              data files with coordinates: per \
              ligand-receptor pair, do receivers touching ligand-carrying neighbours change \
              their response program, compared with similar cells that do not (method \
-             contact-effect, the default)? Writes {out}.lra.parquet and {out}.lra.curve.parquet \
+             contact-effect, the default)? Writes {out}.lra.parquet and {out}.lra.thresholds.parquet \
              and records the table in the run's manifest (slot lra.table); with \
              marginal_baselines also {out}.lra.celltype.parquet (slot lra.celltype); with only, \
-             a few pairs to {out}.lra.only-<tag>.parquet (and .curve.parquet, and \
+             a few pairs to {out}.lra.only-<tag>.parquet (and .thresholds.parquet, and \
              .celltype.parquet with marginal_baselines; slot lra.subsets); with shard I/N, only \
              shard I of the pairs to {out}.lra.shard-I-of-N.cbor (no table, nothing in the \
              manifest), each shard its own job, then run_lra_merge writes the tables; with cluster_shards N, \
@@ -1069,7 +1069,7 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
              shard file ({out}.lra.shard-I-of-N.cbor, in any order), checks they are the run's N \
              shards (the same settings and pairs, each shard once, every pair once), and writes \
              the tables a run_lra without shard writes, {out}.lra.parquet and \
-             {out}.lra.curve.parquet (and {out}.lra.celltype.parquet when the shards ran \
+             {out}.lra.thresholds.parquet (and {out}.lra.celltype.parquet when the shards ran \
              marginal_baselines), the p-values and co-expression's local fdr over every pair, recorded in the \
              run's manifest (else {out}.pinto.json). Runs as a background job unless asked; the \
              reply when done is run_lra's: how many pairs have an estimate, those with the \

@@ -563,7 +563,7 @@ fn record_tables(
             .map(crate::lr_activity::recorded);
         self::record(&record.manifest, record.abf_prior_scale, |o| {
             o.table = Some(table);
-            o.curve = Some(curve);
+            o.thresholds = Some(curve);
             o.celltype = celltype;
             o.null = null;
             o.record_options(options);
@@ -575,7 +575,7 @@ fn record_tables(
             pairs: n_pairs,
             of: record.n_all,
             table,
-            curve,
+            thresholds: curve,
             celltype,
             null,
             options: Some(options),
@@ -600,10 +600,10 @@ fn write_tables(
 ) -> anyhow::Result<(String, String)> {
     let link_community = record.options.link_community;
     let (path, curve_path) =
-        super::link_community_scope::table_and_curve_paths(out, only, link_community);
+        super::link_community_scope::table_and_thresholds_paths(out, only, link_community);
     let q_scope = super::link_community_scope::q_scope(only, n_pairs, record.n_all, link_community);
     output::write_effects(&path, rows, &q_scope, celltype.is_some())?;
-    output::write_curve(&curve_path, rows)?;
+    output::write_thresholds(&curve_path, rows)?;
     let celltype_path = output::celltype_beside(&path);
     if let Some(table) = celltype {
         output::write_celltype(&celltype_path, table)?;

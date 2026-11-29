@@ -2,7 +2,7 @@
 //! the errors for entries no pair answers, the subset's file names, and
 //! its record in the manifest apart from the full table.
 
-use super::super::link_community_scope::table_and_curve_paths;
+use super::super::link_community_scope::table_and_thresholds_paths;
 use super::super::only::{self, canonical, edit_distance, parse, tag, Wanted};
 use super::super::pairs::Pair;
 use super::super::pipeline::record;
@@ -128,15 +128,15 @@ fn a_subset_is_named_by_its_list_not_over_the_full_table() {
     // Order, case and spacing do not change the name.
     assert_eq!(tag(&list(&[" Liga1", "LIGB1 ", "ligb1"])), "liga1+ligb1");
     assert_eq!(
-        table_and_curve_paths("res/run", &short, None).0,
+        table_and_thresholds_paths("res/run", &short, None).0,
         "res/run.lra.only-liga1+ligb1.parquet"
     );
     assert_eq!(
-        table_and_curve_paths("res/run", &short, None).1,
-        "res/run.lra.only-liga1+ligb1.curve.parquet"
+        table_and_thresholds_paths("res/run", &short, None).1,
+        "res/run.lra.only-liga1+ligb1.thresholds.parquet"
     );
     assert_ne!(
-        table_and_curve_paths("res/run", &short, None).0,
+        table_and_thresholds_paths("res/run", &short, None).0,
         super::lra_path("res/run")
     );
     // A long list is named by a short stable hash.
@@ -160,10 +160,13 @@ fn lra_outputs_follow_only() {
             .map(|p| p.to_string_lossy().into_owned())
             .collect()
     };
-    assert_eq!(names(&[]), ["o.lra.parquet", "o.lra.curve.parquet"]);
+    assert_eq!(names(&[]), ["o.lra.parquet", "o.lra.thresholds.parquet"]);
     assert_eq!(
         names(&list(&["LIGA1"])),
-        ["o.lra.only-liga1.parquet", "o.lra.only-liga1.curve.parquet"]
+        [
+            "o.lra.only-liga1.parquet",
+            "o.lra.only-liga1.thresholds.parquet"
+        ]
     );
 }
 
@@ -175,7 +178,7 @@ fn subset(table: &str, pairs: usize) -> LraSubset {
         pairs,
         of: 10,
         table: table.into(),
-        curve: table.replace(".parquet", ".curve.parquet"),
+        thresholds: table.replace(".parquet", ".thresholds.parquet"),
         celltype: None,
         null: None,
         options: Some(LraOptions::default()),

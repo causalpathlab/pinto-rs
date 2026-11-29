@@ -21,12 +21,16 @@ use legume_tui::map::text::{self, Font};
 /// What the plot shows.
 pub struct Curve<'a> {
     pub title: String,
-    pub points: &'a [CurveRow],
+    /// Its points, by the estimate drawn.
+    pub points: std::borrow::Cow<'a, [CurveRow]>,
     /// The threshold τ the table's average leans on most, ringed when it
     /// is a point.
     pub top: Option<f64>,
     /// The table's effect (log rate ratio): the average over thresholds.
     pub average: Option<f64>,
+    /// Whether the shade is a simultaneous band (the doubly robust
+    /// curve's), else the pointwise interval (the outcome regression's).
+    pub band: bool,
 }
 
 /// A log rate ratio as a percent change.
@@ -78,7 +82,7 @@ pub fn y_range(c: &Curve) -> Option<(f64, f64)> {
 /// The points that can be drawn, by quantile, as percent changes; their
 /// y range (with 0 and the average), padded.
 fn layout(c: &Curve) -> (Vec<CurveRow>, Option<(f64, f64)>) {
-    let points = c.points;
+    let points = &c.points;
     // In percent from here on.
     let mut pts: Vec<CurveRow> = points
         .iter()
@@ -259,7 +263,11 @@ pub fn draw(frame: &mut Raster, c: &Curve, theme: Theme, font: Font, bold: Font)
         }
     }
     let key = [
-        "line: effect at each threshold; whiskers: pointwise 95%; shade: simultaneous 95% band",
+        if c.band {
+            "line: effect at each threshold; whiskers: pointwise 95%; shade: simultaneous 95% band"
+        } else {
+            "line: effect at each threshold; whiskers and shade: pointwise 95%"
+        },
         "dashed: the table's effect, averaged over thresholds; ring: the threshold it weighs most",
     ];
     // Both lines or neither: the dashes and the ring need the second.

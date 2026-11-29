@@ -63,6 +63,8 @@ fn write_table_as(
     let se = num(&|_| 0.05);
     let lo = num(&|i| at(i).3 - 5.0);
     let hi = num(&|i| at(i).3 + 5.0);
+    let log_lo = num(&|i| (1.0 + (at(i).3 - 5.0) / 100.0).ln());
+    let log_hi = num(&|i| (1.0 + (at(i).3 + 5.0) / 100.0).ln());
     let counts = num(&|_| 10.0);
     let names: Vec<Box<str>> = (0..n).map(|i| i.to_string().into()).collect();
     let (top, weight) = (num(&|_| 2.0), num(&|_| 0.8));
@@ -90,6 +92,12 @@ fn write_table_as(
             (name("effect_dr_pct").into(), Column::F32(&pct)),
             (name("effect_dr_pct_lo").into(), Column::F32(&lo)),
             (name("effect_dr_pct_hi").into(), Column::F32(&hi)),
+            // the outcome regression, the headline: the same as the doubly robust
+            (name("effect_outcome").into(), Column::F32(&effect)),
+            (name("effect_outcome_se").into(), Column::F32(&se)),
+            (name("effect_outcome_p").into(), Column::F32(&p)),
+            (name("effect_outcome_lo").into(), Column::F32(&log_lo)),
+            (name("effect_outcome_hi").into(), Column::F32(&log_hi)),
             ("exposure_threshold".into(), Column::F32(&tau)),
             ("n_receivers".into(), Column::F32(&counts)),
             ("n_competent".into(), Column::F32(&counts)),
@@ -105,7 +113,7 @@ fn write_table_as(
 
 /// `{out}.lra.curve.parquet`: four thresholds for `pair`, the last not
 /// estimable.
-fn write_curve(path: &Path, pair: (&str, &str)) {
+fn write_thresholds(path: &Path, pair: (&str, &str)) {
     let ligand = boxed(&[pair.0; 4]);
     let receptor = boxed(&[pair.1; 4]);
     let tau = [0.0f32, 1.0, 2.0, 3.0];
@@ -201,7 +209,7 @@ pub(crate) fn lra_run(dir: &Path) -> (String, Contacts) {
         ],
         Q_SCOPE_ALL,
     );
-    write_curve(Path::new(&curve), ("L1", "R1"));
+    write_thresholds(Path::new(&curve), ("L1", "R1"));
     let only = format!("{prefix}.lra.only-l1-r1.parquet");
     write_table(
         Path::new(&only),
@@ -213,7 +221,7 @@ pub(crate) fn lra_run(dir: &Path) -> (String, Contacts) {
         pairs: 1,
         of: 3,
         table: only.clone(),
-        curve: format!("{prefix}.lra.only-l1-r1.curve.parquet"),
+        thresholds: format!("{prefix}.lra.only-l1-r1.thresholds.parquet"),
         celltype: None,
         null: None,
         options: None,
@@ -311,7 +319,15 @@ fn row(ligand: &str, receptor: &str, p: f64, pct: f64) -> PairRow {
             over: f64::NAN,
             p: f64::NAN,
         }; 1],
-        outcome: EstimateRead::NOT_READ,
+        // the outcome regression, the headline: the same as the doubly robust
+        outcome: EstimateRead {
+            effect: (1.0 + pct / 100.0).ln(),
+            se: 0.1,
+            p,
+            pct,
+            pct_lo: pct - 1.0,
+            pct_hi: pct + 1.0,
+        },
         ipw: EstimateRead::NOT_READ,
     }
 }
@@ -416,6 +432,9 @@ fn the_curve_draws_whatever_its_points() {
         hi: e + 0.1,
         band_lo: e - 0.2,
         band_hi: e + 0.2,
+        outcome: e / 2.0,
+        outcome_lo: e / 2.0 - 0.1,
+        outcome_hi: e / 2.0 + 0.1,
     };
     let nan = CurveRow {
         effect: f64::NAN,
@@ -435,9 +454,10 @@ fn the_curve_draws_whatever_its_points() {
     for (k, pts) in cases.iter().enumerate() {
         let c = Curve {
             title: format!("case {k}"),
-            points: pts,
+            points: pts.as_slice().into(),
             top: Some(0.0),
             average: Some(0.05),
+            band: true,
         };
         for (w, h) in [(1, 1), (40, 12), (600, 360)] {
             let f = curve::render(&c, (w, h), Theme::Dark, 16.);
@@ -451,9 +471,10 @@ fn the_curve_draws_whatever_its_points() {
     let pts = [p(0.0, 0.1), p(0.5, 0.3)];
     let c = Curve {
         title: "x".into(),
-        points: &pts,
+        points: pts[..].into(),
         top: None,
         average: None,
+        band: true,
     };
     let f = curve::render(&c, (400, 240), Theme::Dark, 12.);
     let bg = Theme::Dark.background();
@@ -479,12 +500,16 @@ fn the_curves_range_holds_the_average() {
         hi: 0.2,
         band_lo: -0.05,
         band_hi: 0.25,
+        outcome: 0.05,
+        outcome_lo: 0.0,
+        outcome_hi: 0.1,
     }];
     let c = |average| Curve {
         title: "x".into(),
-        points: &pts,
+        points: pts[..].into(),
         top: None,
         average,
+        band: true,
     };
     let (lo, _) = curve::y_range(&c(None)).unwrap();
     assert!(lo > -10.0, "{lo}");
@@ -552,7 +577,9 @@ fn the_layer_starts_lra_beside_the_run() {
     );
     assert_eq!(
         t.curve.as_deref(),
-        Some(Path::new("/r/run.lra.only-liga1-reca1+ligb1.curve.parquet"))
+        Some(Path::new(
+            "/r/run.lra.only-liga1-reca1+ligb1.thresholds.parquet"
+        ))
     );
     assert_eq!(t.label(), "only LIGA1:RECA1,LIGB1");
     // Without --only, the full table and its curve.
@@ -560,7 +587,7 @@ fn the_layer_starts_lra_beside_the_run() {
     assert_eq!(t.path, Path::new("/r/run.lra.parquet"));
     assert_eq!(
         t.curve.as_deref(),
-        Some(Path::new("/r/run.lra.curve.parquet"))
+        Some(Path::new("/r/run.lra.thresholds.parquet"))
     );
     assert_eq!(t.label(), "full table");
 

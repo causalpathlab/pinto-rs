@@ -12,9 +12,11 @@ pub struct LraFiles {
     /// The contact-effect table, `{out}.lra.parquet`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<String>,
-    /// Each pair's threshold–response curve, `{out}.lra.curve.parquet`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub curve: Option<String>,
+    /// Each pair's effect at each exposure threshold,
+    /// `{out}.lra.thresholds.parquet` (`curve`, `.lra.curve.parquet`, in
+    /// runs before 0.17.31).
+    #[serde(skip_serializing_if = "Option::is_none", alias = "curve")]
+    pub thresholds: Option<String>,
     /// The cell-type baseline per sender and receiver type,
     /// `{out}.lra.celltype.parquet`, when the table was made with
     /// `--marginal-baselines`.
@@ -233,7 +235,9 @@ pub struct LraSubset {
     pub pairs: usize,
     pub of: usize,
     pub table: String,
-    pub curve: String,
+    /// Its thresholds table (`curve` in runs before 0.17.31).
+    #[serde(alias = "curve")]
+    pub thresholds: String,
     /// `--marginal-baselines`: the subset's per-type-pair table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub celltype: Option<String>,

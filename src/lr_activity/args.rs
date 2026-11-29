@@ -213,7 +213,7 @@ pub struct SrtLrActivityArgs {
                      bare LIGAND for all of its pairs. Matched on genes, case aside, among\n\
                      the reference pairs and --lr-pairs; an entry no pair answers is an\n\
                      error naming the nearest. The subset goes to\n\
-                     {out}.lra.only-<tag>.parquet (and .curve.parquet, and .celltype.parquet\n\
+                     {out}.lra.only-<tag>.parquet (and .thresholds.parquet, and .celltype.parquet\n\
                      with --marginal-baselines), never over the full table, and is recorded\n\
                      apart in the manifest (outputs.lra.subsets).\n\
                      Its local fdrs are fitted within the subset only (column q_scope).\n\

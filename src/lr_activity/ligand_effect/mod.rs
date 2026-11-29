@@ -13,8 +13,13 @@
 //! neighbours carry ligand above a threshold, `Y` = the receiver's signed
 //! target program, `C` = the receiver's identity expresses the receptor:
 //!
-//! - `effect_dr`, the competent effect, **the headline**:
-//!   overlap-weighted effect of `T` on `Y` in receptor-competent receivers;
+//! - `effect_outcome`, the competent effect by the outcome regression,
+//!   **the headline** (what the run summary, `run_lra` and the viewer rank
+//!   and show first): the overlap-weighted `m₁ − m₀` in receptor-competent
+//!   receivers;
+//! - `effect_dr`, the same effect doubly robust (augmented overlap
+//!   weighting), beside it: the controls and contrasts below are its, and
+//!   the average over thresholds weighs each by its evidence;
 //! - `effect_dr_incompetent`, the incompetent effect: the same in incompetent
 //!   receivers (≈ 0 is a negative control);
 //! - `effect_dr_contrast`, the contrast: competent effect − incompetent effect.
@@ -24,11 +29,12 @@
 //!   whether the effect is specific to receptor-carrying receivers;
 //! - for comparison: `coexpr_log_or`, the co-expression log odds
 //!   ratio; `marginal_cor`, the correlation of response and contact ligand; `effect_unadj`, the
-//!   exposed minus unexposed difference in mean response; `effect_ipw` and `effect_outcome`, the headline's two halves,
-//!   overlap weights alone and the outcome regression alone. `effect_ipw` and
-//!   `effect_outcome` carry an SE, df, p and 95% interval, as read for comparison: the
-//!   average leans to thresholds with a large z, no control guards them, and
-//!   `effect_outcome` can target a different contrast when exposure is misclassified.
+//!   exposed minus unexposed difference in mean response; `effect_ipw`, the
+//!   overlap weights alone, `effect_dr`'s other half. `effect_ipw` and
+//!   `effect_outcome` carry an SE, df, p and 95% interval: the average over
+//!   thresholds leans to those where the doubly robust effect has a large
+//!   z, the controls guard the doubly robust effect, and `effect_outcome`
+//!   can target a different contrast when exposure is misclassified.
 //!   Every estimator's SE is its no-refit delete-one-tile jackknife
 //!   ([`jackknife::EstimatorJackknife`]).
 //!

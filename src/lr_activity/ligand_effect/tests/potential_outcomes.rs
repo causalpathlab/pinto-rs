@@ -3,7 +3,7 @@
 //! overlap weights equal to lra's own estimate at the threshold.
 
 use super::super::options::COMPETENCE_GRID;
-use super::super::output::{curve_beside, read_curves, read_pair_rows, Estimator};
+use super::super::output::{read_curves, read_pair_rows, thresholds_beside, Estimator};
 use super::super::potential_outcomes::{receiver_outcomes, ReceiverOutcomes};
 use super::lra_path;
 use super::marginal_run::{run_on_the_test_tissue, with_test_tissue_inputs, TestRunChoices};
@@ -67,7 +67,7 @@ fn the_doubly_robust_effects_average_to_lras_estimate_at_the_threshold() {
     let table = lra_path(&out);
     let (rows, _) = read_pair_rows(&table).unwrap();
     let row = rows.iter().find(|r| r.name() == "GENE1:GENE2").unwrap();
-    let curves = read_curves(&curve_beside(&table)).unwrap();
+    let curves = read_curves(&thresholds_beside(&table)).unwrap();
     let curve = &curves[&("GENE1".into(), "GENE2".into())];
     let at = curve
         .iter()
@@ -83,6 +83,13 @@ fn the_doubly_robust_effects_average_to_lras_estimate_at_the_threshold() {
         at.tau,
         row.threshold
     );
+    // the thresholds table holds the outcome regression's effect beside it
+    assert!(curve.iter().any(|p| p.outcome.is_finite()));
+    assert_eq!(
+        at.by(Estimator::Outcome).effect.to_bits(),
+        at.outcome.to_bits()
+    );
+    assert!(at.by(Estimator::Ipw).effect.is_nan());
 
     let reads = with_test_tissue_inputs(dir.path(), &out, &manifest, &choices, |inp| {
         receiver_outcomes(inp, Some(row.threshold), &[])

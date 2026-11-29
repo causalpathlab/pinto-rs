@@ -792,7 +792,7 @@ fn subset(table: &str, pairs: usize) -> LraSubset {
         pairs,
         of: 9,
         table: table.into(),
-        curve: format!("{table}.curve"),
+        thresholds: format!("{table}.thresholds"),
         celltype: None,
         null: None,
         options: None,

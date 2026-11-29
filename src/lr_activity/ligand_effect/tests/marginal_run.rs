@@ -2,7 +2,7 @@
 //! pipeline on a small tissue with named cell types, in full and with
 //! `--only`, its tables and its record in the manifest.
 
-use super::super::output::{celltype_beside, curve_beside};
+use super::super::output::{celltype_beside, thresholds_beside};
 use super::super::pipeline::merge;
 use super::super::pipeline::run;
 use super::super::reference::{with_test_root, write_empty_reference, Species};
@@ -305,7 +305,7 @@ fn a_run_with_marginal_baselines_writes_and_records_its_tables() {
     let subset: Vec<Box<str>> = vec!["GENE1:GENE2".into()];
     marginal_run(dir.path(), &out, &manifest, &subset, None);
     let sub_table =
-        super::super::link_community_scope::table_and_curve_paths(&out, &subset, None).0;
+        super::super::link_community_scope::table_and_thresholds_paths(&out, &subset, None).0;
     let sub_celltype = celltype_beside(&sub_table);
     assert_full_celltype_table(&sub_celltype);
     let lra = PintoMetadata::read(&manifest).unwrap().outputs.lra;
@@ -365,8 +365,8 @@ fn shards_merged_write_the_tables_of_the_whole_run() {
     for (a, b) in [
         (lra_path(&whole), lra_path(&merged)),
         (
-            curve_beside(&lra_path(&whole)),
-            curve_beside(&lra_path(&merged)),
+            thresholds_beside(&lra_path(&whole)),
+            thresholds_beside(&lra_path(&merged)),
         ),
         (
             celltype_beside(&lra_path(&whole)),

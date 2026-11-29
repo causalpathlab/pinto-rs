@@ -277,7 +277,9 @@ impl Open {
                 "competent": r.n_competent,
                 "exposed": r.n_exposed,
                 "curve_points": curve.len(),
-                "curve": curve.iter().map(|p| json!({
+                // each threshold's effect by the estimate the list shows
+                "curve_estimate": super::super::value_name(&estimator),
+                "curve": curve.iter().map(|p| p.by(estimator)).map(|p| json!({
                     "tau": opt_finite(p.tau),
                     "quantile": opt_finite(p.quantile),
                     "effect": opt_finite(p.effect),

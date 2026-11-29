@@ -154,12 +154,14 @@ pub fn write_null(path: &str, rows: &[NullRow]) -> anyhow::Result<()> {
     c.write(path)
 }
 
-/// `{out}.lra.curve.parquet`: the threshold–response curve of each pair's
-/// pooled row, one row per pair and threshold: the competent effect at exposure threshold
-/// `tau` (`quantile` of the positive exposures), its SE and df, the
-/// pointwise 95% interval and the simultaneous 95% band over the pair's
-/// thresholds.
-pub fn write_curve(path: &str, rows: &[EffectRow]) -> anyhow::Result<()> {
+/// `{out}.lra.thresholds.parquet`: each pair's pooled effect at each
+/// exposure threshold, one row per pair and threshold: `tau` (`quantile` of
+/// the positive exposures), the outcome regression's effect (`effect_outcome`,
+/// its SE, df, p and pointwise 95% interval; the SE takes the fits as known)
+/// and the doubly robust one (`effect_dr`, the same, and the simultaneous
+/// 95% band over the pair's thresholds, `band_lo`, `band_hi`), the columns
+/// named as the contact-effect table's.
+pub fn write_thresholds(path: &str, rows: &[EffectRow]) -> anyhow::Result<()> {
     let pts: Vec<(&EffectRow, &CurvePoint)> = rows
         .iter()
         .flat_map(|r| r.curve.iter().map(move |p| (r, p)))
@@ -172,11 +174,18 @@ pub fn write_curve(path: &str, rows: &[EffectRow]) -> anyhow::Result<()> {
     let cols = [
         ("tau", g(|p| p.tau)),
         ("quantile", g(|p| p.quantile)),
-        ("effect", g(|p| p.effect.theta)),
-        ("se", g(|p| p.effect.se)),
-        ("df", g(|p| p.effect.df)),
-        ("lo", g(|p| p.lo)),
-        ("hi", g(|p| p.hi)),
+        ("effect_outcome", g(|p| p.outcome.theta)),
+        ("effect_outcome_se", g(|p| p.outcome.se)),
+        ("effect_outcome_df", g(|p| p.outcome.df)),
+        ("effect_outcome_p", g(|p| p.outcome.p())),
+        ("effect_outcome_lo", g(|p| p.outcome.interval().0)),
+        ("effect_outcome_hi", g(|p| p.outcome.interval().1)),
+        ("effect_dr", g(|p| p.effect.theta)),
+        ("effect_dr_se", g(|p| p.effect.se)),
+        ("effect_dr_df", g(|p| p.effect.df)),
+        ("effect_dr_p", g(|p| p.effect.p())),
+        ("effect_dr_lo", g(|p| p.lo)),
+        ("effect_dr_hi", g(|p| p.hi)),
         ("band_lo", g(|p| p.band_lo)),
         ("band_hi", g(|p| p.band_hi)),
     ];

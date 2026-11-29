@@ -372,7 +372,7 @@ genes (case and subunit order aside) among the reference pairs and
 pairs. The receivers and each pair's estimate are those of the full run
 (the receiver identity still leaves out every pair's genes), so a subset
 takes seconds. A subset never writes over the full table: it goes to
-`{out}.lra.only-<tag>.parquet` (and `.curve.parquet`, and `.celltype.parquet`
+`{out}.lra.only-<tag>.parquet` (and `.thresholds.parquet`, and `.celltype.parquet`
 with `--marginal-baselines`), `<tag>` the list
 itself when short (`l1+l2`) or a short hash of it, with or without
 `-o`, and the manifest records it apart, under `outputs.lra.subsets`, the
@@ -423,17 +423,21 @@ lc run and `--lr-pairs`): `--method coexpression-test` (permutation test,
 (descriptive log odds per batch, `{out}.lr_scores.parquet`).
 
 Reading `{out}.lra.parquet`: one row per pair and section (`all` is the
-pooled row). `effect_dr` is the headline, a log-rate change of the
-response program (`exp(x) - 1` is the percent change), with `_se`, `_df`
-and `_p`. lra judges nothing: every statistic is reported, and the reader
+pooled row). `effect_outcome`, the outcome regression's effect, is the
+headline (what the run summary, `run_lra` and the viewer rank and show
+first), a log-rate change of the response program (`exp(x) - 1` is the
+percent change), with `_se`, `_df`, `_p`, `_lo` and `_hi`. `effect_dr`, the
+same effect doubly robust (augmented overlap weighting), stands beside it
+with `_se`, `_df`, `_p` and the percent change (`effect_dr_pct`): the
+negative controls and contrasts below are its, and the average over
+thresholds weighs each threshold by its evidence. lra judges nothing: every statistic is reported, and the reader
 decides; `warnings` says why a pair has no estimate. For comparison:
 `marginal_cor` (the correlation of response and contact ligand),
 `effect_unadj` (the mean response of exposed competent receivers minus that
-of unexposed ones, every receiver weighted 1 and nothing adjusted for), each with `_se`; `effect_ipw`
+of unexposed ones, every receiver weighted 1 and nothing adjusted for), each with `_se`; and `effect_ipw`
 (overlap weights alone) with `_se`, `_lo` and `_hi`, an interval no control
-guards, so not a test of the pair; and `effect_outcome` (the outcome regression
-alone) with `_se`, `_lo` and `_hi`, which can target a different contrast when
-exposure is misclassified. `effect_unadj`, `effect_ipw` and `effect_outcome`
+guards, so not a test of the pair. The outcome regression can target a
+different contrast when exposure is misclassified. `effect_unadj`, `effect_ipw` and `effect_outcome`
 also carry `_df` and `_p` (two-sided, t reference), and are averaged over
 exposure thresholds as the headline is, each by its own evidence. Each of the
 four estimators (`effect_dr`, `effect_ipw`, `effect_outcome`,
@@ -499,8 +503,8 @@ ligand shuffled within each identity bin × spatial tile: the ligand keeps
 its cell-type make-up and coarse spatial pattern, and only the fine alignment
 of contacts with responders breaks. Each draw's estimates go to
 `{table}.null.parquet` beside the table (`outputs.lra.null` in the manifest),
-one row per pair, section, draw and estimator (`dr`, the headline, and
-`outcome`, the outcome regression alone), with `estimate`, `se`, `df` and `p`.
+one row per pair, section, draw and estimator (`outcome`, the headline,
+and `dr`, doubly robust), with `estimate`, `se`, `df` and `p`.
 It is a comparison for the reader, not a verdict: lra reads nothing from it,
 and cells are not exchangeable across contacts, so this null is not the
 truth's either; how far it strays from N(0, 1), either way, is the tissue's own
@@ -582,8 +586,8 @@ row's, the region's being `region_estimate` and `region_se`. `-o` must not
 be the `--from` run's prefix, whose table is the grid's.
 
 The call writes `{out}.lra-simulate.parquet`, the table above plus
-`planted` (0/1) and, for each estimator (`effect_dr`, the headline;
-`effect_ipw`; `effect_outcome`; `effect_unadj`), its estimate with `_se`
+`planted` (0/1) and, for each estimator (`effect_outcome`, the headline;
+`effect_dr`; `effect_ipw`; `effect_unadj`), its estimate with `_se`
 (delete-one-tile jackknife), `_df` and `_p` (two-sided, t reference), and
 `marginal_cor_p`. The five p columns are
 doubles computed at full precision (the grid's columns stay floats), so a
@@ -1117,9 +1121,9 @@ A pair's potential outcomes come from lra's own fits for it, made again
 with the table's options, at the threshold its average leans on most
 (`tau_top`, written in the layer's title) and competence at the middle of
 its grid. Each receptor-competent receiver's `Y(0)` and `Y(1)` are read by
-`--lra-estimate`: `outcome` the outcome model's predictions without and with
+`--lra-estimate`: `outcome` (the default, the headline) the outcome model's predictions without and with
 the exposure (`m₀`, `m₁`); `ipw` the overlap weighting's terms, `(1 − T)
-y / (1 − e)` and `T y / e`; `dr` (the default, the headline) the doubly
+y / (1 − e)` and `T y / e`; `dr` the doubly
 robust `m₀ + (1 − T)(y − m₀) / (1 − e)` and `m₁ + T (y − m₁) / e`.
 `--pair-show response` draws the response observed, `if-unexposed` and
 `if-exposed` draw `Y(0)` and `Y(1)` on one scale, and `effect` draws
@@ -1277,9 +1281,17 @@ senders (cells carrying the ligand), and receivers exposed or not (their
 contact exposure to the ligand above the table's threshold) and
 receptor-competent or not (their identity bin detects the receptor). `e`
 draws the exposure itself instead; `c` puts the pair's threshold–response
-curve (the effect at each exposure threshold, pointwise 95% whiskers,
-simultaneous 95% band; the table's effect, averaged over thresholds, dashed
-across it, and the threshold that average weighs most ringed) under the map. The
+curve (the effect at each exposure threshold by the estimate the list shows,
+outcome regression or doubly robust, pointwise 95% whiskers, the doubly
+robust one's simultaneous 95% band; the table's effect, averaged over
+thresholds, dashed across it, and the threshold that average weighs most
+ringed) under the map. It reads `{out}.lra.thresholds.parquet`: one row per
+pair and threshold, `tau` and `quantile`, the outcome regression's
+`effect_outcome` with `_se`, `_df`, `_p`, `_lo` and `_hi` (its SE takes the
+fitted models as known, so narrower than the table's jackknifed one), the
+doubly robust `effect_dr` with the same and `band_lo`, `band_hi`. A run
+before 0.17.31 wrote it as `{out}.lra.curve.parquet` (the doubly robust
+effect alone); the viewer reads either. The
 first pair drawn reads the run's receivers once (a pass over its data); each
 pair after that reads two genes.
 
@@ -1483,7 +1495,7 @@ flag's short help, and a flag hidden from `--help` is in no tool's schema nor in
 | `run_predict` | `pinto apply predict` as a recorded job: on an lc model, held-out pairs scored by count thinning or `ablate-features`, beside the training null, a pooled K=1 profile and the ceiling; returns the manifest's `holdout` block when run to its end |
 | `run_region` | the cells of a run inside a polygon (world coordinates as `view_map` shows them, or a GeoJSON file in section coordinates) written as `{out}.cells.txt` for `run_fit`'s `mask-cells` |
 | `run_compare` | `pinto compare` on two runs (prefix or `.pinto.json`): ARI, NMI, a Hungarian community matching with each pair's Jaccard, and A's communities that vanish, split or merge in B (partners hold ≥ `tau` of a community's cells); writes `{out}.compare.json` and `{out}.contingency.parquet`. With `paired: true`, two models' `run_predict` scores on the same held-out cells, tested over donors (`{out}.paired.json`) |
-| `run_lra` | `pinto lra --from <run>` as a recorded job, or `pinto lra` on `data_files` with `coord_files` (`batch_files`, `knn_spatial`): `method` (contact-effect, coexpression-test, coexpression-scores), `out`, `lr_pairs`, `targets`, `species`, `seed`, `only`, `link_community` with `min_receivers`, `coord_column_names` (with data files), `shard` (`I/N`: only shard I of the pairs, to `{out}.lra.shard-I-of-N.cbor`, no table; each shard its own job, e.g. a Slurm array task, then `run_lra_merge`), `cluster_shards` (`N`: runs nothing; writes `{out}.lra.cluster.json`, a legume benchmark spec of the N shards and their merge, and replies with the legume-mcp `benchmark_plan`, `benchmark_start` and `benchmark_status` calls that run it on a cluster), `null_permutations` (`--null-permutations`, also writing `{out}.lra.null.parquet`, slot `lra.null`), and for the co-expression methods `n_permutations` and `min_gene_count`, and for the contact effect `marginal_baselines` (`--marginal-baselines`, also writing `{out}.lra.celltype.parquet`, slot `lra.celltype`) and `marginal_permutations` (only with `marginal_baselines`); writes `{out}.lra.parquet` and `{out}.lra.curve.parquet` (slots `lra.table` and `lra.curve` in the run's manifest; with `only`, `{out}.lra.only-<tag>.parquet` under `lra.subsets`, co-expression's lfdr fitted within the subset) and replies with how many pairs have an estimate, those with the smallest p (percent change with its 95% CI, p) and, when the tissue has no power check yet, `run_lra_simulate` as the next call (with the same `lr_pairs`, `targets` and `species`); called again on a finished `out`, it reads the tables back, and refuses a call whose options differ from those the manifest records for them |
+| `run_lra` | `pinto lra --from <run>` as a recorded job, or `pinto lra` on `data_files` with `coord_files` (`batch_files`, `knn_spatial`): `method` (contact-effect, coexpression-test, coexpression-scores), `out`, `lr_pairs`, `targets`, `species`, `seed`, `only`, `link_community` with `min_receivers`, `coord_column_names` (with data files), `shard` (`I/N`: only shard I of the pairs, to `{out}.lra.shard-I-of-N.cbor`, no table; each shard its own job, e.g. a Slurm array task, then `run_lra_merge`), `cluster_shards` (`N`: runs nothing; writes `{out}.lra.cluster.json`, a legume benchmark spec of the N shards and their merge, and replies with the legume-mcp `benchmark_plan`, `benchmark_start` and `benchmark_status` calls that run it on a cluster), `null_permutations` (`--null-permutations`, also writing `{out}.lra.null.parquet`, slot `lra.null`), and for the co-expression methods `n_permutations` and `min_gene_count`, and for the contact effect `marginal_baselines` (`--marginal-baselines`, also writing `{out}.lra.celltype.parquet`, slot `lra.celltype`) and `marginal_permutations` (only with `marginal_baselines`); writes `{out}.lra.parquet` and `{out}.lra.thresholds.parquet` (slots `lra.table` and `lra.thresholds` in the run's manifest; with `only`, `{out}.lra.only-<tag>.parquet` under `lra.subsets`, co-expression's lfdr fitted within the subset) and replies with how many pairs have an estimate, those with the smallest p of the headline, the outcome regression (percent change with its 95% CI, p) and, when the tissue has no power check yet, `run_lra_simulate` as the next call (with the same `lr_pairs`, `targets` and `species`); called again on a finished `out`, it reads the tables back, and refuses a call whose options differ from those the manifest records for them |
 | `run_lra_link_communities` | `pinto lra link-communities` in the call: the run's link communities with their links and receivers, and `fitted`, whether `run_lra` with `link_community` fits each (`min_receivers`); writes nothing |
 | `run_lra_merge` | `pinto lra merge` as a recorded job: `shards` (every `{out}.lra.shard-I-of-N.cbor` of one `run_lra` run with `shard`, in any order) and `out`; writes the tables a run without `shard` writes, its p-values and co-expression's local fdr over every pair, recorded in the run's manifest, and replies as `run_lra` does; called again on a finished `out`, it reads the tables back |
 | `run_lra_simulate` | `pinto lra simulate --from <run>` as a recorded job, or on `data_files` with `coord_files` (`batch_files`, `knn_spatial`): `out`, `species`, `seed`; writes `{out}.lra-simulate.parquet` (slot `lra.simulate`) and replies with each method's type I error and power per scenario, the estimable shares and the means over the confounded nulls and planted effects. `one`, `set`, `pairs` and `null_pairs` run one scenario instead (`--one`, `--set`, `--pairs`, `--null-pairs`): the table with its `planted` label and p columns, then `{out}.lra-simulate.json`, nothing recorded in the manifest |

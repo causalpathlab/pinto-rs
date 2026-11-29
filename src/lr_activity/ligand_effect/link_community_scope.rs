@@ -144,7 +144,7 @@ fn table_base(out: &str, link_community: Option<i64>) -> String {
 /// The effect and curve tables of a run with `--only only` (empty for all
 /// pairs) and `--link-community` (`None` for the marginal run):
 /// `{out}.lra[.link-community-K][.only-TAG].parquet` and its curves.
-pub fn table_and_curve_paths(
+pub fn table_and_thresholds_paths(
     out: &str,
     only: &[Box<str>],
     link_community: Option<i64>,
@@ -155,8 +155,8 @@ pub fn table_and_curve_paths(
     } else {
         format!("{base}.only-{}.parquet", super::only::tag(only))
     };
-    let curve = super::output::curve_beside(&table);
-    (table, curve)
+    let thresholds = super::output::thresholds_beside(&table);
+    (table, thresholds)
 }
 
 /// What a table's `q_scope` column says: corrected over every pair, within
@@ -330,14 +330,19 @@ pub fn merge_output_of_inputs(inputs: &[String], out: &str) -> String {
     let link_community = inputs
         .first()
         .and_then(|shard| link_community_in_name(shard));
-    table_and_curve_paths(out, &[], link_community).0
+    table_and_thresholds_paths(out, &[], link_community).0
 }
 
 /// The tag of a `--only` table's file name (`….only-TAG.parquet`, or the
-/// curve's `….only-TAG.curve.parquet`); `None` for any other name.
+/// thresholds table's `….only-TAG.thresholds.parquet`, or an older run's
+/// `….only-TAG.curve.parquet`); `None` for any other name.
 #[cfg(feature = "view")]
 pub fn only_tag_in_name(name: &str) -> Option<&str> {
     let (_, rest) = name.rsplit_once(".only-")?;
     let rest = rest.strip_suffix(".parquet").unwrap_or(rest);
-    Some(rest.strip_suffix(".curve").unwrap_or(rest))
+    Some(
+        rest.strip_suffix(".thresholds")
+            .or_else(|| rest.strip_suffix(".curve"))
+            .unwrap_or(rest),
+    )
 }

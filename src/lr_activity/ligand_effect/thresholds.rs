@@ -15,13 +15,20 @@ use super::timing;
 use rayon::prelude::*;
 
 /// Every estimand of a pair averaged over its exposure thresholds
+/// One threshold fitted: its `tau`, the effect there and that effect's
+/// cluster sums.
+pub type ThresholdPoint = (f64, Estimate, Vec<f64>);
+
 /// ([`over_thresholds`]).
 pub struct ThresholdAverage {
     pub scopes: Vec<ScopeEffects>,
     /// Each threshold fitted, the headline first: its first weighting's
     /// effect at the middle competence threshold and that effect's cluster
     /// sums, what a curve reads.
-    pub points: Vec<(f64, Estimate, Vec<f64>)>,
+    pub points: Vec<ThresholdPoint>,
+    /// The outcome regression's effect at each of `points`' thresholds (same
+    /// weighting and competence), what the thresholds table writes beside.
+    pub outcome_points: Vec<Estimate>,
     /// The main fit's arm weights under the first weighting, one per point of
     /// `points`; empty unless [`super::options::EffectOpts::keep_arm_weights`].
     pub arm_weights: Vec<Vec<f64>>,
@@ -95,6 +102,7 @@ pub fn over_thresholds(
     let mut points = Vec::with_capacity(grid.len());
     let mut arm_weights = Vec::new();
     let mut scope_points = Vec::with_capacity(grid.len());
+    let mut outcome_points = Vec::with_capacity(grid.len());
     for (g, &tau) in grid.iter().enumerate() {
         let clock = std::time::Instant::now();
         let other = (g > 0).then(|| ex.at(tau));
@@ -120,6 +128,7 @@ pub fn over_thresholds(
             if w == 0 {
                 let head = &per_c.levels[mid];
                 points.push((tau, head.scopes[0].competent, head.pooled_sums.clone()));
+                outcome_points.push(head.scopes[0].outcome);
                 scope_points.push(head.scopes.iter().map(|s| s.competent).collect());
                 if opts.keep_arm_weights {
                     arm_weights.push(per_c.arm_weight);
@@ -154,6 +163,7 @@ pub fn over_thresholds(
     Ok(ThresholdAverage {
         scopes,
         points,
+        outcome_points,
         arm_weights,
         scope_points,
         starts: headline_starts,

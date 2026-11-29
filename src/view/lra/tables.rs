@@ -45,14 +45,18 @@ impl TableRef {
             return t;
         }
         let name = path.to_string_lossy();
-        let curve = PathBuf::from(curve_beside(&name));
+        // its thresholds table, or an older run's curve table
+        let curve = [thresholds_beside(&name), curve_beside(&name)]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file());
         // a --link-community table names its community, which its exposure
         // runs through, so it is never read as the marginal run's
         let link_community =
             crate::lr_activity::ligand_effect::link_community_scope::link_community_in_name(&name);
         TableRef {
             path: path.to_path_buf(),
-            curve: curve.is_file().then_some(curve),
+            curve,
             subset: name.contains(".only-").then(|| LraSubset {
                 table: name.to_string(),
                 ..Default::default()
@@ -93,7 +97,7 @@ impl Run {
         if let Some(path) = lra.table.as_deref().and_then(file) {
             out.push(TableRef {
                 path,
-                curve: lra.curve.as_deref().and_then(file),
+                curve: lra.thresholds.as_deref().and_then(file),
                 subset: None,
                 options: self.lra_options(),
             });
@@ -102,7 +106,7 @@ impl Run {
             if let Some(path) = file(&s.table) {
                 out.push(TableRef {
                     path,
-                    curve: file(&s.curve),
+                    curve: file(&s.thresholds),
                     options: lra.subset_options(s).unwrap_or_else(|| self.lra_options()),
                     subset: Some(s.clone()),
                 });
@@ -202,7 +206,7 @@ pub fn lra_table(prefix: &str, only: &[String], options: LraOptions) -> TableRef
     let subset = (!list.is_empty()).then(|| LraSubset {
         only: only::canonical(&list),
         table: path.to_string_lossy().into_owned(),
-        curve: curve.to_string_lossy().into_owned(),
+        thresholds: curve.to_string_lossy().into_owned(),
         ..Default::default()
     });
     TableRef {

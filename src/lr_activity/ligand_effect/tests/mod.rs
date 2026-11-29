@@ -145,5 +145,5 @@ pub(super) fn rows_of(mask: &[bool]) -> Vec<u32> {
 
 /// `{out}.lra.parquet`, the marginal run's contact-effect table.
 pub(super) fn lra_path(out: &str) -> String {
-    super::link_community_scope::table_and_curve_paths(out, &[], None).0
+    super::link_community_scope::table_and_thresholds_paths(out, &[], None).0
 }

@@ -22,8 +22,8 @@ use crate::lr_activity::args::LraMethod;
 use crate::lr_activity::ligand_effect::link_cell_types::{type_pair_named, CellTypeLinks};
 use crate::lr_activity::ligand_effect::only;
 use crate::lr_activity::ligand_effect::output::{
-    curve_beside, percent_text, read_curves, read_pair_rows, CurveRow, Curves, Estimator, PairRow,
-    Q_SCOPE_ALL,
+    curve_beside, percent_text, read_curves, read_pair_rows, thresholds_beside, CurveRow, Curves,
+    Estimator, PairRow, Q_SCOPE_ALL,
 };
 use crate::util::metadata::{LraOptions, LraSubset};
 use std::path::{Path, PathBuf};
@@ -839,17 +839,29 @@ impl LraView {
         let table = self.table();
         let i = self.selected?;
         let row = &table.rows[i];
-        let mut title = format!("{}:{}  threshold-response", row.ligand, row.receptor);
+        // by the estimate the list shows, its average over thresholds marked
+        let estimator = self.filter.estimator;
+        let mut title = format!(
+            "{}:{}  threshold-response, {}",
+            row.ligand,
+            row.receptor,
+            super::value_name(&estimator)
+        );
         if table.subset_fitted() {
             title.push_str("  (subset)");
         }
+        let points: Vec<CurveRow> = table.curve(i).iter().map(|p| p.by(estimator)).collect();
         Some(Curve {
             title,
-            points: table.curve(i),
+            points: points.into(),
             top: row.tau_top.is_finite().then_some(row.tau_top),
             // A table from before the average has no tau_top: its effect is
             // a point of the curve, not drawn again.
-            average: row.tau_top.is_finite().then_some(row.effect),
+            average: row
+                .tau_top
+                .is_finite()
+                .then_some(row.estimate(estimator).effect),
+            band: estimator == Estimator::Dr,
         })
     }
 

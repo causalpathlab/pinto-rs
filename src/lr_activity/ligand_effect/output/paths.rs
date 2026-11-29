@@ -1,7 +1,15 @@
 //! Where the tables are written.
 
-/// The curves written beside the contact-effect table `table`, the full
-/// one or a subset's: `{table without .parquet}.curve.parquet`.
+/// The effects at each exposure threshold written beside the
+/// contact-effect table `table`, the full one or a subset's:
+/// `{table without .parquet}.thresholds.parquet`.
+pub fn thresholds_beside(table: &str) -> String {
+    beside(table, "thresholds")
+}
+
+/// [`thresholds_beside`] as runs before 0.17.31 named it,
+/// `{table without .parquet}.curve.parquet`: read, never written.
+#[cfg(feature = "view")]
 pub fn curve_beside(table: &str) -> String {
     beside(table, "curve")
 }

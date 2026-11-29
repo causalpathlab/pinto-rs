@@ -962,7 +962,7 @@ pub(super) fn effects_summary(rows: &[output::PooledEffect]) -> Value {
                 "ligand": r.ligand,
                 "receptor": r.receptor,
                 "change": percent_text(r.pct, r.pct_lo, r.pct_hi),
-                "p": sig(r.effect_dr_p),
+                "p": sig(r.p),
             })
         })
         .collect();
@@ -1047,7 +1047,7 @@ pub(super) fn lra_merge(
             link_community,
         } => {
             let (table, curve) =
-                crate::lr_activity::ligand_effect::link_community_scope::table_and_curve_paths(
+                crate::lr_activity::ligand_effect::link_community_scope::table_and_thresholds_paths(
                     o,
                     &[],
                     link_community,

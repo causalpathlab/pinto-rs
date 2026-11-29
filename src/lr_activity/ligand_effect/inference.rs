@@ -25,6 +25,11 @@ pub struct Estimate {
 }
 
 impl Estimate {
+    /// No estimate, and no counts: what an older record without one reads.
+    pub fn missing() -> Self {
+        Self::nan(0, 0)
+    }
+
     pub fn nan(n: usize, n_treated: usize) -> Self {
         Self {
             theta: f64::NAN,

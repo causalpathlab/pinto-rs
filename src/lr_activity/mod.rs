@@ -67,7 +67,7 @@ pub fn lra_outputs_of_link_community(
     use args::LraMethod::*;
     match method {
         ContactEffect => {
-            let (table, curve) = ligand_effect::link_community_scope::table_and_curve_paths(
+            let (table, curve) = ligand_effect::link_community_scope::table_and_thresholds_paths(
                 out,
                 only,
                 link_community,

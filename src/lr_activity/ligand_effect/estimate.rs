@@ -235,7 +235,7 @@ fn estimate_on(
     let mut curve = Some(threshold_curve(
         tissue.cf.n_clusters(),
         &taus,
-        &eff.points,
+        (&eff.points, &eff.outcome_points),
         mix_seed(opts.seed, 0xc0_ffee),
     ));
     let log_dose: Vec<f64> = ex.dose.iter().map(|d| d.ln_1p()).collect();

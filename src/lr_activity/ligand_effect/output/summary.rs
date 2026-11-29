@@ -77,12 +77,15 @@ pub fn console_summary(rows: &[EffectRow], path: &str, power_check: Option<&str>
                 r.ligand,
                 r.receptor,
                 percent_text(r.pct, r.pct_lo, r.pct_hi),
-                r.effect_dr_p
+                r.p
             )
         })
         .collect();
     if !top.is_empty() {
-        out += &format!("  smallest p: {}\n", top[..top.len().min(3)].join("; "));
+        out += &format!(
+            "  smallest p (outcome regression): {}\n",
+            top[..top.len().min(3)].join("; ")
+        );
         if top.len() > 3 {
             out += &format!("              {}\n", top[3..].join("; "));
         }
@@ -253,8 +256,10 @@ pub fn sim_summary(rows: &[SimRow], planted: Option<&str>) -> String {
 pub struct PooledEffect {
     pub ligand: Box<str>,
     pub receptor: Box<str>,
+    /// The headline, the outcome regression's effect (`effect_outcome`),
+    /// its p and percent change with its 95% interval.
     pub effect: f64,
-    pub effect_dr_p: f64,
+    pub p: f64,
     pub pct: f64,
     pub pct_lo: f64,
     pub pct_hi: f64,
@@ -262,12 +267,13 @@ pub struct PooledEffect {
 
 impl From<&EffectRow> for PooledEffect {
     fn from(r: &EffectRow) -> Self {
-        let m = Moments::of(&r.effects.competent);
+        let outcome = &r.effects.outcome;
+        let m = Moments::of(outcome);
         Self {
             ligand: r.ligand.clone(),
             receptor: r.receptor.clone(),
-            effect: r.effects.competent.theta,
-            effect_dr_p: r.effect_dr_p,
+            effect: outcome.theta,
+            p: outcome.p(),
             pct: m.pct,
             pct_lo: m.pct_lo,
             pct_hi: m.pct_hi,
@@ -275,10 +281,10 @@ impl From<&EffectRow> for PooledEffect {
     }
 }
 
-/// Whether a pooled row has an estimate: a headline effect and its p. What
-/// the run summary, `run_lra` and `view_lra` all count.
-pub fn has_estimate(effect: f64, effect_dr_p: f64) -> bool {
-    effect.is_finite() && effect_dr_p.is_finite()
+/// Whether a pooled row has an estimate: an effect and its p. What the run
+/// summary, `run_lra` and `view_lra` all count.
+pub fn has_estimate(effect: f64, p: f64) -> bool {
+    effect.is_finite() && p.is_finite()
 }
 
 /// The pooled rows ranked as the run summary ranks them: those with an
@@ -286,8 +292,8 @@ pub fn has_estimate(effect: f64, effect_dr_p: f64) -> bool {
 pub fn rank_pooled(rows: &[PooledEffect]) -> Vec<&PooledEffect> {
     let mut v: Vec<&PooledEffect> = rows
         .iter()
-        .filter(|r| has_estimate(r.effect, r.effect_dr_p))
+        .filter(|r| has_estimate(r.effect, r.p))
         .collect();
-    v.sort_by(|a, b| a.effect_dr_p.total_cmp(&b.effect_dr_p));
+    v.sort_by(|a, b| a.p.total_cmp(&b.p));
     v
 }
