@@ -1124,8 +1124,9 @@ robust `m₀ + (1 − T)(y − m₀) / (1 − e)` and `m₁ + T (y − m₁) / e
 `Y(1) − Y(0)` on a diverging ramp; the other cells have no value. The
 doubly robust effects, averaged by the overlap weights `e(1 − e)`, are the
 pair's curve point at that threshold. The outcome model is linear with an
-exposure effect that differs only by competence, so its `m₁ − m₀` is one
-number for every competent receiver; the `ipw` terms are taken one
+exposure effect that differs only by competence, fitted in each
+cross-fitting fold, so its `m₁ − m₀` takes one value per fold and
+competence level, a handful in all; the `ipw` terms are taken one
 receiver at a time, so their mean is not the table's `effect_ipw`, which
 normalizes the weights within each arm. `--pair-outcomes FILE` writes every
 receiver's reads as a TSV: its exposure, whether exposed and competent,
