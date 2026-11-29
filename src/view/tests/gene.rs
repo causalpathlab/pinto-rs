@@ -303,7 +303,13 @@ fn a_signed_map_zoomed_out_averages_only_the_cells_with_a_value() {
     let measured = [true, false, false, false, false];
     let top = top_of_sizes(&[(&values, &measured)], 100.);
     assert_eq!(top, 2.);
-    let g = GeneMap::on_scale("effect", (&values, &measured), (top, 100.), true, &grid);
+    let g = GeneMap::on_scale(
+        "effect",
+        (&values, &measured),
+        (top, 100.),
+        Scale::Diverging,
+        &grid,
+    );
     assert_eq!(g.comm.prop[0], 0, "−top at the ramp's bottom");
     assert_eq!(&g.comm.cluster[1..], &[NO_CLUSTER; 4]);
     let all = g.pyramid.levels.last().unwrap();

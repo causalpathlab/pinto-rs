@@ -13,16 +13,32 @@
 //!
 //! | estimator | `Y(0)` | `Y(1)` |
 //! |---|---|---|
-//! | outcome regression | `m₀` | `m₁` |
+//! | outcome regression | pooled `m₀` | pooled `m₁` |
 //! | overlap weighting (IPW) | `(1 − T) y / (1 − e)` | `T y / e` |
 //! | doubly robust (AIPW) | `m₀ + (1 − T)(y − m₀) / (1 − e)` | `m₁ + T (y − m₁) / e` |
+//!
+//! The estimate reads each receiver's `m₀` and `m₁` from the fold model
+//! that held it out; what is drawn of the outcome model (its `Y(0)` and
+//! `Y(1)`, and the individual effect) reads them averaged over every fold's
+//! model (pooled), so the folds' small differences, which are noise, draw
+//! no tiles. The doubly robust and IPW terms keep the held-out ones.
 //!
 //! `Y(1) − Y(0)` is the receiver's effect on the response's log scale; for
 //! the doubly robust estimator it is the AIPW pseudo-outcome, whose
 //! overlap-weighted mean is the table's `effect_dr` at that threshold. The
 //! outcome model is linear with an exposure effect that differs only by
-//! competence, fitted in each cross-fitting fold, so its `m₁ − m₀` takes one
-//! value per fold and competence level, a handful in all.
+//! competence, so its pooled `m₁ − m₀` is one value per competence level.
+//!
+//! The individual effect is a responder's (exposed, receptor-competent)
+//! response observed less the outcome model's had it been unexposed,
+//! `y − m₀` (pooled): its treatment effect, the treatment its exposure to
+//! the ligand. It is `m₁ − m₀` plus the responder's own residual `y − m₁`,
+//! so one responder's value carries its noise. Averaged over the
+//! responders it is the outcome regression's effect on the exposed plus
+//! their mean residual: near the table's `effect_outcome` when the model
+//! fits and the effect is homogeneous, not equal to it, and not the doubly
+//! robust estimate, which weights each arm's residuals by `1 − e` and `e`.
+//!
 //! The overlap weighting's terms are Horvitz–Thompson's, one receiver at a
 //! time; their overlap-weighted mean is not the table's `effect_ipw`, which
 //! normalizes the weights within each arm.
@@ -51,6 +67,9 @@ pub struct ReceiverOutcomes {
     /// Each row's cell, by name.
     pub cell: Vec<Box<str>>,
     pub threshold: f64,
+    /// The link community its exposure runs through (`--link-community`);
+    /// `None` for the whole tissue's links.
+    pub link_community: Option<i64>,
     /// Contact exposure, and whether it is above the threshold.
     pub exposure: Vec<f64>,
     pub exposed: Vec<bool>,
@@ -63,6 +82,11 @@ pub struct ReceiverOutcomes {
     pub m0: Vec<f64>,
     pub m1: Vec<f64>,
     pub propensity: Vec<f64>,
+    /// `m₀` and `m₁` averaged over every fold's outcome model: one value
+    /// per receiver whichever fold holds it out, what is drawn of the
+    /// outcome model.
+    pub pooled_m0: Vec<f64>,
+    pub pooled_m1: Vec<f64>,
 }
 
 impl ReceiverOutcomes {
@@ -86,7 +110,7 @@ impl ReceiverOutcomes {
                 let (y, t) = (self.observed[i], self.exposed[i]);
                 let (treated, untreated) = (f64::from(u8::from(t)), f64::from(u8::from(!t)));
                 match estimator {
-                    Estimator::Outcome => (m0, m1),
+                    Estimator::Outcome => (self.pooled_m0[i], self.pooled_m1[i]),
                     Estimator::Ipw => (untreated * y / (1.0 - e), treated * y / e),
                     Estimator::Dr => (
                         m0 + untreated * (y - m0) / (1.0 - e),
@@ -95,6 +119,24 @@ impl ReceiverOutcomes {
                 }
             })
             .unzip()
+    }
+
+    /// Each responder's individual effect: its response observed less the
+    /// pooled outcome model's had it been unexposed, `y − m₀`; NaN for a
+    /// receiver that is not exposed, not competent or not fitted.
+    pub fn individual(&self) -> Vec<f64> {
+        (0..self.observed.len())
+            .map(|i| {
+                let (m0, m1, y) = (self.pooled_m0[i], self.pooled_m1[i], self.observed[i]);
+                let fitted = self.propensity[i].is_finite() && m0.is_finite() && m1.is_finite();
+                // responders alone: exposed and competent
+                if self.competent[i] && fitted && self.exposed[i] {
+                    y - m0
+                } else {
+                    f64::NAN
+                }
+            })
+            .collect()
     }
 }
 
@@ -125,7 +167,12 @@ pub fn receiver_outcomes(
             prep.pairs.len()
         );
     };
-    let (tissue, opts) = (&prep.tissue, &prep.eopts);
+    let tissue = &prep.tissue;
+    // every fold's outcome model also predicts every receiver, for the
+    // pooled predictions drawn
+    let mut pooled = prep.eopts;
+    pooled.nuisance.pooled_predictions = true;
+    let opts = &pooled;
     let (lig, rec) = (prep.ligand_counts(p), prep.receptor_counts(p));
     // the program as given, the weighting the curve reads (the estimate
     // averages it with a specificity weighting; one fit is drawn whole)
@@ -184,6 +231,7 @@ pub fn receiver_outcomes(
     Ok(ReceiverOutcomes {
         cell: tissue.cell.iter().map(|&c| names[c].clone()).collect(),
         threshold: ex.tau,
+        link_community: inp.settings.link_community,
         exposure: ex.dose.clone(),
         exposed: ex.t.clone(),
         competent: middle.clone(),
@@ -191,6 +239,8 @@ pub fn receiver_outcomes(
         m0: predicted.m0,
         m1: predicted.m1,
         propensity: predicted.propensity,
+        pooled_m0: predicted.pooled_m0,
+        pooled_m1: predicted.pooled_m1,
     })
 }
 

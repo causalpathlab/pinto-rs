@@ -36,11 +36,12 @@ impl Export {
                 ".png",
                 ".pdf",
                 ".txt",
+                ".outcomes.tsv",
                 "-structure.png",
                 "-structure.pdf",
                 "-structure.txt",
             ],
-            Export::Map { structure: false } => &[".png", ".pdf", ".txt"],
+            Export::Map { structure: false } => &[".png", ".pdf", ".txt", ".outcomes.tsv"],
             Export::Grid => &[".png", ".txt"],
             Export::Heatmap => &[".tsv", ".pdf", ".txt"],
         }
@@ -174,7 +175,8 @@ mod tests {
         // The heatmap's figure is a file of its own beside its table.
         assert_eq!(Export::Heatmap.suffixes(), [".tsv", ".pdf", ".txt"]);
         let without = Export::Map { structure: false }.suffixes();
-        assert_eq!(without, [".png", ".pdf", ".txt"]);
+        // a pair's potential outcomes drawn: their table beside the figure
+        assert_eq!(without, [".png", ".pdf", ".txt", ".outcomes.tsv"]);
     }
 
     #[test]

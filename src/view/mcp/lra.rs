@@ -315,7 +315,8 @@ impl Open {
                         "threshold": o.reads.threshold,
                         "threshold_note": "the potential outcomes split exposed and unexposed at this threshold (tau_top), not at map.threshold",
                         "competent_receivers_fitted": o.reads.n_fitted(),
-                        "estimate": super::super::value_name(&estimator),
+                        // the individual effect is the outcome model's alone
+                        "estimate": v.show.read_by(estimator).map(|e| super::super::value_name(&e)),
                     });
                 }
                 out["drawn"] = self.pair_drawn.into();
@@ -485,6 +486,17 @@ impl Open {
     /// `fields` with what every lra map's state says: the run, the image,
     /// its window and scale, the theme's colours.
     pub(super) fn lra_frame(&self, vp: &super::super::Viewport, mut fields: Value) -> Value {
+        // an individual-effect layer draws its non-responders white
+        let no_receiver = self
+            .lra
+            .as_ref()
+            .filter(|v| !v.together)
+            .and_then(|v| {
+                let on = v.shown()?;
+                on.gene(&self.base, v.show, v.filter().estimator)?
+                    .no_level()
+            })
+            .unwrap_or(self.base.theme().no_community());
         let theme = self.base.theme();
         let frame = json!({
             "run": self.base.run.name(),
@@ -495,7 +507,7 @@ impl Open {
             "units_per_px": vp.upp,
             "scale": super::super::scalebar::per_pixel(self.base.units, vp.upp),
             "background": super::super::color::hex(theme.background()),
-            "no_receiver": super::super::color::hex(theme.no_community()),
+            "no_receiver": super::super::color::hex(no_receiver),
         });
         if let (Value::Object(f), Value::Object(common)) = (&mut fields, frame) {
             f.extend(common);

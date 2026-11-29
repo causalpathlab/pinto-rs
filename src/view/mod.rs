@@ -331,7 +331,7 @@ impl Base {
                     point: style.point,
                     look: style.look,
                 };
-                render::render_on_ramp(&scene, vp, &style, &[[255; 3]], g.ramp(self.theme()))
+                render::render_on_ramp(&scene, vp, &style, &[[255; 3]], g.colours(self.theme()))
             }
             None => render::render(&self.scene(level), vp, style, &level.palette),
         }

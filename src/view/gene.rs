@@ -65,9 +65,27 @@ pub struct GeneMap {
     /// What the ramp measures, when it is not the feature's own level
     /// (an lra pair's exposure).
     pub label: Option<Box<str>>,
-    /// Signed values on a diverging ramp, 0 at its middle and `±top` at its
-    /// ends ([`GeneMap::on_scale`]).
-    pub signed: bool,
+    /// How its values are scaled and coloured ([`GeneMap::on_scale`]).
+    pub scale: Scale,
+}
+
+/// How a feature map's values are scaled and coloured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scale {
+    /// From 0 up to `top`, on the theme's levels ramp.
+    Levels,
+    /// From `−top` to `top`, 0 at the middle of a diverging ramp.
+    Diverging,
+    /// As [`Scale::Diverging`], on the responders' blue and red ramp, which
+    /// is never white, and cells without a value drawn white.
+    Responders,
+}
+
+impl Scale {
+    /// Whether it runs from `−top`.
+    pub fn signed(self) -> bool {
+        self != Scale::Levels
+    }
 }
 
 impl GeneMap {
@@ -92,21 +110,27 @@ impl GeneMap {
         let top = top_of(values, clip);
         GeneMap {
             source,
-            ..Self::on_scale(feature, (values, measured), (top, clip), false, grid)
+            ..Self::on_scale(
+                feature,
+                (values, measured),
+                (top, clip),
+                Scale::Levels,
+                grid,
+            )
         }
     }
 
-    /// `values` per cell on a scale given: up to `top` (the `clip`
-    /// percentile it was read at), from 0 or, `signed`, from `−top` on a
-    /// diverging ramp; a cell `measured` marks false has no value, drawn as
+    /// `values` per cell up to `top` (the `clip` percentile it was read
+    /// at), by `scale`; a cell `measured` marks false has no value, drawn as
     /// such, and adds nothing to the averages of a zoomed-out map.
     pub(super) fn on_scale(
         feature: &str,
         (values, measured): (&[f32], &[bool]),
         (top, clip): (f32, f32),
-        signed: bool,
+        scale: Scale,
         grid: &Grid,
     ) -> Self {
+        let signed = scale.signed();
         let scaled: Vec<u8> = values
             .iter()
             .zip(measured)
@@ -133,23 +157,35 @@ impl GeneMap {
             comm,
             pyramid,
             label: None,
-            signed,
+            scale,
         }
     }
 
-    /// The ramp it is drawn on: diverging when signed, else the theme's
-    /// levels.
+    /// The ramp it is drawn on, by its [`Scale`].
     pub fn ramp(&self, theme: Theme) -> &'static Ramp {
-        if self.signed {
-            super::color::diverging_ramp()
-        } else {
-            theme.expression()
+        match self.scale {
+            Scale::Levels => theme.expression(),
+            Scale::Diverging => super::color::diverging_ramp(),
+            Scale::Responders => super::color::responder_ramp(),
+        }
+    }
+
+    /// The colour of a cell without a value, when not the theme's.
+    pub fn no_level(&self) -> Option<super::color::Rgb> {
+        (self.scale == Scale::Responders).then_some([255; 3])
+    }
+
+    /// How it is drawn: its ramp in `theme`, and its cells without a value.
+    pub fn colours(&self, theme: Theme) -> super::render::Colours {
+        super::render::Colours {
+            ramp: self.ramp(theme),
+            no_level: self.no_level(),
         }
     }
 
     /// The legend's low end: `−top` when signed, else 0.
     pub fn bottom_label(&self) -> String {
-        if self.signed {
+        if self.scale.signed() {
             format!("−{}", significant(self.top, 3))
         } else {
             "0".into()
@@ -240,7 +276,7 @@ pub fn significant(v: f32, digits: i32) -> String {
 /// ramp. 100 is the maximum. A linear-time selection rather than
 /// `legume_numeric`'s `quantiles` (a full sort of a copy): it runs on every
 /// gene switch.
-fn top_of(values: &[f32], clip: f32) -> f32 {
+pub(super) fn top_of(values: &[f32], clip: f32) -> f32 {
     let mut positive: Vec<f32> = values.iter().copied().filter(|&v| v > 0.).collect();
     if positive.is_empty() {
         return 0.;

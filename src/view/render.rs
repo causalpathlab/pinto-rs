@@ -370,6 +370,8 @@ struct Paint<'a> {
     ramp: &'static Ramp,
     /// [`Style::look`].
     look: FigureLook,
+    /// A cell without a level, on a feature map.
+    no_level: Rgb,
 }
 
 impl<'a> Paint<'a> {
@@ -382,6 +384,7 @@ impl<'a> Paint<'a> {
             linear: palette.iter().map(|&c| color::to_linear(c)).collect(),
             ramp: style.layer.ramp(style.theme),
             look: style.look,
+            no_level: style.theme.no_community(),
         }
     }
 
@@ -493,7 +496,7 @@ impl<'a> Paint<'a> {
             Layer::Community(c) => self
                 .ramp
                 .at_u8(self.row(comm, i).get(c).copied().unwrap_or(0)),
-            _ if !self.has_level(comm, i) => self.theme.no_community(),
+            _ if !self.has_level(comm, i) => self.no_level,
             Layer::Gene => self.ramp.at_u8(self.row(comm, i)[0]),
         }
     }
@@ -510,7 +513,7 @@ impl<'a> Paint<'a> {
             // Over the cells with a level; none, and the bin has none.
             Layer::Gene => match n - level.absent[b] as f32 {
                 m if m > 0. => self.ramp.at(sums[0] / m),
-                _ => self.theme.no_community(),
+                _ => self.no_level,
             },
         };
         self.dim(c, self.focused_share(sums.iter().copied()))
@@ -554,20 +557,33 @@ pub fn mode(scene: &Scene, vp: &Viewport, point: f32) -> Mode {
 }
 
 pub fn render(scene: &Scene, vp: &Viewport, style: &Style, palette: &[Rgb]) -> Frame {
-    render_on_ramp(scene, vp, style, palette, style.layer.ramp(style.theme))
+    let colours = Colours {
+        ramp: style.layer.ramp(style.theme),
+        no_level: None,
+    };
+    render_on_ramp(scene, vp, style, palette, colours)
 }
 
-/// [`render`] with the layer's values on `ramp` in place of the layer's own
-/// (a signed feature map's diverging ramp).
+/// How a layer's values are coloured: its ramp, and the colour of a cell
+/// without a value when not the theme's.
+#[derive(Clone, Copy)]
+pub struct Colours {
+    pub ramp: &'static Ramp,
+    pub no_level: Option<Rgb>,
+}
+
+/// [`render`] with the layer's values in `colours` in place of the layer's
+/// own (a feature map's).
 pub fn render_on_ramp(
     scene: &Scene,
     vp: &Viewport,
     style: &Style,
     palette: &[Rgb],
-    ramp: &'static Ramp,
+    colours: Colours,
 ) -> Frame {
     let mut paint = Paint::new(style, palette);
-    paint.ramp = ramp;
+    paint.ramp = colours.ramp;
+    paint.no_level = colours.no_level.unwrap_or(paint.no_level);
     let background = style.theme.background();
     let mut frame = Frame {
         w: vp.w,
@@ -760,7 +776,7 @@ fn draw_average(
     }
     // A pixel's colour is its cells with a level; with none, it shows them
     // as having none. Every cell counts towards its cover.
-    let none = paint.theme.no_community();
+    let none = paint.no_level;
     for (a, px) in acc.iter().zip(canvas.buf.as_chunks_mut::<4>().0) {
         let cover = ((a[3] + a[4]) / full).min(1.) * paint.look.point_alpha;
         if a[3] > 0. {

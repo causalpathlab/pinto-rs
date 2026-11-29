@@ -282,6 +282,25 @@ impl App<'_> {
             Some(pdf.as_ref()),
         )?;
         std::fs::write(&txt, self.export_notes(&png, &pdf, &hi, window))?;
+        // a pair's potential outcomes or individual effect drawn: its
+        // receivers' table beside the figure, as --pair-outcomes writes it
+        let outcomes = self
+            .lra
+            .as_ref()
+            .filter(|v| self.lra_drawn().is_some() && !v.together && v.show.needs_outcomes())
+            .and_then(|v| v.shown()?.outcomes_read());
+        let tsv = match outcomes {
+            Some(o) => {
+                let path = format!("{stem}.outcomes.tsv");
+                o.write_table(self.base, path.as_ref())?;
+                " .outcomes.tsv"
+            }
+            // none drawn: an older table under this name would not match it
+            None => match std::fs::remove_file(format!("{stem}.outcomes.tsv")) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => "",
+            },
+        };
         // A small render of the same window for the saved figures.
         let (tw, th) = (
             super::super::saved::THUMB_WIDTH,
@@ -303,7 +322,7 @@ impl App<'_> {
         } else {
             String::new()
         };
-        self.status = format!("saved {stem}.png .pdf .txt{listed}{bars}");
+        self.status = format!("saved {stem}.png .pdf .txt{tsv}{listed}{bars}");
         Ok(())
     }
 
