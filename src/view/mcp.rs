@@ -684,11 +684,11 @@ impl Open {
                         Some(gene) => json!({
                             "ramp": gene.title(),
                             "low": hex(gene.ramp(theme).at(0.)),
-                            "middle": gene.signed.then(|| hex(gene.ramp(theme).at(0.5))),
+                            "middle": gene.scale.signed().then(|| hex(gene.ramp(theme).at(0.5))),
                             "high": hex(gene.ramp(theme).at(1.)),
                             "bottom": gene.bottom_label(),
                             "top": gene.top_label(),
-                            "estimate": show.needs_outcomes().then(|| super::value_name(&estimator)),
+                            "estimate": show.read_by(estimator).map(|e| super::value_name(&e)),
                         }),
                         None => {
                             json!({"note": "the potential outcomes are not read yet: view_lra show draws them"})

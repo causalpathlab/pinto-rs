@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 mod on_map;
 mod tables;
 pub use tables::{lra_command, lra_table, Table, TableRef};
+pub mod individual_effect;
 mod outcome_layers;
 pub use outcome_layers::OutcomeLayers;
 mod together;
@@ -167,6 +168,13 @@ pub enum PairShow {
     IfExposed,
     /// `Y(1) − Y(0)`: each competent receiver's effect, on a diverging ramp.
     Effect,
+    /// Each responder's individual effect (outcome model): observed less
+    /// unexposed, red above and blue below, the rest white.
+    Individual,
+    /// The individual effect, each section on its own scale.
+    IndividualBySection,
+    /// The individual effect averaged with responding neighbours.
+    IndividualSmoothed,
 }
 
 impl PairShow {
@@ -174,6 +182,14 @@ impl PairShow {
     /// the pair are made again for ([`OnMap::ensure_outcomes`]).
     pub fn needs_outcomes(self) -> bool {
         !matches!(self, PairShow::Classes | PairShow::Exposure)
+    }
+
+    /// Whether it draws the individual effect, in any of its forms.
+    pub fn is_individual(self) -> bool {
+        matches!(
+            self,
+            PairShow::Individual | PairShow::IndividualBySection | PairShow::IndividualSmoothed
+        )
     }
 
     /// What it draws, for a status line.
@@ -185,6 +201,28 @@ impl PairShow {
             PairShow::IfUnexposed => "each competent receiver's response if unexposed, Y(0)",
             PairShow::IfExposed => "each competent receiver's response if exposed, Y(1)",
             PairShow::Effect => "each competent receiver's effect, Y(1) − Y(0)",
+            PairShow::Individual => {
+                "each responder's individual effect (outcome model): observed less unexposed"
+            }
+            PairShow::IndividualBySection => {
+                "the individual effect (outcome model), each section on its own scale"
+            }
+            PairShow::IndividualSmoothed => {
+                "the individual effect (outcome model), averaged over responding neighbours"
+            }
+        }
+    }
+
+    /// The estimate what it draws is read by, `chosen` the one asked for:
+    /// the individual effect is the outcome model's alone, whatever is
+    /// chosen (a doubly robust or IPW term for one receiver divides by its
+    /// propensity and is no effect of its own); `None` for what no
+    /// estimate reads (the classes, exposure, the response observed).
+    pub fn read_by(self, chosen: Estimator) -> Option<Estimator> {
+        match self {
+            PairShow::Classes | PairShow::Exposure | PairShow::Response => None,
+            _ if self.is_individual() => Some(Estimator::Outcome),
+            _ => Some(chosen),
         }
     }
 }

@@ -221,7 +221,7 @@ fn write_pair_still(args: &ViewArgs, theme: Theme, pair: &str) -> anyhow::Result
         if view.show.needs_outcomes() || args.pair_outcomes.is_some() {
             let outcomes = view.read_outcomes(&base, level)?;
             if let Some(path) = args.pair_outcomes.as_deref() {
-                writing(Path::new(path), |p| outcomes.write_table(p))?;
+                writing(Path::new(path), |p| outcomes.write_table(&base, p))?;
             }
         }
         let on = view.shown().expect("a pair is drawn");

@@ -200,10 +200,16 @@ impl App<'_> {
                 let shown = self.change_filter(|f| f.estimator = next_value(&f.estimator));
                 // an outcome layer drawn is the estimate's own
                 self.need_map = true;
-                self.status = format!(
-                    "the {} estimate shown and sorted by",
-                    super::super::value_name(&shown.estimator)
-                );
+                let chosen = super::super::value_name(&shown.estimator);
+                let show = self.lra.as_ref().map(|v| v.show);
+                self.status = match show.and_then(|s| s.read_by(shown.estimator)) {
+                    // the individual effect is the outcome model's alone
+                    Some(drawn) if drawn != shown.estimator => format!(
+                        "the {chosen} estimate shown and sorted by; the map stays the \
+                         outcome model's individual effect"
+                    ),
+                    _ => format!("the {chosen} estimate shown and sorted by"),
+                };
             }
             KeyCode::Char('/') => {
                 let now = self.lra.as_ref().map(|v| v.filter().search.clone());

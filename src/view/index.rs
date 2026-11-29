@@ -84,18 +84,40 @@ impl Grid {
         except: Option<usize>,
     ) -> Option<(f32, usize)> {
         let mut best: Option<(f32, usize)> = None;
-        for iy in iy0..=iy1 {
-            for ix in ix0..=ix1 {
-                for &i in self.cells(ix, iy) {
-                    let i = i as usize;
-                    let d = (x[i] - at.0).hypot(y[i] - at.1);
-                    if Some(i) != except && best.is_none_or(|(bd, _)| d < bd) {
-                        best = Some((d, i));
-                    }
-                }
+        for i in self.cells_in((ix0, iy0, ix1, iy1)) {
+            let d = (x[i] - at.0).hypot(y[i] - at.1);
+            if Some(i) != except && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, i));
             }
         }
         best
+    }
+
+    /// The cells of the bins `ix0..=ix1` × `iy0..=iy1`.
+    fn cells_in(
+        &self,
+        (ix0, iy0, ix1, iy1): (usize, usize, usize, usize),
+    ) -> impl Iterator<Item = usize> + '_ {
+        (iy0..=iy1).flat_map(move |iy| {
+            (ix0..=ix1).flat_map(move |ix| self.cells(ix, iy).iter().map(|&i| i as usize))
+        })
+    }
+
+    /// The cells within `radius` of `at` (`at` among them when it is a
+    /// cell). `x`, `y` are the coordinates the grid was built from.
+    pub fn within<'a>(
+        &'a self,
+        (x, y): (&'a [f32], &'a [f32]),
+        at: (f32, f32),
+        radius: f32,
+    ) -> impl Iterator<Item = usize> + 'a {
+        let (ix0, iy0) = self.bin_of(at.0 - radius, at.1 - radius);
+        let (ix1, iy1) = self.bin_of(at.0 + radius, at.1 + radius);
+        let r2 = radius * radius;
+        self.cells_in((ix0, iy0, ix1, iy1)).filter(move |&i| {
+            let (dx, dy) = (x[i] - at.0, y[i] - at.1);
+            dx * dx + dy * dy <= r2
+        })
     }
 
     /// The cells' pitch: the median distance from a cell to its nearest

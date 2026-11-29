@@ -98,6 +98,34 @@ impl Theme {
     }
 }
 
+/// A two-colour ramp for responders on white: blue below the middle and
+/// red above, each deepening from a pale tint at the middle, blended in
+/// OKLab. No grey and never white, so no responder looks like a cell
+/// without a value.
+pub fn responder_ramp() -> &'static Ramp {
+    static RAMP: std::sync::LazyLock<Ramp> = std::sync::LazyLock::new(|| {
+        use legume_tui::map::colour::{oklab, oklch};
+        // two colours: from a pale tint at the middle, blue deepening below
+        // and red above, each blended in OKLab; no grey, no white
+        let pale_red = oklab(oklch(0.93, 0.04, 20.));
+        let red = oklab(oklch(0.45, 0.17, 27.));
+        let pale_blue = oklab(oklch(0.93, 0.04, 250.));
+        let blue = oklab(oklch(0.45, 0.15, 258.));
+        Ramp::from_fn(move |t| {
+            let x = 2. * t.clamp(0., 1.) - 1.;
+            let (from, to) = if x < 0. {
+                (pale_blue, blue)
+            } else {
+                (pale_red, red)
+            };
+            let a = x.abs();
+            let [l, p, q] = [0, 1, 2].map(|k| from[k] + (to[k] - from[k]) * a);
+            oklch(l, p.hypot(q), q.atan2(p).to_degrees())
+        })
+    });
+    &RAMP
+}
+
 /// A diverging ramp for signed values: blue below the middle, near-white
 /// at it, red above, equally light at equal distances (legume-tui's
 /// `diverging_lin`).

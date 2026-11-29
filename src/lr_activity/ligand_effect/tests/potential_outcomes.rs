@@ -2,6 +2,7 @@
 //! `Y(1)` by the formulas, and the doubly robust effects averaged by the
 //! overlap weights equal to lra's own estimate at the threshold.
 
+use super::super::options::COMPETENCE_GRID;
 use super::super::output::{curve_beside, read_curves, read_pair_rows, Estimator};
 use super::super::potential_outcomes::{receiver_outcomes, ReceiverOutcomes};
 use super::lra_path;
@@ -13,6 +14,7 @@ fn each_estimator_reads_its_potential_outcomes() {
     let reads = ReceiverOutcomes {
         cell: vec!["a".into(), "b".into(), "c".into()],
         threshold: 0.0,
+        link_community: None,
         exposure: vec![2.0, 0.0, 1.0],
         exposed: vec![true, false, true],
         competent: vec![true, true, false],
@@ -20,9 +22,13 @@ fn each_estimator_reads_its_potential_outcomes() {
         m0: vec![1.0, 0.5, 1.0],
         m1: vec![2.0, 1.5, 2.0],
         propensity: vec![0.8, 0.25, 0.5],
+        // pooled over the folds: unlike the held-out ones, so a mix-up shows
+        pooled_m0: vec![1.25, 0.75, 1.25],
+        pooled_m1: vec![2.25, 1.75, 2.25],
     };
+    // the outcome model as drawn: pooled
     let (y0, y1) = reads.potential(Estimator::Outcome);
-    assert_eq!((y0[0], y1[0], y0[1], y1[1]), (1.0, 2.0, 0.5, 1.5));
+    assert_eq!((y0[0], y1[0], y0[1], y1[1]), (1.25, 2.25, 0.75, 1.75));
     let (y0, y1) = reads.potential(Estimator::Ipw);
     assert_eq!((y0[0], y1[0]), (0.0, 3.0 / 0.8));
     assert_eq!((y0[1], y1[1]), (1.0 / 0.75, 0.0));
@@ -31,6 +37,10 @@ fn each_estimator_reads_its_potential_outcomes() {
     assert_eq!((y0[1], y1[1]), (0.5 + (1.0 - 0.5) / 0.75, 1.5));
     // not competent: none
     assert!(y0[2].is_nan() && y1[2].is_nan());
+    // the individual effect: responders alone (exposed, competent), y − m₀
+    let individual = reads.individual();
+    assert_eq!(individual[0], 3.0 - 1.25);
+    assert!(individual[1].is_nan() && individual[2].is_nan());
 }
 
 /// The doubly robust effects, averaged over the competent receivers by the
@@ -97,9 +107,37 @@ fn the_doubly_robust_effects_average_to_lras_estimate_at_the_threshold() {
         at_top.effect,
         "at tau_top",
     );
-    // the outcome regression's effects average to its own part of it
-    let (o0, o1) = reads.potential(Estimator::Outcome);
-    assert!(o0.iter().zip(&o1).any(|(a, b)| (b - a).is_finite()));
+    // what is drawn of the outcome model is pooled over its folds: its
+    // effect is one value per competence level, whichever fold holds a
+    // receiver out, while the held-out ones differ by fold
+    let distinct = |of: &dyn Fn(usize) -> f64| {
+        let mut v: Vec<i64> = (0..reads.cell.len())
+            .filter(|&i| reads.competent[i] && reads.propensity[i].is_finite())
+            .map(|i| (of(i) * 1e9).round() as i64)
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v.len()
+    };
+    let pooled = distinct(&|i| reads.pooled_m1[i] - reads.pooled_m0[i]);
+    let held_out = distinct(&|i| reads.m1[i] - reads.m0[i]);
+    assert!(
+        pooled <= COMPETENCE_GRID.len() + 1,
+        "{pooled} pooled effects"
+    );
+    assert!(
+        held_out > pooled,
+        "{held_out} held-out vs {pooled} pooled effects"
+    );
+    // and the pooled predictions are each fold model's, averaged
+    for i in 0..reads.cell.len() {
+        assert_eq!(reads.pooled_m0[i].is_finite(), reads.m0[i].is_finite());
+    }
+    let individual = reads.individual();
+    for i in 0..reads.cell.len() {
+        let responder = reads.exposed[i] && reads.competent[i] && reads.m0[i].is_finite();
+        assert_eq!(individual[i].is_finite(), responder);
+    }
 }
 
 /// The doubly robust effects averaged over the receivers fitted by the
@@ -123,4 +161,58 @@ fn assert_close(got: f64, curve: f64, at: &str) {
         (got - curve).abs() < 1e-5 * (1.0 + curve.abs()),
         "{at}: {got} vs the curve's {curve}"
     );
+}
+
+/// Under `--link-community`, the individual effect is the community's
+/// alone: exposure through its links, responders inside it, every other
+/// receiver without a value.
+#[test]
+fn a_link_community_table_draws_only_its_own_responders() {
+    use super::marginal_run::{test_tissue_contacts, test_tissue_row};
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("o").to_string_lossy().into_owned();
+    let manifest = dir.path().join("run.pinto.json");
+    // community 1: the contacts within the top 12 rows of each section
+    let communities: Vec<i64> = test_tissue_contacts()
+        .iter()
+        .map(|&(i, j)| {
+            if test_tissue_row(i) < 12 && test_tissue_row(j) < 12 {
+                1
+            } else {
+                2
+            }
+        })
+        .collect();
+    let only = ["GENE1:GENE2".into()];
+    let choices = |link_community| TestRunChoices {
+        only: &only,
+        shard: None,
+        marginal_baselines: false,
+        link_community,
+        null_permutations: 0,
+    };
+    let read = |c: &TestRunChoices<'_>| {
+        with_test_tissue_inputs(dir.path(), &out, &manifest, c, |inp| {
+            receiver_outcomes(inp, None, &[])
+        })
+        .unwrap()
+    };
+    let row_of = |name: &str| {
+        let digits: String = name[1..].chars().take_while(char::is_ascii_digit).collect();
+        test_tissue_row(digits.parse().unwrap())
+    };
+    let responders_below = |reads: &ReceiverOutcomes| {
+        let individual = reads.individual();
+        (0..reads.cell.len())
+            .filter(|&i| individual[i].is_finite())
+            .filter(|&i| row_of(&reads.cell[i]) >= 12)
+            .count()
+    };
+    // the marginal run: responders anywhere
+    let marginal = read(&choices(None));
+    assert!(responders_below(&marginal) > 0);
+    // community 1: none below its rows, and some within them
+    let community = read(&choices(Some((1, &communities))));
+    assert_eq!(responders_below(&community), 0);
+    assert!(community.individual().iter().any(|v| v.is_finite()));
 }

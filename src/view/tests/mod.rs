@@ -8,6 +8,7 @@ mod grid;
 mod heatmap;
 mod helpers;
 mod index;
+mod individual_effect;
 pub(super) mod lra;
 mod lra_cell_types;
 mod lra_links;

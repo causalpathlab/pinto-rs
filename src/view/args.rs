@@ -363,7 +363,7 @@ pub struct ViewArgs {
         value_enum,
         default_value = "classes",
         help_heading = "Ligand-receptor pairs (pinto lra)",
-        help = "With --pair: classes, exposure, or a potential outcome (response, if-unexposed, if-exposed, effect)",
+        help = "With --pair: classes, exposure, or a potential outcome (response, if-unexposed, if-exposed, effect, individual, individual-smoothed, individual-by-section)",
         long_help = "With --pair: what the map shows. classes: senders, and receivers\n\
                      exposed or not and receptor-competent or not; exposure: each\n\
                      receiver's contact exposure. Each competent receiver's potential\n\
@@ -371,7 +371,16 @@ pub struct ViewArgs {
                      threshold its average leans on most), by --lra-estimate:\n\
                      response (observed),\n\
                      if-unexposed (Y(0)), if-exposed (Y(1)) and effect (Y(1) − Y(0), on a\n\
-                     diverging ramp)."
+                     diverging ramp). individual: each responder's (exposed, receptor-\n\
+                     competent) individual effect, its response observed less the\n\
+                     outcome model's had it been unexposed (y − m0), the outcome\n\
+                     model alone whatever\n\
+                     --lra-estimate says: red above, blue below, the rest white;\n\
+                     individual-smoothed:\n\
+                     each averaged with its responding neighbours within two rings, a\n\
+                     responder with few pulled towards the mean; individual-by-section:\n\
+                     each section on its own scale. The outcome model's values drawn are\n\
+                     averaged over its cross-fitting folds, so no fold tiles show."
     )]
     pub pair_show: lra::PairShow,
 

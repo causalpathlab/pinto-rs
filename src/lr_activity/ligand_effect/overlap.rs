@@ -25,7 +25,8 @@
 //! with `m_t(x) = E[Y | X=x, T=t]`, and every nuisance cross-fitted: each
 //! receiver's `e`, `m₀`, `m₁` come from models fitted on the other folds.
 //! Folds are spatial tiles, so a receiver is never predicted by a model that
-//! saw its own neighbourhood. Standard errors come from the influence
+//! saw its own neighbourhood (the viewer's pooled predictions, for drawing
+//! alone, average every fold's model and are partly in-sample). Standard errors come from the influence
 //! function summed within clusters (tiles), since receivers sharing a tile
 //! share senders and are not independent. With a few dozen tiles the
 //! cluster-robust variance is itself noisy, so tests and intervals use a
@@ -64,6 +65,11 @@ pub struct NuisanceOpts {
     /// shared across pairs, so it is the one that is subsampled.
     pub max_propensity_rows: usize,
     pub seed: u64,
+    /// Also predict every row held out by any fold with every fold's
+    /// outcome model, averaged ([`RowPredictions::pooled_m0`]): what the
+    /// viewer draws per receiver. Off in lra's own fits.
+    #[cfg(feature = "view")]
+    pub pooled_predictions: bool,
 }
 
 impl Default for NuisanceOpts {
@@ -72,6 +78,8 @@ impl Default for NuisanceOpts {
             ridge: DEFAULT_RIDGE,
             max_propensity_rows: 20_000,
             seed: 42,
+            #[cfg(feature = "view")]
+            pooled_predictions: false,
         }
     }
 }
@@ -398,6 +406,12 @@ pub fn overlap_terms_with(
     let mut arm_weight = vec![0.0; n];
     #[cfg(feature = "view")]
     let mut predicted = RowPredictions::none(n);
+    // the folds' outcome coefficients summed, and how many, when the viewer
+    // asks for pooled predictions: the model is linear, so predicting with
+    // their mean is every fold model's prediction averaged, in one pass
+    #[cfg(feature = "view")]
+    let mut pooled_beta: Option<(Vec<f64>, f64)> =
+        opts.pooled_predictions.then(|| (Vec::new(), 0.));
     let mut fits = Vec::with_capacity(cf.k);
     for (k, fold) in products.iter().enumerate() {
         let (train, test) = (&cf.train[k], &cf.test[k]);
@@ -414,11 +428,22 @@ pub fn overlap_terms_with(
 
         let p = design.p;
         let beta_o = beta_o.as_slice();
-        linear_predictor(design, test, beta_o, &o_cols[..n_extra], |i, base| {
+        // the exposure's effect on row i: T's coefficient and its modifiers'
+        let effect_at = |i: usize| {
             let mut effect = beta_o[p + n_extra];
             for (c, m) in modifiers.iter().enumerate() {
                 effect += m[i] * beta_o[p + n_extra + 1 + c];
             }
+            effect
+        };
+        #[cfg(feature = "view")]
+        if let Some((sum, k)) = pooled_beta.as_mut() {
+            sum.resize(beta_o.len(), 0.);
+            sum.iter_mut().zip(beta_o).for_each(|(s, b)| *s += b);
+            *k += 1.;
+        }
+        linear_predictor(design, test, beta_o, &o_cols[..n_extra], |i, base| {
+            let effect = effect_at(i);
             let m0 = base;
             let m1 = base + effect;
             let ei = e[i];
@@ -436,6 +461,24 @@ pub fn overlap_terms_with(
                 num[i] = outcome[i] - ei * (yi - m0);
             }
         });
+    }
+    // every row some fold holds out, predicted by the folds' mean
+    // coefficients; NaN for a row none holds out
+    #[cfg(feature = "view")]
+    if let Some((sum, k)) = pooled_beta.filter(|(_, k)| *k > 0.) {
+        let beta: Vec<f64> = sum.iter().map(|s| s / k).collect();
+        let (p, effect) = (design.p, design.p + n_extra);
+        let mut held_out = cf.test.concat();
+        held_out.sort_unstable();
+        let (mut m0, mut m1) = (vec![f64::NAN; n], vec![f64::NAN; n]);
+        linear_predictor(design, &held_out, &beta, &o_cols[..n_extra], |i, base| {
+            let mut e = beta[effect];
+            for (c, m) in modifiers.iter().enumerate() {
+                e += m[i] * beta[p + n_extra + 1 + c];
+            }
+            (m0[i], m1[i]) = (base, base + e);
+        });
+        (predicted.pooled_m0, predicted.pooled_m1) = (m0, m1);
     }
     let influence = influence.then(|| {
         let effect = design.p + n_extra;
@@ -628,23 +671,31 @@ pub fn difference(a: &Estimate, sums_a: &[f64], b: &Estimate, sums_b: &[f64]) ->
 
 /// The outcome model's cross-fitted predictions without and with the
 /// exposure, `m₀` and `m₁`, and the propensity `e`, per row; NaN for a row
-/// no fold holds out.
+/// no fold holds out. With [`NuisanceOpts::pooled_predictions`], also each
+/// row's `m₀` and `m₁` averaged over every fold's model (else empty): the
+/// same for a receiver whichever fold holds it out, so a map of them shows
+/// no folds. The folds that trained on the row are among them, so pooled
+/// predictions are partly in-sample: for drawing, never for an estimate.
 #[cfg(feature = "view")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowPredictions {
     pub m0: Vec<f64>,
     pub m1: Vec<f64>,
     pub propensity: Vec<f64>,
+    pub pooled_m0: Vec<f64>,
+    pub pooled_m1: Vec<f64>,
 }
 
 #[cfg(feature = "view")]
 impl RowPredictions {
-    /// `n` rows, none predicted.
+    /// `n` rows, none predicted, and no pooled predictions.
     pub fn none(n: usize) -> Self {
         RowPredictions {
             m0: vec![f64::NAN; n],
             m1: vec![f64::NAN; n],
             propensity: vec![f64::NAN; n],
+            pooled_m0: Vec::new(),
+            pooled_m1: Vec::new(),
         }
     }
 
