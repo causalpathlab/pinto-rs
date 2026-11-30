@@ -122,8 +122,12 @@ lra_tool_args!(LraToolArgs {
     /// community of the run (`pinto lra link-communities` lists them).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_community: Option<i64>,
+    /// `--stratify-by-link-community`: the whole tissue and then every link
+    /// community in one run, collected into one table.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stratify_by_link_community: bool,
     /// `--min-receivers`: the fewest receivers a link community needs to
-    /// be fitted (with `link_community`).
+    /// be fitted (with `link_community` or `stratify_by_link_community`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_receivers: Option<usize>,
 } {
@@ -176,6 +180,21 @@ impl LraToolArgs {
         }
         if self.null_permutations.unwrap_or(0) > 0 && method == LraMethod::ContactEffect {
             made.push(output::null_beside(&table).into());
+        }
+        // every community of the run may be fitted: each one's tables count
+        // as written, so a call never writes over one
+        if self.stratify_by_link_community && method == LraMethod::ContactEffect {
+            made.push(output::collect::by_link_community_path(out).into());
+            let run = self.input().run().ok().flatten();
+            let sizes = run.map(|r| link_community_scope::recorded_link_community_sizes(&r));
+            for size in sizes.and_then(Result::ok).unwrap_or_default() {
+                made.extend(crate::lr_activity::lra_outputs_of_link_community(
+                    method,
+                    out,
+                    &[],
+                    Some(size.link_community),
+                ));
+            }
         }
         made
     }
@@ -553,6 +572,9 @@ pub(super) fn lra_argv(
     if let Some(s) = &a.shard {
         argv.push(flag_value("--shard", s));
     }
+    if a.stratify_by_link_community {
+        argv.push("--stratify-by-link-community".into());
+    }
     if let Some(n) = a.min_receivers {
         argv.push(flag_value("--min-receivers", n));
     }
@@ -816,7 +838,9 @@ pub(super) fn lra(cli: &clap::Command, a: LraToolArgs, cx: &Call) -> anyhow::Res
                 );
                 return Ok(reply);
             }
-        } else {
+        } else if !a.stratify_by_link_community {
+            // a stratified run's communities depend on min_receivers, which
+            // its tables do not record: it is never read back
             let manifest = PathBuf::from(run.map_or_else(|| manifest_path(&o), str::to_string));
             if let Some(reply) = read_finished(
                 cx,

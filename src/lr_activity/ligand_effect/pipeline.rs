@@ -716,24 +716,29 @@ fn write_shard(
 }
 
 pub fn run(inp: &RunInputs<'_>) -> anyhow::Result<()> {
+    run_prepared(inp, &prepare(inp)?)
+}
+
+/// [`run`] on the receivers `prep` holds, made by [`prepare`] from `inp`
+/// (its tissue under `inp`'s link community, if any).
+pub(super) fn run_prepared(inp: &RunInputs<'_>, prep: &Prepared) -> anyhow::Result<()> {
     let a = &inp.settings;
-    let prep = prepare(inp)?;
-    let mut by_pair = estimate_pairs(&prep);
-    let marginal = a.marginal.map(|n| marginal_baselines(&prep, n, a.seed));
+    let mut by_pair = estimate_pairs(prep);
+    let marginal = a.marginal.map(|n| marginal_baselines(prep, n, a.seed));
     if let Some(m) = &marginal {
         for rows in &mut by_pair {
-            attach_marginals(rows, &prep, m);
+            attach_marginals(rows, prep, m);
         }
     }
     let null = (a.null_permutations > 0)
-        .then(|| null::estimate_null_draws(&prep, a.null_permutations, a.seed));
+        .then(|| null::estimate_null_draws(prep, a.null_permutations, a.seed));
     if let Some(s) = a.shard {
-        return write_shard(a, s, &prep, by_pair, marginal.as_ref(), null);
+        return write_shard(a, s, prep, by_pair, marginal.as_ref(), null);
     }
-    let record = table_record(a, &prep, marginal.as_ref());
+    let record = table_record(a, prep, marginal.as_ref());
     let celltype: Option<Vec<output::CelltypeRow>> = marginal
         .as_ref()
-        .map(|m| celltype_rows(&prep, m).into_iter().flatten().collect());
+        .map(|m| celltype_rows(prep, m).into_iter().flatten().collect());
     let rows = by_pair.into_iter().flatten().collect();
     let null = null.map(|n| n.into_iter().flatten().collect());
     finish(

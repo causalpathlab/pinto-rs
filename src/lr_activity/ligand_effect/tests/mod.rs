@@ -21,6 +21,7 @@ mod regions;
 mod reporting;
 mod simulate;
 mod single_scenario;
+mod stratified;
 mod targets;
 
 // * Shared helpers

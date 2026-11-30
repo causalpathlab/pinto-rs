@@ -36,6 +36,20 @@ pub struct LinkCommunityInputs {
     pub min_receivers: usize,
 }
 
+/// Why a link community is not fitted: fewer receivers than
+/// `--min-receivers`, or a cross-fitting fold holding none of them. A
+/// stratified run leaves such a community out; `--link-community` refuses it.
+#[derive(Debug)]
+pub struct CommunityNotFitted(pub String);
+
+impl std::fmt::Display for CommunityNotFitted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CommunityNotFitted {}
+
 /// One link community on the tissue's rows.
 pub struct CommunityScope {
     pub link_community: i64,
@@ -78,14 +92,16 @@ pub fn community_scope(
     let receiver_rows: Vec<u32> = (0..number_of_rows as u32)
         .filter(|&row| in_community[row as usize])
         .collect();
-    anyhow::ensure!(
-        receiver_rows.len() >= inputs.min_receivers,
-        "link community {} has {} receivers (cells with a link in it), fewer than \
-         --min-receivers {}",
-        inputs.link_community,
-        receiver_rows.len(),
-        inputs.min_receivers
-    );
+    if receiver_rows.len() < inputs.min_receivers {
+        return Err(CommunityNotFitted(format!(
+            "link community {} has {} receivers (cells with a link in it), fewer than \
+             --min-receivers {}",
+            inputs.link_community,
+            receiver_rows.len(),
+            inputs.min_receivers
+        ))
+        .into());
+    }
     Ok(CommunityScope {
         link_community: inputs.link_community,
         exposure_contacts,
@@ -217,19 +233,21 @@ pub fn link_community_in_name(name: &str) -> Option<i64> {
 /// only its receivers train and are predicted; an error when a fold keeps
 /// none of them.
 pub fn restrict_folds_to_community(
-    folds: super::crossfit::CrossFit,
+    folds: &super::crossfit::CrossFit,
     community: &CommunityScope,
 ) -> anyhow::Result<super::crossfit::CrossFit> {
     let outside: Vec<usize> = (0..community.in_community.len())
         .filter(|&row| !community.in_community[row])
         .collect();
     let restricted = folds.leaving_out(&outside);
-    anyhow::ensure!(
-        restricted.test.iter().all(|rows| !rows.is_empty()),
-        "link community {}: a cross-fitting fold holds none of its {} receivers",
-        community.link_community,
-        community.receiver_rows.len()
-    );
+    if restricted.test.iter().any(|rows| rows.is_empty()) {
+        return Err(CommunityNotFitted(format!(
+            "link community {}: a cross-fitting fold holds none of its {} receivers",
+            community.link_community,
+            community.receiver_rows.len()
+        ))
+        .into());
+    }
     Ok(restricted)
 }
 
@@ -308,14 +326,23 @@ pub fn recorded_link_community_sizes(from: &str) -> anyhow::Result<Vec<LinkCommu
         run.meta.outputs.link_community.as_deref(),
         "link_community.parquet",
     )?;
-    // its spatial pairs and their communities; a negative id is no community
-    let (all_pairs, all_communities, _) = crate::util::parquet_io::read_link_community(&path)?;
-    let (pairs, communities): (Vec<_>, Vec<i64>) = all_pairs
-        .into_iter()
-        .zip(all_communities)
-        .filter(|&(_, community)| community >= 0)
+    let (pairs, communities, _) = crate::util::parquet_io::read_link_community(&path)?;
+    Ok(community_sizes(&pairs, &communities))
+}
+
+/// [`link_community_sizes`] of the communities among `pairs` (each pair's in
+/// `community_of_pair`): a negative id is no community.
+pub fn community_sizes<Cell: Ord + Clone>(
+    pairs: &[(Cell, Cell)],
+    community_of_pair: &[i64],
+) -> Vec<LinkCommunitySize> {
+    let (pairs, communities): (Vec<_>, Vec<i64>) = pairs
+        .iter()
+        .zip(community_of_pair)
+        .filter(|&(_, &community)| community >= 0)
+        .map(|(pair, &community)| (pair.clone(), community))
         .unzip();
-    Ok(link_community_sizes(&pairs, &communities))
+    link_community_sizes(&pairs, &communities)
 }
 
 /// The table `pinto lra merge` on `inputs` writes under `out`: the collected

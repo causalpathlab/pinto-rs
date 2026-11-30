@@ -113,6 +113,47 @@ fn run_lra_passes_shard_and_writes_its_shard_file() {
 }
 
 #[test]
+fn run_lra_stratifies_by_link_community_in_one_run() {
+    let a = lra_args(json!({"run": "r", "stratify_by_link_community": true}));
+    let argv = lra_argv(
+        &a,
+        LraMethod::ContactEffect,
+        Some("/p/r.pinto.json"),
+        "/p/out",
+    );
+    assert!(
+        argv.contains(&"--stratify-by-link-community".to_string()),
+        "{argv:?}"
+    );
+    checked_lra(&cli(), &argv).unwrap();
+    let made = a.outputs(LraMethod::ContactEffect, "/p/out");
+    assert_eq!(made[0], PathBuf::from("/p/out.lra.parquet"));
+    assert_eq!(
+        made.last(),
+        Some(&PathBuf::from("/p/out.lra.by-link-community.parquet"))
+    );
+    // one community, a shard of the pairs, or a few pairs is another run
+    for other in [
+        json!({"link_community": 2}),
+        json!({"shard": "0/2"}),
+        json!({"only": ["LIGA1"]}),
+    ] {
+        let mut v = json!({"run": "r", "stratify_by_link_community": true});
+        v.as_object_mut()
+            .unwrap()
+            .extend(other.as_object().unwrap().clone());
+        let argv = lra_argv(
+            &lra_args(v),
+            LraMethod::ContactEffect,
+            Some("r.pinto.json"),
+            "o",
+        );
+        let said = checked_lra(&cli(), &argv).unwrap_err().to_string();
+        assert!(said.contains("--stratify-by-link-community"), "{said}");
+    }
+}
+
+#[test]
 fn run_lra_refuses_shard_with_only_or_another_method() {
     let both = lra_args(json!({"run": "r", "shard": "0/2", "only": ["LIGA1"]}));
     let argv = lra_argv(&both, LraMethod::ContactEffect, Some("r.pinto.json"), "o");

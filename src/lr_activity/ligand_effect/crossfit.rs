@@ -110,6 +110,15 @@ impl Design {
         self.x.ncols()
     }
 
+    /// The same design on the folds `cf`: its matrix shared, its
+    /// standardization kept, the training Grams those folds'.
+    pub fn with_folds(&self, cf: &CrossFit) -> Self {
+        Self {
+            x: Arc::clone(&self.x),
+            gram: fold_grams(&self.x, cf),
+        }
+    }
+
     /// The design with the rows `out` taken out of every training Gram, for
     /// the folds `cf` (the ones it was built with) and
     /// [`CrossFit::leaving_out`]`(out)`: each Gram less those rows' outer

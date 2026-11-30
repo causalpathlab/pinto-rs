@@ -186,6 +186,8 @@ pub enum LraMethod {
 }
 
 #[derive(Parser, Debug, Clone)]
+#[command(group = clap::ArgGroup::new("link_community_scope")
+    .args(["link_community", "stratify_by_link_community"]))]
 pub struct SrtLrActivityArgs {
     #[command(flatten)]
     pub input: LraInputArgs,
@@ -277,15 +279,32 @@ pub struct SrtLrActivityArgs {
 
     #[arg(
         long,
+        requires = "from",
+        conflicts_with_all = ["shard", "only"],
+        help = "Estimate on the whole tissue and through each link community, in one run",
+        long_help = "Estimate on the whole tissue, then through each link community of the\n\
+                     --from run in turn, as --link-community K would, in one run: the contacts\n\
+                     read once, each part's tables written and recorded as its own run's, a\n\
+                     community with fewer than --min-receivers receivers left out (the log\n\
+                     says which). All are collected into {out}.lra.by-link-community.parquet\n\
+                     with a link_community column (`all` for the whole tissue), as\n\
+                     `pinto lra merge` collects them. --marginal-baselines describe the\n\
+                     whole tissue alone."
+    )]
+    pub stratify_by_link_community: bool,
+
+    #[arg(
+        long,
         value_name = "N",
         default_value_t = crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS,
-        requires = "link_community",
+        requires = "link_community_scope",
         hide = true,
-        help = "Fewest receivers of the link community to fit it (with --link-community)",
-        long_help = "Fewest receivers of the link community (cells with at least one link\n\
-                     in it) for --link-community to fit it; a smaller community is\n\
-                     refused with a message. Each receiver is a row of the fits, which\n\
-                     need exposed and unexposed receivers both."
+        help = "Fewest receivers of a link community to fit it (with --link-community or \
+                --stratify-by-link-community)",
+        long_help = "Fewest receivers of a link community (cells with at least one link\n\
+                     in it) to fit it: --link-community refuses a smaller one with a\n\
+                     message, --stratify-by-link-community leaves it out. Each receiver\n\
+                     is a row of the fits, which need exposed and unexposed receivers both."
     )]
     pub min_receivers: usize,
 
