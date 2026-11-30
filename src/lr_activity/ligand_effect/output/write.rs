@@ -322,7 +322,12 @@ pub fn write_sim_scored(
         .d("effect_unadj_p", |r| r.unadj.p())
         .d("effect_ipw_p", |r| r.ipw.p())
         .d("effect_outcome_p", |r| r.outcome.p());
-    for (prefix, planted) in LINK_COMMUNITY_READS {
+    let reads = if has_community_reads(rows) {
+        &LINK_COMMUNITY_READS[..]
+    } else {
+        &[]
+    };
+    for &(prefix, planted) in reads {
         let on = move |pick: fn(&CommunityRead) -> f64| {
             move |r: &SimRow| community_read(r, planted).map_or(f64::NAN, pick)
         };
@@ -336,6 +341,12 @@ pub fn write_sim_scored(
 /// prefix of their columns: the planted community's and the other one's.
 const LINK_COMMUNITY_READS: [(&str, bool); 2] = [("planted_lc", true), ("other_lc", false)];
 
+/// Whether any run was read on link communities (`--plant-link-community`):
+/// their columns are written only then.
+fn has_community_reads(rows: &[SimRow]) -> bool {
+    rows.iter().any(|r| !r.link_communities.is_empty())
+}
+
 /// The run's read on the planted link community (`planted`) or the other.
 fn community_read(r: &SimRow, planted: bool) -> Option<&CommunityRead> {
     r.link_communities.iter().find(|x| x.planted == planted)
@@ -344,7 +355,7 @@ fn community_read(r: &SimRow, planted: bool) -> Option<&CommunityRead> {
 /// Each link-community read's columns, `{prefix}_…`: the community, its
 /// truths, and the doubly robust estimate and the outcome regression with
 /// their SEs, degrees of freedom and 0/1 rejection at 5%; NaN without a
-/// planted link community.
+/// planted link community. Written only under one ([`has_community_reads`]).
 fn link_community_columns(c: &mut Columns<'_, SimRow>) {
     for (prefix, planted) in LINK_COMMUNITY_READS {
         let on = move |pick: fn(&CommunityRead) -> f64| {
@@ -443,7 +454,9 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
         .f("effect_ipw_df", |r| r.ipw.df)
         .f("effect_outcome_se", |r| r.outcome.se)
         .f("effect_outcome_df", |r| r.outcome.df);
-    link_community_columns(&mut c);
+    if has_community_reads(rows) {
+        link_community_columns(&mut c);
+    }
     c
 }
 

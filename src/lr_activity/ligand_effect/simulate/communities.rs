@@ -70,6 +70,14 @@ pub struct SimCommunities {
     pub other: Option<CommunityView>,
 }
 
+impl SimCommunities {
+    /// How many link-community reads each run makes: the planted community's,
+    /// and the other one's when there is one.
+    pub fn reads(&self) -> usize {
+        1 + usize::from(self.other.is_some())
+    }
+}
+
 /// The communities `plant` names among `pairs` (data columns, each pair's
 /// community in `community_of_pair`) on `tissue`'s rows, each fitted only
 /// with `min_receivers` receivers or more; the planted links drawn from
@@ -105,14 +113,18 @@ pub fn plant_link_community(
     };
     let planted = view(plant.planted)
         .map_err(|e| e.context(format!("--plant-link-community {}", plant.planted)))?;
-    // a share of its links, drawn once for every run of the call
-    let mut rng = SmallRng::seed_from_u64(mix_seed(seed, 41));
+    // a share of its links, drawn once for every run of the call: once per
+    // link, whichever way round the contacts list it
+    let carries = |(i, j): (usize, usize)| {
+        let link = (i.min(j) as u64) << 32 | i.max(j) as u64;
+        SmallRng::seed_from_u64(mix_seed(mix_seed(seed, 41), link)).random::<f64>()
+            < plant.link_share
+    };
     let carrying: Vec<(usize, usize)> = pairs
         .iter()
         .zip(community_of_pair)
-        .filter(|&(_, &c)| c == plant.planted)
+        .filter(|&(&pair, &c)| c == plant.planted && carries(pair))
         .map(|(&pair, _)| pair)
-        .filter(|_| rng.random::<f64>() < plant.link_share)
         .collect();
     let planted_links = contacts_between_rows(&carrying, &row_of, n);
     let other = match plant.other {

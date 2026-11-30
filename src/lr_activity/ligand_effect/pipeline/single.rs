@@ -239,7 +239,11 @@ pub fn run_simulate_one(
     // Each run holds about a pair's worth of vectors, and its pair's counts.
     // and the receivers' copula factors under reference data
     let factors = reference_data.as_ref().map_or(0, |r| r.copula_rank());
-    let per_run = pair_memory(50 + 2 + factors, tissue, &eopts.nuisance);
+    // and the planted link community's reads, each a fit of its own
+    let fits = 1 + communities
+        .as_ref()
+        .map_or(0, simulate::SimCommunities::reads);
+    let per_run = fits * pair_memory(50 + 2 + factors, tissue, &eopts.nuisance);
     let workers = pair_workers(per_run, tissue, &eopts.nuisance, prep.memory_budget);
     let runs: Vec<anyhow::Result<shard::SimRun>> = run_bounded(&mine, workers, |&j| {
         let l = &labelled[j];

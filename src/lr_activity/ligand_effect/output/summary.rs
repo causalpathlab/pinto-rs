@@ -208,7 +208,7 @@ fn sim_legend() -> String {
          effect among the truly exposed. \
          `estim` is the share of runs with a reported estimate; `reject` the share \
          significant at 5%: type I error where nothing is planted, power elsewhere; `atten` mean estimate / mean effect among the \
-         exposed under a planted effect. section/spatial/identity are the partial adjustments; `region` is the estimate on the planted region's row and `vs_rest` the region minus the rest, both against that region's truths; `planted_lc` and `other_lc` (`_or` the outcome regression) are the run read as --link-community reads the planted community and another one, each against the truths of its own arms.\n",
+         exposed under a planted effect. section/spatial/identity are the partial adjustments; `region` is the estimate on the planted region's row and `vs_rest` the region minus the rest, both against that region's truths; `planted_lc` and `other_lc` (`_or` the outcome regression) are the run read as --link-community reads the planted community and another one, each against the truths of its own arms (`reach`: other_lc's rejections under an effect planted elsewhere).\n",
     );
     out += &format!(
         "  {:<15} {:>5}  {:>7} {:>7}  {:>5} {:>7}  {:<6} {:>6}  {:>6}\n",
@@ -228,7 +228,8 @@ fn scenario_title(key: &str, g: &[&SimRow]) -> String {
 
 /// One estimator's line in a scenario: estimable share, bias and coverage
 /// against both truths, rejection rate and attenuation.
-fn view_line(name: &str, view: View, g: &[&SimRow], null: bool) -> String {
+fn view_line(name: &str, view: View, g: &[&SimRow], rate: &str) -> String {
+    let null = rate != "power";
     let ok: Vec<(f64, f64, f64, f64, f64)> = g
         .iter()
         .filter_map(|r| {
@@ -273,7 +274,7 @@ fn view_line(name: &str, view: View, g: &[&SimRow], null: bool) -> String {
         "  {name:<15} {estim:>5.2}  {bias:>+7.3} {bias_x:>+7.3}  {:>5} {:>7}  {:<6} {:>6}  {atten:>6}\n",
         share(&cover),
         share(&cover_x),
-        if null { "type I" } else { "power" },
+        rate,
         share(&reject),
     )
 }
@@ -299,7 +300,14 @@ pub fn sim_summary(rows: &[SimRow], planted: Option<&str>) -> String {
             if skip {
                 continue;
             }
-            out += &view_line(name, view, &g, null);
+            // under a planted effect, nothing was planted through the other
+            // community's links: its rejections are what reaches it
+            let rate = match (null, name.starts_with("other_lc")) {
+                (true, _) => "type I",
+                (false, true) => "reach",
+                (false, false) => "power",
+            };
+            out += &view_line(name, view, &g, rate);
         }
     }
     out.push_str(&comparison(rows, planted));

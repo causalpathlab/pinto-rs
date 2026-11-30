@@ -1101,7 +1101,8 @@ impl Benchmark<'_> {
         // budget allows (each holds about a pair's worth of vectors).
         // and the receivers' copula factors under reference data
         let factors = self.reference_data.map_or(0, |r| r.copula_rank());
-        let per_run = pair_memory(50 + factors, tissue, &eopts.nuisance);
+        let fits = 1 + self.communities.map_or(0, simulate::SimCommunities::reads);
+        let per_run = fits * pair_memory(50 + factors, tissue, &eopts.nuisance);
         let concurrent = pair_workers(per_run, tissue, &eopts.nuisance, prep.memory_budget);
         run_bounded(scenarios, concurrent, |&si| {
             let seed = legume_numeric::matrix::rand_util::mix_seed(

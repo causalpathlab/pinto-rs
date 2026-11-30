@@ -9,9 +9,12 @@ use crate::lr_activity::ligand_effect::association::marginal_correlation;
 use crate::lr_activity::ligand_effect::averaging::abf_weights;
 use crate::lr_activity::ligand_effect::baselines::{baselines, Baselines};
 use crate::lr_activity::ligand_effect::contacts::Contacts;
-use crate::lr_activity::ligand_effect::dose::{choose_threshold, exposed, Exposure};
+use crate::lr_activity::ligand_effect::dose::{
+    choose_threshold, exposed, receiver_doses, Exposure,
+};
 use crate::lr_activity::ligand_effect::effects::Sensitivity;
 use crate::lr_activity::ligand_effect::fits::Rows;
+use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::jackknife::{jackknife, scope_tiles, Jackknife, PairFit};
 use crate::lr_activity::ligand_effect::options::EffectOpts;
 use crate::lr_activity::ligand_effect::overlap::FoldStarts;
@@ -186,7 +189,10 @@ struct LatentExposure {
 fn latent_exposure(run: &Run<'_>, rate: &[f64]) -> LatentExposure {
     let (tissue, scen) = (run.tissue, run.scen);
     let dose = run.planted_links.unwrap_or(&tissue.contacts).sum(rate);
-    let tau = choose_threshold(&dose, run.opts);
+    // under a planted link community, the rule read over its receivers' doses,
+    // as the estimator reads it over the receivers it fits
+    let inside = run.planted_links.and(run.planted.as_deref());
+    let tau = choose_threshold(&receiver_doses(&dose, inside), run.opts);
     let t = exposed(&dose, tau);
     let dose_share: Vec<f64> = if scen.dose_response {
         let mut pos: Vec<f64> = dose.iter().copied().filter(|&v| v > 0.0).collect();
@@ -562,7 +568,29 @@ impl CommunityReading<'_> {
     /// through its links, its competent receivers alone, its pooled row with
     /// the tile jackknife; truths on its own arms. `planted` says whether
     /// the effect was planted through its links.
-    fn read(&self, view: &CommunityView, planted: bool) -> anyhow::Result<CommunityRead> {
+    fn read(&self, view: &CommunityView, planted: bool) -> CommunityRead {
+        let link_community = view.community.link_community;
+        self.fit(view, planted).unwrap_or_else(|e| {
+            // a community fit that fails is a read without an estimate, as
+            // `lra` reports a pair it cannot fit: the run keeps its others
+            log::warn!(
+                "{}-{} on link community {link_community}: {e:#}",
+                self.run.base.ligand,
+                self.run.base.receptor
+            );
+            let none = Estimate::nan(0, 0);
+            CommunityRead {
+                link_community,
+                planted,
+                truth: f64::NAN,
+                truth_exposed: f64::NAN,
+                estimate: none,
+                outcome: none,
+            }
+        })
+    }
+
+    fn fit(&self, view: &CommunityView, planted: bool) -> anyhow::Result<CommunityRead> {
         let (tissue, opts) = (self.run.tissue, self.run.opts);
         let inside = &view.community.in_community;
         let exposure = Exposure::build_through(
@@ -843,22 +871,19 @@ pub fn simulate(
             }
         });
     // under a planted link community, the run on it and on the other one
-    let link_communities = communities.map_or_else(
-        || Ok(Vec::new()),
-        |c| {
-            let reading = CommunityReading {
-                run: &run,
-                counts: &ligand.counts,
-                comp,
-                response: &response,
-                outcomes: &outcomes,
-            };
-            std::iter::once((&c.planted, true))
-                .chain(c.other.as_ref().map(|o| (o, false)))
-                .map(|(view, planted)| reading.read(view, planted))
-                .collect::<anyhow::Result<Vec<_>>>()
-        },
-    )?;
+    let link_communities = communities.map_or_else(Vec::new, |c| {
+        let reading = CommunityReading {
+            run: &run,
+            counts: &ligand.counts,
+            comp,
+            response: &response,
+            outcomes: &outcomes,
+        };
+        std::iter::once((&c.planted, true))
+            .chain(c.other.as_ref().map(|o| (o, false)))
+            .map(|(view, planted)| reading.read(view, planted))
+            .collect::<Vec<_>>()
+    });
     let comp_rows: Vec<u32> = (0..n as u32).filter(|&i| comp[i as usize]).collect();
     let log_dose: Vec<f64> = exposure.dose.iter().map(|d| d.ln_1p()).collect();
     let marginal_cor = marginal_correlation(&response.y, &log_dose, &comp_rows, rows.cf);
