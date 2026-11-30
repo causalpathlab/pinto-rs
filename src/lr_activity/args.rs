@@ -296,6 +296,7 @@ pub struct SrtLrActivityArgs {
         long,
         value_name = "N",
         default_value_t = crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS,
+        conflicts_with = "marginal_only",
         hide = true,
         help = "Fewest receivers of a link community to fit it",
         long_help = "Fewest receivers of a link community (cells with at least one link\n\

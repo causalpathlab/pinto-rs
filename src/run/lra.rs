@@ -159,11 +159,37 @@ impl LraToolArgs {
             .transpose()
     }
 
-    /// What `pinto lra` writes for these arguments: with `shard`, its shard
-    /// file alone; else [`lra_outputs`], and with `marginal_baselines` the
-    /// per-type-pair table, with `null_permutations` the null table, beside
-    /// the contact-effect table.
+    /// What `pinto lra` writes for these arguments: [`Self::always_written`],
+    /// and in a stratified run each recorded link community's tables (with
+    /// its null table under `null_permutations`), which count as written so
+    /// a call never writes over one though a community too small is left
+    /// out.
     pub(super) fn outputs(&self, method: LraMethod, out: &str) -> Vec<PathBuf> {
+        let mut made = self.always_written(method, out);
+        if let Some(Ok(sizes)) = self.stratification(method) {
+            for size in sizes {
+                let community = crate::lr_activity::lra_outputs_of_link_community(
+                    method,
+                    out,
+                    &[],
+                    Some(size.link_community),
+                );
+                if self.null_permutations.unwrap_or(0) > 0 {
+                    let table = community[0].to_string_lossy().into_owned();
+                    made.push(output::null_beside(&table).into());
+                }
+                made.extend(community);
+            }
+        }
+        made
+    }
+
+    /// What `pinto lra` writes for these arguments whatever the run's
+    /// communities: with `shard`, its shard file alone; else [`lra_outputs`],
+    /// and with `marginal_baselines` the per-type-pair table, with
+    /// `null_permutations` the null table, beside the contact-effect table;
+    /// a stratified run's collected table.
+    fn always_written(&self, method: LraMethod, out: &str) -> Vec<PathBuf> {
         use crate::lr_activity::ligand_effect::link_community_scope;
         if let Ok(Some(s)) = self.shard() {
             return vec![link_community_scope::shard_path(out, s, self.link_community).into()];
@@ -181,43 +207,49 @@ impl LraToolArgs {
         if self.null_permutations.unwrap_or(0) > 0 && method == LraMethod::ContactEffect {
             made.push(output::null_beside(&table).into());
         }
-        // every community of the run may be fitted: each one's tables count
-        // as written, so a call never writes over one
-        if let Some(sizes) = self.stratifies(method) {
+        if self.stratification(method).is_some() {
             made.push(output::collect::by_link_community_path(out).into());
-            for size in sizes {
-                made.extend(crate::lr_activity::lra_outputs_of_link_community(
-                    method,
-                    out,
-                    &[],
-                    Some(size.link_community),
-                ));
-            }
         }
         made
     }
 
     /// Whether `pinto lra` estimates through each link community as well as
-    /// on the whole tissue, as it decides it: by default for contact-effect
-    /// on a run with link communities, unless `marginal_only` or a single
-    /// scope is asked (`link_community`, `shard`, `only`); the run's
-    /// communities when it does.
-    fn stratifies(
+    /// on the whole tissue, decided as it decides it
+    /// ([`crate::lr_activity::stratifies_by_default`]): `None` when not, else
+    /// the run's recorded communities, or why they could not be read.
+    fn stratification(
         &self,
         method: LraMethod,
-    ) -> Option<Vec<crate::lr_activity::ligand_effect::link_community_scope::LinkCommunitySize>>
-    {
-        let single_scope = self.marginal_only
-            || self.link_community.is_some()
-            || self.shard.is_some()
-            || !self.only.is_empty();
-        if single_scope || method != LraMethod::ContactEffect {
-            return None;
-        }
+    ) -> Option<
+        anyhow::Result<
+            Vec<crate::lr_activity::ligand_effect::link_community_scope::LinkCommunitySize>,
+        >,
+    > {
         let run = self.input().run().ok().flatten()?;
-        crate::lr_activity::ligand_effect::link_community_scope::recorded_link_community_sizes(&run)
-            .ok()
-            .filter(|sizes| !sizes.is_empty())
+        let records =
+            PintoMetadata::read(Path::new(&run)).is_ok_and(|m| m.outputs.link_community.is_some());
+        let asked = (
+            self.marginal_only,
+            self.link_community,
+            self.shard.is_some(),
+            !self.only.is_empty(),
+        );
+        (method == LraMethod::ContactEffect
+            && crate::lr_activity::stratifies_by_default(asked, records))
+        .then(|| {
+            crate::lr_activity::ligand_effect::link_community_scope::recorded_link_community_sizes(
+                &run,
+            )
+        })
+    }
+
+    /// Whether a finished call is read back: always but a stratified one
+    /// asking for another `min_receivers` than the default, which its tables
+    /// do not record (which communities were fitted depends on it).
+    fn read_back_allowed(&self, method: LraMethod) -> bool {
+        use crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS;
+        self.stratification(method).is_none()
+            || self.min_receivers.is_none_or(|n| n == MIN_RECEIVERS)
     }
 
     /// The `run_lra_simulate` call checking this analysis's power: the same
@@ -859,13 +891,14 @@ pub(super) fn lra(cli: &clap::Command, a: LraToolArgs, cx: &Call) -> anyhow::Res
                 );
                 return Ok(reply);
             }
-        } else if a.stratifies(method).is_none() {
-            // a stratified run's communities depend on min_receivers, which
-            // its tables do not record: it is never read back
+        } else if a.read_back_allowed(method) {
             let manifest = PathBuf::from(run.map_or_else(|| manifest_path(&o), str::to_string));
+            // a stratified run is read back by what it always writes: the
+            // communities it left out never were
+            let always = a.always_written(method, &o);
             if let Some(reply) = read_finished(
                 cx,
-                &made,
+                &always,
                 || made_as_asked(&a, method, &manifest, &made),
                 |checked| lra_reply(&a, method, checked.then_some(&argv[..]), run, &made),
             ) {
@@ -922,7 +955,9 @@ fn shard_note(shard: Shard, out: &str, link_community: Option<i64>) -> String {
          benchmark spec running all {n} and the merge, for legume-mcp benchmark_plan and \
          benchmark_start. Once all {n} are done, run_lra_merge {} \
          writes the tables of the whole run, its p-values and co-expression's local fdr \
-         over every pair.",
+         over every pair. A sharded run estimates one scope: for the link communities \
+         too, shard each link_community K's run as well and collect the merged tables \
+         with run_lra_merge on them.",
         merge_args(shard, out, link_community),
         n = shard.count,
         last = shard.count - 1,
@@ -973,7 +1008,12 @@ fn lra_reply(
     run: Option<&str>,
     made: &[PathBuf],
 ) -> anyhow::Result<Vec<Content>> {
-    let written: Vec<String> = made.iter().map(|p| shown_path(p)).collect();
+    // a stratified run leaves out the communities too small to fit
+    let written: Vec<String> = made
+        .iter()
+        .filter(|p| made_already(p))
+        .map(|p| shown_path(p))
+        .collect();
     let mut reply = if method == LraMethod::ContactEffect {
         let mut r = table_summary(&made[0])?;
         if !a.only.is_empty() {

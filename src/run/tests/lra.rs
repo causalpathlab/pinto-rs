@@ -153,6 +153,24 @@ fn run_lra_stratifies_by_link_community_by_default() {
         let table = PathBuf::from(format!("/p/out.lra.link-community-{k}.parquet"));
         assert!(all.contains(&table), "{all:?}");
     }
+    // a finished stratified call is read back by what it always writes (a
+    // community too small is left out), unless it asks for another
+    // min_receivers than its tables can show
+    let a = lra_args(json!({"run": run}));
+    let always = a.always_written(LraMethod::ContactEffect, "/p/out");
+    assert!(always.contains(&by_community), "{always:?}");
+    assert!(!always
+        .iter()
+        .any(|p| p.to_string_lossy().contains("link-community-")));
+    assert!(a.read_back_allowed(LraMethod::ContactEffect));
+    let other = lra_args(json!({"run": run, "min_receivers": 50}));
+    assert!(!other.read_back_allowed(LraMethod::ContactEffect));
+    // each community's null table is the call's too
+    let nulls = made(json!({"run": run, "null_permutations": 10}));
+    for k in [0, 1] {
+        let null = PathBuf::from(format!("/p/out.lra.link-community-{k}.null.parquet"));
+        assert!(nulls.contains(&null), "{nulls:?}");
+    }
     // the whole tissue alone, one community, a shard or a few pairs: one scope
     for one in [
         json!({"run": run, "marginal_only": true}),
