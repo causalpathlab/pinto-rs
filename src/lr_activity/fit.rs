@@ -692,6 +692,7 @@ fn contact_effect(args: &SrtLrActivityArgs, input: &LraInput, out: &str) -> anyh
             cell_types: input.cell_types.as_deref(),
             region: input.region.as_deref(),
             plant_region: None,
+            plant_link_communities: None,
             reference_data: None,
             reference_data_labels: None,
             region_jackknife: args.input.region_jackknife,
@@ -800,6 +801,10 @@ pub fn fit_lra_simulate(args: &LraSimulateArgs) -> anyhow::Result<()> {
         }
     }
     let contacts = load_contacts(&input)?;
+    let link_community_of_pair = args
+        .causal_link_communities
+        .map(|_| crate::lr_activity::input::link_community_of_contacts(&input, &contacts))
+        .transpose()?;
     // A single scenario writes its own sidecar and records nothing in a
     // manifest, so it is handed none.
     let manifest = match single {
@@ -818,10 +823,17 @@ pub fn fit_lra_simulate(args: &LraSimulateArgs) -> anyhow::Result<()> {
             only: &[],
             shard: None,
             link_community: None,
-            min_receivers: crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS,
+            min_receivers: args.min_receivers,
             cell_types: input.cell_types.as_deref(),
             region: input.region.as_deref(),
             plant_region: args.plant_region.as_deref(),
+            plant_link_communities: args.causal_link_communities.map(|max_causal| {
+                crate::lr_activity::ligand_effect::simulate::PlantLinkCommunities {
+                    max_causal: max_causal as usize,
+                    link_share: args.planted_link_share,
+                    read_cap: args.read_link_communities,
+                }
+            }),
             reference_data: args.reference_data.as_deref(),
             reference_data_labels: args.reference_data_labels.as_deref(),
             region_jackknife: args.input.region_jackknife,
@@ -844,7 +856,7 @@ pub fn fit_lra_simulate(args: &LraSimulateArgs) -> anyhow::Result<()> {
             .region
             .as_ref()
             .map(|(c, n)| (c.as_slice(), n.as_slice())),
-        link_community_of_pair: None,
+        link_community_of_pair: link_community_of_pair.as_deref(),
     };
     match &single {
         Some(one) => run_simulate_one(&inputs, one, args.shard),

@@ -256,6 +256,7 @@ fn a_shared_field_is_the_run_s_field() {
             gene_fields: &[],
             field: Some(&field),
             reference_data: None,
+            communities: None,
         };
         simulate(&f.tissue, &b, &shared, &scen, &opts(), seed).unwrap()
     };

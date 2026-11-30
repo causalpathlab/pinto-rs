@@ -223,6 +223,11 @@ pub struct Settings<'a> {
     /// `lra-simulate --plant-region`: the region label the benchmark plants
     /// its effects in; `None` for everywhere, and always for `lra`.
     pub plant_region: Option<&'a str>,
+    /// `lra-simulate --causal-link-communities` (with `--planted-link-share`
+    /// and `--read-link-communities`): each planted pair acts through a few
+    /// link communities' links; `None` for every contact, and always for
+    /// `lra`.
+    pub plant_link_communities: Option<simulate::PlantLinkCommunities>,
     /// `lra simulate --reference-data` (and `--reference-data-labels`): the
     /// data set the program genes are drawn with; `None` draws them Poisson
     /// log-normal, and always for `lra`.

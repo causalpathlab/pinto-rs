@@ -260,6 +260,23 @@ fn a_simulate_call_becomes_its_command_line() {
         "{argv:?}"
     );
     checked(&cli(), &argv).unwrap();
+    // Each pair's effect planted through a few link communities' links, a
+    // share of them, each run read on the largest communities.
+    let a: LraSimulateToolArgs = crate::mcp::parse(json!({
+        "run": "r", "causal_link_communities": 3, "read_link_communities": 5,
+        "planted_link_share": 0.25, "min_receivers": 50
+    }))
+    .unwrap();
+    let argv = lra_simulate_argv(&a, Some("/p/r.pinto.json"), "/p/out");
+    for flag in [
+        "--causal-link-communities=3",
+        "--read-link-communities=5",
+        "--planted-link-share=0.25",
+        "--min-receivers=50",
+    ] {
+        assert!(argv.iter().any(|w| w == flag), "{flag}: {argv:?}");
+    }
+    checked(&cli(), &argv).unwrap();
     // The tile width passes through as given, so a power check cuts the
     // tissue as the run it checks.
     let a: LraSimulateToolArgs =

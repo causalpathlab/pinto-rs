@@ -500,6 +500,7 @@ const FIELDS_WITHOUT_FLAG: &[(&str, &str)] = &[("run_lra", "cluster_shards")];
 const HIDDEN_FIELDS: &[(&str, &str)] = &[
     ("run_lra", "coord_column_names"),
     ("run_lra", "min_receivers"),
+    ("run_lra_simulate", "min_receivers"),
     ("run_lra_simulate", "coord_column_names"),
 ];
 

@@ -50,6 +50,17 @@ impl std::fmt::Display for CommunityNotFitted {
 
 impl std::error::Error for CommunityNotFitted {}
 
+/// `Some` of what `result` holds; `None` where it failed as a link community
+/// that cannot be fitted ([`CommunityNotFitted`]), which a caller leaves out;
+/// every other error passed on.
+pub fn fitted_or_left_out<T>(result: anyhow::Result<T>) -> anyhow::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.is::<CommunityNotFitted>() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// One link community on the tissue's rows.
 pub struct CommunityScope {
     pub link_community: i64,

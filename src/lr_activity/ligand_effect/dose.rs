@@ -28,12 +28,26 @@ impl Exposure {
     pub fn build(tissue: &Tissue, ligand_counts: &[f64], opts: &EffectOpts) -> Self {
         // under `--link-community` the dose runs through the community's links,
         // and the threshold is read from its receivers' doses alone
-        let (lnorm, dose) = contact_dose(
-            tissue.exposure_contacts(),
-            &tissue.size_factor,
+        Self::build_through(
+            tissue,
+            (tissue.exposure_contacts(), tissue.rows_in_community()),
             ligand_counts,
-        );
-        let tau = choose_threshold(&receiver_doses(&dose, tissue.rows_in_community()), opts);
+            opts,
+        )
+    }
+
+    /// [`Exposure::build`] with the dose summed over `contacts` and the
+    /// threshold read from the doses of the rows `inside` (every row for
+    /// `None`): a link community's, beside the tissue's own
+    /// ([`super::tissue::CommunityView`]).
+    pub fn build_through(
+        tissue: &Tissue,
+        (contacts, inside): (&super::contacts::Contacts, Option<&[bool]>),
+        ligand_counts: &[f64],
+        opts: &EffectOpts,
+    ) -> Self {
+        let (lnorm, dose) = contact_dose(contacts, &tissue.size_factor, ligand_counts);
+        let tau = choose_threshold(&receiver_doses(&dose, inside), opts);
         Self {
             tau,
             t: exposed(&dose, tau),

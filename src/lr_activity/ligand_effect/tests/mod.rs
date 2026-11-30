@@ -13,6 +13,7 @@ mod null_draws;
 mod only;
 mod overlap;
 mod pairs;
+mod planted_community;
 #[cfg(feature = "view")]
 mod potential_outcomes;
 #[cfg(feature = "view")]
@@ -70,6 +71,7 @@ pub(super) fn run_sim(
         gene_fields: &[],
         field: None,
         reference_data: None,
+        communities: None,
     };
     super::simulate::simulate(tissue, base, &shared, scen, opts, seed)
 }
