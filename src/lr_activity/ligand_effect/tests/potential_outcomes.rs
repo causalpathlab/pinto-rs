@@ -58,6 +58,7 @@ fn the_doubly_robust_effects_average_to_lras_estimate_at_the_threshold() {
         marginal_baselines: false,
         link_community: None,
         null_permutations: 0,
+        tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
     };
     run_on_the_test_tissue(dir.path(), &out, &manifest, &full);
     let choices = TestRunChoices {
@@ -197,6 +198,7 @@ fn a_link_community_table_draws_only_its_own_responders() {
         marginal_baselines: false,
         link_community,
         null_permutations: 0,
+        tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
     };
     let read = |c: &TestRunChoices<'_>| {
         with_test_tissue_inputs(dir.path(), &out, &manifest, c, |inp| {
@@ -222,4 +224,108 @@ fn a_link_community_table_draws_only_its_own_responders() {
     let community = read(&choices(Some((1, &communities))));
     assert_eq!(responders_below(&community), 0);
     assert!(community.individual().iter().any(|v| v.is_finite()));
+}
+
+/// `--tile-width`: the manifest records it, a refit on the same tiles gives
+/// back lra's own estimate at the threshold, and a refit on the default
+/// tiles does not, so the width the manifest records is the one a refit
+/// needs.
+#[test]
+fn a_run_on_narrower_tiles_records_them_and_its_refit_matches_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("o").to_string_lossy().into_owned();
+    let manifest = dir.path().join("run.pinto.json");
+    let only = ["GENE1:GENE2".into()];
+    // the test tissue narrows the default to about 5 contact lengths, so
+    // fewer than that cuts other folds
+    let full = TestRunChoices {
+        only: &[],
+        shard: None,
+        marginal_baselines: false,
+        link_community: None,
+        null_permutations: 0,
+        tile_width: 3.2,
+    };
+    // a run's manifest for lra to record in
+    crate::util::metadata::PintoMetadata {
+        command: "lra".into(),
+        ..Default::default()
+    }
+    .write(&manifest)
+    .unwrap();
+    run_on_the_test_tissue(dir.path(), &out, &manifest, &full);
+    let recorded = crate::util::metadata::PintoMetadata::read(&manifest).unwrap();
+    let options = recorded.outputs.lra.options.expect("recorded");
+    assert_eq!(options.tile_width, 3.2);
+    let settings = recorded.outputs.lra.settings.expect("recorded");
+    assert_eq!(settings["tile"], 3.2);
+
+    let table = lra_path(&out);
+    let (rows, _) = read_pair_rows(&table).unwrap();
+    let row = rows.iter().find(|r| r.name() == "GENE1:GENE2").unwrap();
+    let curves = read_curves(&thresholds_beside(&table)).unwrap();
+    let at = curves[&("GENE1".into(), "GENE2".into())]
+        .iter()
+        .min_by(|a, b| {
+            (a.tau - row.threshold)
+                .abs()
+                .total_cmp(&(b.tau - row.threshold).abs())
+        })
+        .copied()
+        .unwrap();
+    let refit = |tile_width| {
+        let choices = TestRunChoices {
+            only: &only,
+            tile_width,
+            ..full
+        };
+        let reads = with_test_tissue_inputs(dir.path(), &out, &manifest, &choices, |inp| {
+            receiver_outcomes(inp, Some(row.threshold), &[])
+        })
+        .unwrap();
+        overlap_weighted_dr(&reads)
+    };
+    assert_close(refit(3.2), at.effect, "on the run's tiles");
+    let default = refit(crate::lr_activity::ligand_effect::TILE_WIDTH);
+    assert!(
+        (default - at.effect).abs() > 1e-5 * (1.0 + at.effect.abs()),
+        "the default tiles give the same {default}"
+    );
+}
+
+/// A rerun of a table (`pinto lra --only`, the viewer's refits, MCP's
+/// run_lra) cuts the same tiles: the command asks for their width when it
+/// is not the default, and the command line takes it back.
+#[cfg(feature = "view")]
+#[test]
+fn a_rerun_keeps_its_tile_width() {
+    use crate::lr_activity::args::LraMethod;
+    use crate::util::metadata::LraOptions;
+    let o = LraOptions {
+        tile_width: 12.5,
+        ..LraOptions::default()
+    };
+    let argv = o.argv(Some("r.pinto.json"), None, LraMethod::default(), &[]);
+    assert!(argv.iter().any(|a| a == "--tile-width=12.5"), "{argv:?}");
+    let plain = LraOptions::default().argv(Some("r.pinto.json"), None, LraMethod::default(), &[]);
+    assert!(
+        !plain.iter().any(|a| a.starts_with("--tile-width")),
+        "{plain:?}"
+    );
+    use clap::Parser;
+    let cli = crate::Cli::try_parse_from([
+        "pinto",
+        "lra",
+        "--from",
+        "r.pinto.json",
+        "--tile-width",
+        "12.5",
+    ])
+    .unwrap();
+    let crate::Commands::Lra(args) = cli.commands else {
+        panic!("an lra command")
+    };
+    assert_eq!(args.args.input.tile_width, 12.5);
+    // a width of 0 or less cuts no tiles
+    assert!(crate::Cli::try_parse_from(["pinto", "lra", "--tile-width", "0"]).is_err());
 }

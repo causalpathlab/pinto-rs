@@ -193,7 +193,7 @@ fn build_tissue(
     let community_pairs = super::link_community_scope::community_pairs_of_run(inp)?;
     let topts = TissueOpts {
         scales: k.scales.to_vec(),
-        tile: k.tile,
+        tile: inp.settings.tile_width,
         folds: k.folds,
         seed: inp.settings.seed,
         ..TissueOpts::default()
@@ -342,14 +342,15 @@ fn keep_shard(prep: &mut Prepared, s: shard::Shard) {
 
 /// Record lra's outputs and the settings in the run's manifest, each path
 /// absolute ([`crate::lr_activity::recorded`]): the fixed ones, with the
-/// `--abf-prior-scale` the run used.
+/// `--abf-prior-scale` and `--tile-width` the run used.
 pub(super) fn record(
     manifest: &Path,
-    abf_prior_scale: f64,
+    (abf_prior_scale, tile): (f64, f64),
     set: impl FnOnce(&mut crate::util::metadata::LraFiles) + Send + 'static,
 ) -> anyhow::Result<()> {
     let settings = Internals {
         abf_prior_scale,
+        tile,
         ..INTERNALS
     };
     crate::util::metadata::PintoMetadata::backfill(manifest, move |m| {
@@ -561,14 +562,18 @@ fn record_tables(
             .reference_record
             .as_deref()
             .map(crate::lr_activity::recorded);
-        self::record(&record.manifest, record.abf_prior_scale, |o| {
-            o.table = Some(table);
-            o.thresholds = Some(thresholds);
-            o.celltype = celltype;
-            o.null = null;
-            o.record_options(options);
-            o.reference = reference;
-        })
+        self::record(
+            &record.manifest,
+            (record.abf_prior_scale, record.options.tile_width),
+            |o| {
+                o.table = Some(table);
+                o.thresholds = Some(thresholds);
+                o.celltype = celltype;
+                o.null = null;
+                o.record_options(options);
+                o.reference = reference;
+            },
+        )
     } else {
         let entry = crate::util::metadata::LraSubset {
             only: only::canonical(only),
@@ -580,9 +585,11 @@ fn record_tables(
             null,
             options: Some(options),
         };
-        self::record(&record.manifest, record.abf_prior_scale, |o| {
-            o.record_subset(entry)
-        })
+        self::record(
+            &record.manifest,
+            (record.abf_prior_scale, record.options.tile_width),
+            |o| o.record_subset(entry),
+        )
     }
 }
 
@@ -1180,6 +1187,7 @@ pub(super) fn run_grid(
         manifest: std::path::absolute(a.manifest).unwrap_or_else(|_| a.manifest.to_path_buf()),
         from_run: a.from_run,
         abf_prior_scale: a.abf_prior_scale,
+        tile_width: a.tile_width,
         plant_region: a.plant_region.map(str::to_string),
         reference_provenance: reference_data
             .as_ref()
@@ -1347,6 +1355,7 @@ fn finish_sim(
         shard::SimFinish::Grid {
             manifest,
             abf_prior_scale,
+            tile_width,
             plant_region,
             reference_provenance,
             ..
@@ -1365,7 +1374,9 @@ fn finish_sim(
                 None => {}
             }
             let table = crate::lr_activity::recorded(Path::new(&path));
-            record(manifest, *abf_prior_scale, |o| o.simulate = Some(table))?;
+            record(manifest, (*abf_prior_scale, *tile_width), |o| {
+                o.simulate = Some(table)
+            })?;
             crate::util::staging::say(output::sim_summary(&rows, plant_region));
             crate::util::staging::say(format!(
                 "lra-simulate: wrote {} runs to {}",

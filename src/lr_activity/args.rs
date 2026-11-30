@@ -141,6 +141,22 @@ pub struct LraInputArgs {
     pub abf_prior_scale: f64,
 
     #[arg(
+        long,
+        default_value_t = crate::lr_activity::ligand_effect::TILE_WIDTH,
+        value_parser = positive_scale,
+        help_heading = "Input",
+        help = "Side of the tiles lra cross-fits and clusters by, in contact lengths",
+        long_help = "The side of the square tiles each section is cut into, in contact\n\
+                     lengths (default 25): the nuisance models are cross-fitted on whole\n\
+                     tiles dealt to folds, the standard errors cluster by tile and the\n\
+                     jackknife deletes one tile at a time. A tissue too small for 8 tiles\n\
+                     in each fold narrows them. Narrower tiles give more clusters and\n\
+                     tighter SEs, but tiles narrower than the residuals' spatial\n\
+                     correlation leave SEs too small; check with `pinto lra simulate`."
+    )]
+    pub tile_width: f64,
+
+    #[arg(
         long = "knn-spatial",
         short = 'k',
         default_value_t = 5,

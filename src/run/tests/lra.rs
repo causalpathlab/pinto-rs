@@ -204,6 +204,13 @@ fn a_simulate_call_becomes_its_command_line() {
         "{argv:?}"
     );
     checked(&cli(), &argv).unwrap();
+    // The tile width passes through as given, so a power check cuts the
+    // tissue as the run it checks.
+    let a: LraSimulateToolArgs =
+        crate::mcp::parse(json!({"run": "r", "tile_width": 12.5})).unwrap();
+    let argv = lra_simulate_argv(&a, Some("/p/r.pinto.json"), "/p/out");
+    assert!(argv.iter().any(|w| w == "--tile-width=12.5"), "{argv:?}");
+    checked(&cli(), &argv).unwrap();
     // A region benchmark on data no reference names.
     let a: LraSimulateToolArgs = crate::mcp::parse(json!({
         "run": "r", "lr_pairs": "/p/pairs.tsv", "targets": ["/p/t.tsv"],

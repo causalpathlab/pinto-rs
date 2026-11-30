@@ -138,6 +138,9 @@ impl crate::util::metadata::LraOptions {
         if self.abf_prior_scale != d.abf_prior_scale {
             flag("--abf-prior-scale", self.abf_prior_scale.to_string());
         }
+        if self.tile_width != d.tile_width {
+            flag("--tile-width", self.tile_width.to_string());
+        }
         if self.species != d.species {
             flag("--species", self.species.clone());
         }

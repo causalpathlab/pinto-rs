@@ -198,7 +198,10 @@ fn a_subset_is_recorded_apart_from_the_full_table() {
     .unwrap();
     record(
         &manifest,
-        crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
+        (
+            crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
+            crate::lr_activity::ligand_effect::TILE_WIDTH,
+        ),
         |o| {
             o.table = Some("/r/run.lra.parquet".into());
             o.options = Some(LraOptions::default());
@@ -207,20 +210,29 @@ fn a_subset_is_recorded_apart_from_the_full_table() {
     .unwrap();
     record(
         &manifest,
-        crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
+        (
+            crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
+            crate::lr_activity::ligand_effect::TILE_WIDTH,
+        ),
         |o| o.record_subset(subset("/r/run.lra.only-liga1.parquet", 2)),
     )
     .unwrap();
     record(
         &manifest,
-        crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
+        (
+            crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
+            crate::lr_activity::ligand_effect::TILE_WIDTH,
+        ),
         |o| o.record_subset(subset("/r/run.lra.only-reca44.parquet", 1)),
     )
     .unwrap();
     // The same subset again replaces its entry.
     record(
         &manifest,
-        crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
+        (
+            crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
+            crate::lr_activity::ligand_effect::TILE_WIDTH,
+        ),
         |o| o.record_subset(subset("/r/run.lra.only-liga1.parquet", 3)),
     )
     .unwrap();

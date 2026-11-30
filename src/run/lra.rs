@@ -65,6 +65,8 @@ macro_rules! lra_tool_args {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub abf_prior_scale: Option<f64>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub tile_width: Option<f64>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
             pub max_threads: Option<usize>,
             #[serde(default, skip_serializing)]
             pub atomic_outputs: Option<bool>,
@@ -86,6 +88,7 @@ macro_rules! lra_tool_args {
                     region: self.region.as_deref(),
                     region_jackknife: self.region_jackknife.as_deref(),
                     abf_prior_scale: self.abf_prior_scale,
+                    tile_width: self.tile_width,
                     max_threads: self.max_threads,
                     atomic_outputs: self.atomic_outputs,
                 }
@@ -208,6 +211,7 @@ impl LraToolArgs {
             region: self.region.as_ref().map(shown),
             region_jackknife: self.region_jackknife.clone().unwrap_or(d.region_jackknife),
             abf_prior_scale: self.abf_prior_scale.unwrap_or(d.abf_prior_scale),
+            tile_width: self.tile_width.unwrap_or(d.tile_width),
             link_community: self.link_community,
             marginal_permutations: self.marginal_baselines.then(|| {
                 self.marginal_permutations
@@ -361,6 +365,7 @@ struct Input<'a> {
     region: Option<&'a str>,
     region_jackknife: Option<&'a str>,
     abf_prior_scale: Option<f64>,
+    tile_width: Option<f64>,
     max_threads: Option<usize>,
     atomic_outputs: Option<bool>,
 }
@@ -441,6 +446,9 @@ impl Input<'_> {
         if let Some(s) = self.abf_prior_scale {
             argv.push(flag_value("--abf-prior-scale", s));
         }
+        if let Some(w) = self.tile_width {
+            argv.push(flag_value("--tile-width", w));
+        }
         argv.extend(shared_flags(self.max_threads, self.atomic_outputs));
         argv
     }
@@ -477,6 +485,9 @@ impl Input<'_> {
         }
         if let Some(s) = self.abf_prior_scale {
             args["abf_prior_scale"] = s.into();
+        }
+        if let Some(w) = self.tile_width {
+            args["tile_width"] = w.into();
         }
         args
     }
@@ -534,6 +545,7 @@ pub(super) fn lra_argv(
         region: None,
         region_jackknife: d.region_jackknife,
         abf_prior_scale: d.abf_prior_scale,
+        tile_width: d.tile_width,
         marginal_permutations: None,
         ..a.asked_options()
     };

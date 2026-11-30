@@ -450,7 +450,12 @@ row is left out of the averages in turn (no refit), and each replicate is the
 whole estimate as reported, every exposure threshold's estimate and the
 threshold average with its weights recomputed, so the SE is that of the
 averaged estimate itself; its df is the tiles the variance rests on less one.
-Since 0.17.5 this jackknife SE is all of it: the between-choice term of
+The tiles are squares `--tile-width` contact lengths on a side (default 25,
+narrowed until each of the 5 cross-fitting folds holds 8): the folds deal out
+whole tiles, the SEs cluster by them, and the null draws shuffle within them.
+Narrower tiles give more clusters and tighter SEs, but tiles narrower than the
+residuals' spatial correlation leave SEs too small; check a width with
+`pinto lra simulate` before using it. Since 0.17.5 this jackknife SE is all of it: the between-choice term of
 Rubin's rules and the spread between thresholds that 0.17.4 added are not,
 since every replicate recomputes every choice and threshold. The headline's
 contrasts (`effect_dr_contrast`, `effect_dr_vs_rest`) take the same

@@ -145,8 +145,8 @@ const LOG_TARGET: &str = module_path!();
 
 /// The choices of the contact-effect analysis, each recorded in the
 /// manifest (`outputs.lra.settings`) beside the table it made. All are
-/// fixed but `abf_prior_scale`, which `--abf-prior-scale` sets; the
-/// manifest records the value the run used.
+/// fixed but `abf_prior_scale` and `tile`, which `--abf-prior-scale` and
+/// `--tile-width` set; the manifest records the values the run used.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Internals {
     /// Shares of a receiver identity bin detecting the receptor for its
@@ -171,7 +171,9 @@ pub struct Internals {
     pub min_targets: usize,
     /// Length scales of the regional confounder smooth, in contact lengths.
     pub scales: [f64; 2],
-    /// Tile width for cross-fitting folds and variance clusters.
+    /// Tile width for cross-fitting folds and variance clusters, in contact
+    /// lengths: `--tile-width`, recorded as the run asked for it
+    /// ([`TILE_WIDTH`] by default).
     pub tile: f64,
     pub folds: usize,
 }
@@ -187,9 +189,13 @@ pub const INTERNALS: Internals = Internals {
     identity_bits: 6,
     min_targets: 5,
     scales: [8.0, 32.0],
-    tile: 25.0,
+    tile: TILE_WIDTH,
     folds: 5,
 };
+
+/// `--tile-width`'s default: the side of the square tiles each section is
+/// cut into, in contact lengths, before a small tissue narrows them.
+pub const TILE_WIDTH: f64 = 25.0;
 
 /// What the user chose, and where the run records itself.
 pub struct Settings<'a> {
@@ -219,6 +225,8 @@ pub struct Settings<'a> {
     pub region_jackknife: RegionJackknife,
     /// `--abf-prior-scale` ([`options::ABF_PRIOR_SCALE`] by default).
     pub abf_prior_scale: f64,
+    /// `--tile-width` ([`TILE_WIDTH`] by default).
+    pub tile_width: f64,
     /// `--marginal-baselines`: the permutations of each co-expression
     /// baseline (`--marginal-permutations`); `None` without the flag, and
     /// always for `lra-simulate`, which scores its own.
@@ -256,6 +264,7 @@ impl Settings<'_> {
             region: self.region.map(abs),
             region_jackknife: value_name(&self.region_jackknife),
             abf_prior_scale: self.abf_prior_scale,
+            tile_width: self.tile_width,
             marginal_baselines: None,
             marginal_permutations: self.marginal,
             null_permutations: (self.null_permutations > 0).then_some(self.null_permutations),

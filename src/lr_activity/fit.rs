@@ -684,6 +684,7 @@ fn contact_effect(args: &SrtLrActivityArgs, input: &LraInput, out: &str) -> anyh
             reference_data_labels: None,
             region_jackknife: args.input.region_jackknife,
             abf_prior_scale: args.input.abf_prior_scale,
+            tile_width: args.input.tile_width,
             marginal: args
                 .marginal_baselines
                 .then_some(args.marginal_permutations),
@@ -792,6 +793,7 @@ pub fn fit_lra_simulate(args: &LraSimulateArgs) -> anyhow::Result<()> {
             reference_data_labels: args.reference_data_labels.as_deref(),
             region_jackknife: args.input.region_jackknife,
             abf_prior_scale: args.input.abf_prior_scale,
+            tile_width: args.input.tile_width,
             marginal: None,
             null_permutations: 0,
             memory_budget,
