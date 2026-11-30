@@ -123,6 +123,7 @@ mod response;
 mod rows;
 pub mod shard;
 pub mod simulate;
+pub mod stratified;
 mod targets;
 mod thresholds;
 mod timing;
@@ -203,6 +204,7 @@ pub const TILE_WIDTH: f64 = 25.0;
 pub const MIN_TILE_WIDTH: f64 = 3.0;
 
 /// What the user chose, and where the run records itself.
+#[derive(Clone)]
 pub struct Settings<'a> {
     pub out: &'a str,
     /// The manifest the outputs are recorded in, and whether it is the
