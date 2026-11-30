@@ -604,6 +604,11 @@ fn write_tables(
     let q_scope = super::link_community_scope::q_scope(only, n_pairs, record.n_all, link_community);
     output::write_effects(&path, rows, &q_scope, celltype.is_some())?;
     output::write_thresholds(&curve_path, rows)?;
+    // an older run's curve table beside the table no longer matches it
+    match std::fs::remove_file(output::curve_beside(&path)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
     let celltype_path = output::celltype_beside(&path);
     if let Some(table) = celltype {
         output::write_celltype(&celltype_path, table)?;

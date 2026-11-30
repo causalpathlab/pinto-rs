@@ -1,24 +1,24 @@
 //! One pair across exposure thresholds: each estimand fitted at each, then
 //! averaged by its own evidence.
 
-use super::averaging::{abf_average, abf_summary};
+use super::averaging::{abf_average, abf_summary, average_by};
 use super::curve::curve_taus;
 use super::dose::Exposure;
 use super::effects::{combine_scopes, effects_on, LevelEffects, ScopeEffects, Sensitivity};
 use super::fits::{Rows, ThresholdFits};
 use super::inference::Estimate;
-use super::jackknife::{EstimatorJackknife, Replicates, ESTIMATORS};
+use super::jackknife::{EstimatorJackknife, Replicates, DR, ESTIMATORS, OUTCOME};
 use super::options::EffectOpts;
 use super::overlap::FoldStarts;
 use super::response::Response;
 use super::timing;
 use rayon::prelude::*;
 
-/// Every estimand of a pair averaged over its exposure thresholds
 /// One threshold fitted: its `tau`, the effect there and that effect's
 /// cluster sums.
 pub type ThresholdPoint = (f64, Estimate, Vec<f64>);
 
+/// Every estimand of a pair averaged over its exposure thresholds
 /// ([`over_thresholds`]).
 pub struct ThresholdAverage {
     pub scopes: Vec<ScopeEffects>,
@@ -228,10 +228,22 @@ fn jackknife_scopes(
     }
     (0..at_tau[0].len())
         .map(|s| {
+            let of = |j: usize| -> (Vec<Estimate>, Vec<&[f64]>) {
+                let parts = at_tau.iter().map(|a| ESTIMATORS[j](&a[s])).collect();
+                let r = reps.iter().map(|r| r[s].0[j].as_slice()).collect();
+                (parts, r)
+            };
+            // the outcome regression averaged by the doubly robust effect's
+            // weights, replicate by replicate, as its estimate is
+            let (dr_parts, dr_reps) = of(DR);
             let se_df = std::array::from_fn(|j| {
-                let parts: Vec<Estimate> = at_tau.iter().map(|a| ESTIMATORS[j](&a[s])).collect();
-                let r: Vec<&[f64]> = reps.iter().map(|r| r[s].0[j].as_slice()).collect();
-                EstimatorJackknife::of_average(&parts, &r, prior_scale)
+                let (parts, r) = of(j);
+                let by = if j == OUTCOME {
+                    (&dr_parts[..], &dr_reps[..])
+                } else {
+                    (&parts[..], &r[..])
+                };
+                EstimatorJackknife::of_average_by((&parts, &r), by, prior_scale)
             });
             EstimatorJackknife {
                 se_df,
@@ -253,9 +265,13 @@ fn average_scopes(
         .map(|s| {
             let parts: Vec<ScopeEffects> = at_tau.iter().map(|a| a[s]).collect();
             let competent: Vec<Estimate> = parts.iter().map(|p| p.competent).collect();
+            let outcome: Vec<Estimate> = parts.iter().map(|p| p.outcome).collect();
             ScopeEffects {
                 near_determined: parts[0].near_determined,
                 abf: abf_summary(&competent, grid, prior_scale),
+                // the outcome regression, the headline, by the doubly robust
+                // effect's weights: it takes no threshold for its own large z
+                outcome: average_by(&outcome, &competent, prior_scale),
                 ..ScopeEffects::zip_with(&parts, |p| abf_average(p, prior_scale))
             }
         })

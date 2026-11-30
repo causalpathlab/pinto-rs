@@ -1,11 +1,10 @@
 //! Writing the `lra` and `lra-simulate` tables.
 
-use super::columns::{f32s, Columns};
+use super::columns::Columns;
 use crate::lr_activity::ligand_effect::baselines::{Baselines, CellTypeTest, TypeLabels, TypePair};
 use crate::lr_activity::ligand_effect::null_draws::NullRow;
 use crate::lr_activity::ligand_effect::rows::{CurvePoint, EffectRow, Moments};
 use crate::lr_activity::ligand_effect::simulate::{RegionRead, SimRow, COMPARED};
-use legume_numeric::matrix::parquet::{write_named_table, Column};
 
 /// The `q_scope` of a table of every pair. The column (named when tables
 /// carried BH q-values) names the pairs co-expression's local fdr is fitted
@@ -166,39 +165,28 @@ pub fn write_thresholds(path: &str, rows: &[EffectRow]) -> anyhow::Result<()> {
         .iter()
         .flat_map(|r| r.curve.iter().map(move |p| (r, p)))
         .collect();
-    let s = |f: fn(&EffectRow) -> &str| -> Vec<Box<str>> {
-        pts.iter().map(|(r, _)| f(r).into()).collect()
-    };
-    let g = |f: fn(&CurvePoint) -> f64| f32s(&pts, |(_, p)| f(p));
-    let (ligand, receptor) = (s(|r| &r.ligand), s(|r| &r.receptor));
-    let cols = [
-        ("tau", g(|p| p.tau)),
-        ("quantile", g(|p| p.quantile)),
-        ("effect_outcome", g(|p| p.outcome.theta)),
-        ("effect_outcome_se", g(|p| p.outcome.se)),
-        ("effect_outcome_df", g(|p| p.outcome.df)),
-        ("effect_outcome_p", g(|p| p.outcome.p())),
-        ("effect_outcome_lo", g(|p| p.outcome.interval().0)),
-        ("effect_outcome_hi", g(|p| p.outcome.interval().1)),
-        ("effect_dr", g(|p| p.effect.theta)),
-        ("effect_dr_se", g(|p| p.effect.se)),
-        ("effect_dr_df", g(|p| p.effect.df)),
-        ("effect_dr_p", g(|p| p.effect.p())),
-        ("effect_dr_lo", g(|p| p.lo)),
-        ("effect_dr_hi", g(|p| p.hi)),
-        ("band_lo", g(|p| p.band_lo)),
-        ("band_hi", g(|p| p.band_hi)),
-    ];
-    let mut table = vec![
-        ("ligand".into(), Column::Str(&ligand)),
-        ("receptor".into(), Column::Str(&receptor)),
-    ];
-    table.extend(
-        cols.iter()
-            .map(|(n, v)| (n.to_string().into(), Column::F32(v))),
-    );
-    let names: Vec<Box<str>> = (0..pts.len()).map(|i| i.to_string().into()).collect();
-    write_named_table(path, "row", &names, &table)
+    // the p columns doubles, as the contact-effect table's: a float would
+    // round a p below its smallest to 0
+    Columns::new(&pts)
+        .s("ligand", |(r, _)| &r.ligand)
+        .s("receptor", |(r, _)| &r.receptor)
+        .f("tau", |(_, p)| p.tau)
+        .f("quantile", |(_, p)| p.quantile)
+        .f("effect_outcome", |(_, p)| p.outcome.theta)
+        .f("effect_outcome_se", |(_, p)| p.outcome.se)
+        .f("effect_outcome_df", |(_, p)| p.outcome.df)
+        .d("effect_outcome_p", |(_, p)| p.outcome.p())
+        .f("effect_outcome_lo", |(_, p)| p.outcome.interval().0)
+        .f("effect_outcome_hi", |(_, p)| p.outcome.interval().1)
+        .f("effect_dr", |(_, p)| p.effect.theta)
+        .f("effect_dr_se", |(_, p)| p.effect.se)
+        .f("effect_dr_df", |(_, p)| p.effect.df)
+        .d("effect_dr_p", |(_, p)| p.effect.p())
+        .f("effect_dr_lo", |(_, p)| p.lo)
+        .f("effect_dr_hi", |(_, p)| p.hi)
+        .f("band_lo", |(_, p)| p.band_lo)
+        .f("band_hi", |(_, p)| p.band_hi)
+        .write(path)
 }
 
 /// One row of `{out}.lra.celltype.parquet`: a pair's tested sender type ×

@@ -82,12 +82,12 @@ pub fn console_summary(rows: &[EffectRow], path: &str, power_check: Option<&str>
         })
         .collect();
     if !top.is_empty() {
-        out += &format!(
-            "  smallest p (outcome regression): {}\n",
-            top[..top.len().min(3)].join("; ")
-        );
+        let first = "  smallest p (outcome regression): ";
+        out += &format!("{first}{}\n", top[..top.len().min(3)].join("; "));
         if top.len() > 3 {
-            out += &format!("              {}\n", top[3..].join("; "));
+            // the rest under the first
+            let under = " ".repeat(first.len());
+            out += &format!("{under}{}\n", top[3..].join("; "));
         }
     }
     out += &format!("  table: {path} (warnings say why a pair has no estimate)");

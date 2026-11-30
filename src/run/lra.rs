@@ -619,7 +619,17 @@ pub(super) fn lra_simulate_argv(
 /// Whether every output of a step is there and no job holds it: a finished
 /// step, whose reply is read rather than run again.
 fn finished(cx: &Call, made: &[PathBuf]) -> bool {
-    made.iter().all(|p| p.is_file()) && cx.ensure_free(made).is_ok()
+    made.iter().all(|p| made_already(p)) && cx.ensure_free(made).is_ok()
+}
+
+/// Whether `path` is there, or, for a thresholds table, the curve table a
+/// run before 0.17.31 wrote in its place.
+fn made_already(path: &Path) -> bool {
+    let name = path.to_string_lossy();
+    path.is_file()
+        || name
+            .strip_suffix(".thresholds.parquet")
+            .is_some_and(|stem| Path::new(&format!("{stem}.curve.parquet")).is_file())
 }
 
 /// The reply from the tables a finished run left at `made`, read, not run
@@ -1297,9 +1307,9 @@ pub(super) fn comparison_summary(runs: &[output::SimRun], planted: Option<&str>)
                     adjusted effect (doubly robust); marginal the correlation of response and contact ligand; \
                     unadj the difference in mean response, exposed minus unexposed, with no adjustment; ipw the effect by overlap weights alone; outcome by the outcome regression alone (each with its delete-one-tile jackknife SE); \
                     celltype, moran, contact and coexpr the co-expression baselines (CellPhoneDB/CellChat, SpatialDM, \
-                    NICHES/COMMOT, lra's log odds). Trust lra here when dr keeps type I \
-                    near 0.05 under the confounded nulls and has power at the effect sizes \
-                    that matter.",
+                    NICHES/COMMOT, lra's log odds). Trust lra's headline, the outcome regression, \
+                    here when outcome keeps type I near 0.05 under the confounded nulls and \
+                    has power at the effect sizes that matter; dr beside it the same.",
     })
 }
 

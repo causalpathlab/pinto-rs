@@ -438,8 +438,12 @@ of unexposed ones, every receiver weighted 1 and nothing adjusted for), each wit
 (overlap weights alone) with `_se`, `_lo` and `_hi`, an interval no control
 guards, so not a test of the pair. The outcome regression can target a
 different contrast when exposure is misclassified. `effect_unadj`, `effect_ipw` and `effect_outcome`
-also carry `_df` and `_p` (two-sided, t reference), and are averaged over
-exposure thresholds as the headline is, each by its own evidence. Each of the
+also carry `_df` and `_p` (two-sided, t reference). `effect_outcome` is
+averaged over the exposure thresholds by `effect_dr`'s evidence (since
+0.17.31; before, by its own), its jackknife replicates alike, so it takes no
+threshold for its own large z; `effect_unadj` and `effect_ipw` are each
+averaged by their own, leaning to their largest z. The negative controls
+guard `effect_dr` alone. Each of the
 four estimators (`effect_dr`, `effect_ipw`, `effect_outcome`,
 `effect_unadj`) has its SE from a delete-one-tile jackknife, on every row
 (pooled, section, cell type; a region row's headline keeps the region

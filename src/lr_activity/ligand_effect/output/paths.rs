@@ -8,8 +8,8 @@ pub fn thresholds_beside(table: &str) -> String {
 }
 
 /// [`thresholds_beside`] as runs before 0.17.31 named it,
-/// `{table without .parquet}.curve.parquet`: read, never written.
-#[cfg(feature = "view")]
+/// `{table without .parquet}.curve.parquet`: read, never written (and
+/// removed when its table is written again).
 pub fn curve_beside(table: &str) -> String {
     beside(table, "curve")
 }

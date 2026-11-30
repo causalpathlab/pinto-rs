@@ -158,10 +158,26 @@ pub fn abf_summary(parts: &[Estimate], taus: &[f64], prior_scale: f64) -> AbfSum
 /// the largest z: its null is not the t reference's, which is why a finding also
 /// has to exceed the negative control averaged the same way.
 pub fn abf_average(parts: &[Estimate], prior_scale: f64) -> Estimate {
-    let (weights, _) = abf_weights(parts, prior_scale);
-    if weights.is_empty() {
+    average_by(parts, parts, prior_scale)
+}
+
+/// `parts` averaged over the thresholds by the posterior weights `by`'s
+/// estimates at the same thresholds give ([`abf_average`] when `by` is
+/// `parts`): the outcome regression by the doubly robust effect's, so it
+/// takes no threshold for its own large z.
+pub fn average_by(parts: &[Estimate], by: &[Estimate], prior_scale: f64) -> Estimate {
+    // `by`'s weights on the thresholds where `parts` has an estimate,
+    // renormalized: never `parts`' own
+    let (weights, _) = abf_weights(by, prior_scale);
+    let weights: Vec<(usize, f64)> = weights
+        .into_iter()
+        .filter(|&(k, _)| usable(&parts[k]))
+        .collect();
+    let total: f64 = weights.iter().map(|w| w.1).sum();
+    if weights.is_empty() || total <= 0.0 {
         return combine(parts);
     }
+    let weights: Vec<(usize, f64)> = weights.into_iter().map(|(k, w)| (k, w / total)).collect();
     if let [(k, _)] = weights[..] {
         return parts[k];
     }

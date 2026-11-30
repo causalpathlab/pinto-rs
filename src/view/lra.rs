@@ -73,8 +73,8 @@ pub struct Filter {
     /// Genes: each word must be in the ligand's or the receptor's name.
     pub search: String,
     pub sort: Sort,
-    /// The estimate the list shows and sorts by (the headline, DR, unless
-    /// asked).
+    /// The estimate the list shows and sorts by (the headline, the outcome
+    /// regression, unless asked).
     pub estimator: Estimator,
 }
 
@@ -839,18 +839,33 @@ impl LraView {
         let table = self.table();
         let i = self.selected?;
         let row = &table.rows[i];
-        // by the estimate the list shows, its average over thresholds marked
-        let estimator = self.filter.estimator;
+        // by the estimate the list shows, its average over thresholds marked;
+        // the doubly robust one where the table holds no other (an older
+        // run's curve table, or IPW), said in the title
+        let chosen = self.filter.estimator;
+        let raw = table.curve(i);
+        let holds = |e: Estimator| raw.iter().any(|p| p.by(e).effect.is_finite());
+        let estimator = if holds(chosen) || !holds(Estimator::Dr) {
+            chosen
+        } else {
+            Estimator::Dr
+        };
         let mut title = format!(
             "{}:{}  threshold-response, {}",
             row.ligand,
             row.receptor,
             super::value_name(&estimator)
         );
+        if estimator != chosen {
+            title.push_str(&format!(
+                "  (the table holds no {} curve)",
+                super::value_name(&chosen)
+            ));
+        }
         if table.subset_fitted() {
             title.push_str("  (subset)");
         }
-        let points: Vec<CurveRow> = table.curve(i).iter().map(|p| p.by(estimator)).collect();
+        let points: Vec<CurveRow> = raw.iter().map(|p| p.by(estimator)).collect();
         Some(Curve {
             title,
             points: points.into(),
