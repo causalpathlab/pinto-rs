@@ -21,12 +21,28 @@
 //! co-variation the reference data's. Both potential outcomes read the one
 //! `z[i,g]`, so they differ by the effect alone. A gene the reference data
 //! does not have keeps the Poisson log-normal draw.
+//!
+//! The shares of a program gene's log-mean variance beyond the cell type
+//! (`effect_pve`, `response_field_pve`, and the noise they leave) are of
+//! `V`, the reference cells' log-mean variance within their cell groups
+//! ([`ReferenceProgramGenes::log_mean_variance_within`]), not of 1: the
+//! effect explains `effect_pve · V`, and the noise is each group's own
+//! mixture, tempered by data-beans to keep the noise's share of its
+//! log-mean spread ([`mixture_keeping`]), as in `pinto sim new
+//! --reference-data`: the within-group spread is counted once. Log-mean
+//! noise, iid per receiver and gene and rescaled within identity bins,
+//! takes the noise only where `V` is 0, the mixtures then having no
+//! spread to carry it. The effect is one coefficient on every program gene,
+//! so a gene the reference data lacks takes its shares of the same `V`; a
+//! reference whose groups show no spread beyond Poisson (`V` = 0) leaves
+//! them shares of 1, and says so.
 
 use crate::simulate::reference_data::{
-    copula_latent, count_at_quantile, fit_reference_data, FittedReferenceData, MIN_CELL_GROUPS,
+    copula_latent, count_at_quantile, fit_reference_data, mixture_keeping,
+    within_type_log_mean_variance, FittedReferenceData, MIN_CELL_GROUPS,
 };
 use crate::util::common::HashMap;
-use data_beans::sim::copula::mixture::Prepared as CountDistribution;
+use data_beans::sim::copula::mixture::{PoissonMixture, Prepared as CountDistribution};
 use nalgebra::{DMatrix, DVector};
 
 /// The reference data, fitted, kept for the program genes alone.
@@ -41,31 +57,38 @@ pub struct ReferenceProgramGenes {
     pub content_fingerprint: String,
     /// Each kept gene's position here, by the tissue's name for it.
     position_of_gene: HashMap<Box<str>, usize>,
-    /// `mean_count[k][j]`, `count_distribution[k][j]`: kept gene `j`'s mean
-    /// count and count distribution in cell group `k`.
+    /// `mean_count[k][j]`, `mixture[k][j]`: kept gene `j`'s mean count and
+    /// count distribution, a Poisson mixture, in cell group `k`.
     mean_count: Vec<Vec<f64>>,
-    count_distribution: Vec<Vec<CountDistribution>>,
+    mixture: Vec<Vec<PoissonMixture>>,
     /// Kept gene `j`'s row of the copula, when it is in it, and the copula's
     /// loadings (copula genes × rank) and each copula gene's own standard
     /// deviation.
     copula_row: Vec<Option<usize>>,
     copula_loadings: DMatrix<f32>,
     copula_gene_sd: DVector<f32>,
+    /// `V`: the reference cells' log-mean variance within their cell
+    /// groups, each group's `ln(1 + cv²)` of its mixture's rates
+    /// ([`crate::simulate::reference_data::within_type_log_mean_variance`]),
+    /// averaged over the kept genes at their mean counts and over the
+    /// receivers, each at its bin's cell group.
+    pub log_mean_variance_within: f64,
 }
 
 impl ReferenceProgramGenes {
     /// Fit the reference data at `path` (opened as pinto opens data) in the
     /// cell groups `labels` names, else [`MIN_CELL_GROUPS`] k-means groups,
     /// keeping the tissue's program genes `genes` it has, and match each of
-    /// the tissue's `n_bins` identity bins to a cell group by
-    /// `bin_mean_counts` (bins × `genes`, row-major).
+    /// the tissue's identity bins, of `receivers_by_bin` receivers each, to a
+    /// cell group by `bin_mean_counts` (bins × `genes`, row-major).
     pub fn fit(
         path: &str,
         labels: Option<&str>,
         genes: &[Box<str>],
         bin_mean_counts: &[f64],
-        n_bins: usize,
+        receivers_by_bin: &[usize],
     ) -> anyhow::Result<Self> {
+        let n_bins = receivers_by_bin.len();
         let FittedReferenceData {
             fit,
             n_cells,
@@ -104,11 +127,11 @@ impl ReferenceProgramGenes {
                     .collect()
             })
             .collect();
-        let count_distribution = cell_groups_used
+        let mixture: Vec<Vec<PoissonMixture>> = cell_groups_used
             .iter()
             .map(|&k| {
                 kept.iter()
-                    .map(|&(_, r)| fit.groups[k].marginals[r].prepare())
+                    .map(|&(_, r)| fit.groups[k].marginals[r].clone())
                     .collect()
             })
             .collect();
@@ -134,10 +157,27 @@ impl ReferenceProgramGenes {
                 kept.len()
             );
         }
-        let cell_group_of_bin = bin_profiles
+        let cell_group_of_bin: Vec<usize> = bin_profiles
             .iter()
             .map(|profile| most_correlated_profile(profile, &cell_group_profiles))
             .collect();
+        let n_receivers: usize = receivers_by_bin.iter().sum();
+        let receiver_share_by_bin: Vec<f64> = receivers_by_bin
+            .iter()
+            .map(|&n| n as f64 / n_receivers.max(1) as f64)
+            .collect();
+        let log_mean_variance_within = within_bins(
+            &cell_group_of_bin,
+            &receiver_share_by_bin,
+            &mean_count,
+            &mixture,
+        );
+        if log_mean_variance_within <= 0.0 {
+            log::warn!(
+                "--reference-data {path}: its cell groups show no log-mean spread beyond \
+                 Poisson over the program genes; effect_pve and the field stay shares of 1"
+            );
+        }
         let position_of_gene = kept
             .iter()
             .enumerate()
@@ -153,16 +193,17 @@ impl ReferenceProgramGenes {
             content_fingerprint,
             position_of_gene,
             mean_count,
-            count_distribution,
+            mixture,
             copula_row,
             copula_loadings: fit.copula.factor,
             copula_gene_sd: fit.copula.ridge_sd,
+            log_mean_variance_within,
         })
     }
 
     /// What a record says of it: its size and a fingerprint of its content
-    /// (never its path), its cell groups, each identity bin's, and how many
-    /// program genes it draws.
+    /// (never its path), its cell groups, each identity bin's, how many
+    /// program genes it draws, and the `V` their shares are of.
     pub fn provenance(&self) -> serde_json::Value {
         serde_json::json!({
             "n_cells": self.n_cells,
@@ -174,6 +215,7 @@ impl ReferenceProgramGenes {
                 .map(|&k| &self.cell_groups[k].0)
                 .collect::<Vec<_>>(),
             "program_genes_drawn": self.position_of_gene.len(),
+            "log_mean_variance_within": self.log_mean_variance_within,
         })
     }
 
@@ -205,11 +247,29 @@ impl ReferenceProgramGenes {
         )
     }
 
-    /// Gene `j`'s count at quantile `u` in bin `b`'s cell group, its counts
-    /// scaled to mean `mean`; `poisson(u, mean)` where the group never shows
-    /// the gene.
+    /// Each cell group's count distributions, its mixtures keeping `keep`
+    /// of their log-mean spread ([`mixture_keeping`]).
+    pub fn count_distributions_keeping(&self, keep: f64) -> CountDistributions {
+        CountDistributions(
+            self.mixture
+                .iter()
+                .map(|by_gene| {
+                    by_gene
+                        .iter()
+                        .map(|m| mixture_keeping(m, keep).0.prepare())
+                        .collect()
+                })
+                .collect(),
+        )
+    }
+
+    /// Gene `j`'s count at quantile `u` in bin `b`'s cell group, of count
+    /// distributions `distributions` ([`Self::count_distributions_keeping`]),
+    /// its counts scaled to mean `mean`; `poisson(u, mean)` where the group
+    /// never shows the gene.
     pub fn count_at_quantile(
         &self,
+        distributions: &CountDistributions,
         b: usize,
         j: usize,
         u: f64,
@@ -218,13 +278,38 @@ impl ReferenceProgramGenes {
     ) -> f64 {
         let k = self.cell_group_of_bin[b];
         count_at_quantile(
-            &self.count_distribution[k][j],
+            &distributions.0[k][j],
             self.mean_count[k][j],
             u,
             mean,
             poisson,
         )
     }
+}
+
+/// A run's count distributions of the kept genes, per cell group.
+pub struct CountDistributions(Vec<Vec<CountDistribution>>);
+
+/// The log-mean variance within cell groups of `mixture` (per group, per
+/// kept gene): each bin's group, at the bin's share of the receivers, its
+/// genes weighted by their mean count there, as `pinto sim new` weights
+/// its genes by mean count, so barely detected genes of huge cv² do not
+/// set it.
+fn within_bins(
+    cell_group_of_bin: &[usize],
+    receiver_share_by_bin: &[f64],
+    mean_count: &[Vec<f64>],
+    mixture: &[Vec<PoissonMixture>],
+) -> f64 {
+    cell_group_of_bin
+        .iter()
+        .zip(receiver_share_by_bin)
+        .map(|(&k, &share)| {
+            let by_mean: Vec<(usize, f64)> = mean_count[k].iter().copied().enumerate().collect();
+            let rate_cv2: Vec<f64> = mixture[k].iter().map(PoissonMixture::rate_cv2).collect();
+            share * within_type_log_mean_variance(&[rate_cv2], &[1.0], &by_mean)
+        })
+        .sum()
 }
 
 /// The position of the profile in `candidates` most correlated with

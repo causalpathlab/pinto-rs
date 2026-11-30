@@ -55,8 +55,8 @@ impl Sim {
     /// A simulation of `p` whose expression is the reference at `path`'s
     /// (grouped by `labels` when given; [`super::reference_data`]): the panel and
     /// the truth as without one, the genes the reference's, each state's
-    /// rates its group's, the nuisance a share of the reference's variance
-    /// between states, each state's markers its program.
+    /// rates its group's, every term rescaled to its share of the
+    /// reference's log-mean variance, each state's markers its program.
     pub fn from_reference_data(
         mut p: SimParams,
         geometries: &[Coords],
@@ -66,10 +66,15 @@ impl Sim {
         let sections = build_panel(&p, geometries);
         let truth = plant(&p, &sections);
         let spot_share_by_state = spot_share_by_state(&truth);
-        let reference_data =
-            ReferenceData::fit(path, labels, &spot_share_by_state, &truth.mixture, &p)?;
+        let reference_data = ReferenceData::fit(
+            path,
+            labels,
+            &spot_share_by_state,
+            &truth.mixture,
+            p.pve_noise(),
+        )?;
         p.n_genes = reference_data.n_genes();
-        p.log_rate_var = reference_data.log_count_variance;
+        p.log_rate_var = reference_data.log_mean_variance.total();
         let markers = reference_data.marker_genes_by_state(p.program_genes);
         let first_state_of_marker: Vec<Option<usize>> = (0..p.n_genes)
             .map(|g| (0..markers.len()).find(|&c| markers[c][g] > 0.0))
@@ -87,13 +92,25 @@ impl Sim {
             factor: vec![0; p.n_genes],
         };
         let nuisance = draw_nuisance(&p, truth.n_states());
-        let scaling = scaling(&p, &sections, &truth, &genes);
+        // every term at scale 1, the type term relative to each gene's level,
+        // until [`Self::rescale_terms_to_shares`]
+        let scaling = Scaling {
+            ty: reference_data
+                .log_mean_level
+                .iter()
+                .map(|&level| (level, 1.0))
+                .collect(),
+            donor: 1.0,
+            inter: 1.0,
+            section: 1.0,
+            noise: 1.0,
+        };
         // the depth coordinate: one standard normal per spot
         let depth = (0..sections.len())
             .map(|s| super::expression::normals(rng(p.seed, Stream::Depth, &[s]), sections[s].n()))
             .collect();
         let unconfounded_donors = p.unconfounded_donor_set();
-        Ok(Self {
+        let mut sim = Self {
             p,
             sections,
             truth,
@@ -103,7 +120,9 @@ impl Sim {
             depth,
             unconfounded_donors,
             reference_data: Some(reference_data),
-        })
+        };
+        sim.rescale_terms_to_shares();
+        Ok(sim)
     }
 
     /// Whether donor `d` carries a shift: the nuisance is on, `d` is not an
@@ -124,24 +143,26 @@ impl Sim {
     pub fn components(&self, s: usize, g: usize) -> Components {
         let (sc, nu, genes) = (&self.scaling, &self.nuisance, &self.genes);
         let d = self.sections[s].donor;
-        // the reference's rates are the type term, on the log scale (floored,
-        // so a term switched off is 0, not 0 · −∞); its noise is its own
+        let (shift, scale) = sc.ty[g];
+        // the reference's log rates (floored, so a state that never shows the
+        // gene sits at its detection limit, not −∞) around the gene's level
         if let Some(r) = &self.reference_data {
             return Components {
-                a: 0.0,
+                a: shift,
                 ty: r
                     .floored_mean_count_by_state
                     .iter()
-                    .map(|m| m[g].ln())
+                    .map(|m| scale * (m[g].ln() - shift))
                     .collect(),
                 inter: nu.inter[g].iter().map(|x| sc.inter * x[d]).collect(),
                 donor: sc.donor * nu.donor[g][d],
                 section: sc.section * nu.section[g][s],
-                // the reference data's spread is its own: no noise term
-                noise: Vec::new(),
+                noise: spot_noise(&self.p, s, g, self.sections[s].n())
+                    .into_iter()
+                    .map(|z| sc.noise * z)
+                    .collect(),
             };
         }
-        let (shift, scale) = sc.ty[g];
         Components {
             a: genes.a[g],
             ty: genes
@@ -219,9 +240,31 @@ impl Sim {
     /// Each term's variance alone, summed over `genes` at `weight`, over the
     /// total's.
     fn realized_pve_over(&self, genes: &[usize], weight: &[f64]) -> [f64; 5] {
+        let (alone, total, _) = self.term_variances_over(genes, weight);
+        alone.map(|v| if total > 0.0 { v / total } else { 0.0 })
+    }
+
+    /// Gene `g`'s log-mean variance within states its reference mixtures
+    /// carry ([`ReferenceData::mixture_log_mean_variance`]); 0 without
+    /// reference data.
+    pub(super) fn mixture_log_mean_variance(&self, g: usize) -> f64 {
+        self.reference_data
+            .as_ref()
+            .map_or(0.0, |r| r.mixture_log_mean_variance[g])
+    }
+
+    /// Over the spots, each term's variance alone (0 for a term the run
+    /// drops) and the variance with every term the run keeps, each averaged
+    /// over `genes` at `weight`; the noise's, under reference data, with
+    /// its mixtures' spread within states, the third value, so averaged.
+    pub(super) fn term_variances_over(
+        &self,
+        genes: &[usize],
+        weight: &[f64],
+    ) -> ([f64; 5], f64, f64) {
         let run = active(&self.p);
-        // per gene: each term's variance alone, and the total's
-        let per_gene: Vec<([f64; 5], f64)> = genes
+        // per gene: each term's variance alone, the total's, the mixtures'
+        let per_gene: Vec<([f64; 5], f64, f64)> = genes
             .par_iter()
             .zip(weight)
             .map(|(&g, &wg)| {
@@ -237,19 +280,27 @@ impl Sim {
                     mean_sd(&v).1.powi(2)
                 };
                 let only = |k: usize| -> Terms { std::array::from_fn(|j| j == k && run[j]) };
-                let alone = std::array::from_fn(|k| wg * var(only(k)));
-                (alone, wg * var(run))
+                let mut alone: [f64; 5] = std::array::from_fn(|k| wg * var(only(k)));
+                // under reference data the noise is the states' own mixtures,
+                // as kept, beside the log-mean noise
+                let mixture = self.mixture_log_mean_variance(g);
+                alone[Term::Noise as usize] += wg * mixture;
+                (alone, wg * (var(run) + mixture), wg * mixture)
             })
             .collect();
-        // pooled over genes: a term's variance summed, over the total's
-        let total: f64 = per_gene.iter().map(|t| t.1).sum();
-        std::array::from_fn(|k| {
-            if total > 0.0 {
-                per_gene.iter().map(|t| t.0[k]).sum::<f64>() / total
+        let weight_total: f64 = weight.iter().sum();
+        let mean = |sum: f64| {
+            if weight_total > 0.0 {
+                sum / weight_total
             } else {
                 0.0
             }
-        })
+        };
+        (
+            std::array::from_fn(|k| mean(per_gene.iter().map(|t| t.0[k]).sum())),
+            mean(per_gene.iter().map(|t| t.1).sum()),
+            mean(per_gene.iter().map(|t| t.2).sum()),
+        )
     }
 
     /// Counts of section `s` drawn from the reference `r`

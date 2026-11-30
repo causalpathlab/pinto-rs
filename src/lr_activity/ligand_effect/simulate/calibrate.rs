@@ -45,15 +45,21 @@ pub fn n_bins(tissue: &Tissue) -> usize {
         .map_or(0, |b| b + 1)
 }
 
+/// How many receivers each identity bin holds.
+pub fn receivers_by_bin(tissue: &Tissue) -> Vec<usize> {
+    let mut n = vec![0usize; n_bins(tissue)];
+    for &b in &tissue.identity_bin {
+        n[b] += 1;
+    }
+    n
+}
+
 /// Mean count / size factor of each gene (non-zeros by row) per identity
 /// bin: bins × genes, row-major.
 pub fn target_bin_means(tissue: &Tissue, genes: &[&[(u32, f32)]]) -> Vec<f64> {
-    let nb = n_bins(tissue);
     let ng = genes.len();
-    let mut cells = vec![0usize; nb];
-    for &b in &tissue.identity_bin {
-        cells[b] += 1;
-    }
+    let cells = receivers_by_bin(tissue);
+    let nb = cells.len();
     let mut out = vec![0.0; nb * ng];
     for (g, nz) in genes.iter().enumerate() {
         for &(r, x) in *nz {

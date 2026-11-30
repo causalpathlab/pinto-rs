@@ -22,6 +22,7 @@ pub mod field;
 pub mod panel;
 pub mod params;
 pub mod reference_data;
+mod reference_scaling;
 pub mod rng;
 pub mod run;
 pub mod sim;

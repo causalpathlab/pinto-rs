@@ -17,95 +17,40 @@
 //! in every scenario and a run with `nuisance_off` is its exact
 //! counterfactual.
 //!
-//! The NB quantile is computed here, not through data-beans, so a shared
-//! convention cannot cancel between the simulator and the methods it tests.
+//! The NB quantile is the exact inverse CDF, legume-numeric's, which no
+//! method under test calls.
 
 use super::params::SimParams;
 use super::rng::{rng, Stream};
+use legume_numeric::continuous_distribution::{
+    ContinuousDistributionSymmetricAboutZero, StandardNormalDistribution,
+};
+use legume_numeric::count_quantile::negative_binomial_exact_quantile;
 use rand_distr::{Distribution, StandardNormal};
-use special::{Beta, Error, Gamma};
 
 /// Standard normal CDF.
 pub fn phi(z: f64) -> f64 {
-    0.5 * (-z / std::f64::consts::SQRT_2).compl_error()
+    StandardNormalDistribution.cumulative_probability(z)
 }
 
-/// A negative binomial of mean `μ` and variance `μ + δμ²`, or Poisson when
-/// `δ = 0`.
-struct Marginal {
-    mu: f64,
-    /// `1/δ`, infinite for Poisson.
-    r: f64,
-}
-
-impl Marginal {
-    fn log_p0(&self) -> f64 {
-        if self.r.is_finite() {
-            self.r * (self.r / (self.r + self.mu)).ln()
-        } else {
-            -self.mu
-        }
-    }
-
-    /// `P(Y = k + 1) / P(Y = k)`.
-    fn ratio(&self, k: f64) -> f64 {
-        if self.r.is_finite() {
-            (k + self.r) / (k + 1.0) * self.mu / (self.r + self.mu)
-        } else {
-            self.mu / (k + 1.0)
-        }
-    }
-
-    /// `P(Y ≤ k)`: the regularized incomplete beta `I_{r/(r+μ)}(r, k + 1)`,
-    /// or `1 − P(k + 1, μ)` with the regularized lower incomplete gamma.
-    fn cdf(&self, k: u32) -> f64 {
-        let k1 = k as f64 + 1.0;
-        if self.r.is_finite() {
-            (self.r / (self.r + self.mu)).inc_beta(self.r, k1, self.r.ln_beta(k1))
-        } else {
-            1.0 - self.mu.inc_gamma(k1)
-        }
-    }
-}
-
-/// Smallest `y` with `P(Y ≤ y) ≥ u`. Sums the mass upward from 0 by its
-/// ratio recurrence while the mass at 0 is representable; past that (means
-/// of several hundred) it bisects on the exact CDF.
+/// Smallest `y` with `P(Y ≤ y) ≥ u` for the negative binomial of mean `μ`
+/// and variance `μ + δμ²` (Poisson when `δ = 0`): legume-numeric's exact
+/// quantile, `u` held within `[1e-12, 1 − 1e-12]`. A mean it refuses is 0
+/// when not a number; a negative binomial it refuses (a dispersion so
+/// large its upper quantiles pass `2^53`) draws the Poisson of that mean
+/// instead; a Poisson it refuses saturates at `u32::MAX`.
 pub fn nb_quantile(u: f64, mu: f64, dispersion: f64) -> u32 {
-    if mu <= 0.0 || u <= 0.0 {
-        return 0;
-    }
-    let m = Marginal {
-        mu,
-        r: if dispersion > 0.0 {
-            1.0 / dispersion
-        } else {
-            f64::INFINITY
-        },
+    let size = if dispersion > 0.0 {
+        1.0 / dispersion
+    } else {
+        f64::INFINITY
     };
-    // far past any quantile short of 1 − 1e-15
-    let cap = (mu * (1.0 + 50.0 * dispersion) + 50.0 * mu.sqrt() + 1000.0) as u32;
-    let log_p0 = m.log_p0();
-    if log_p0 > -600.0 {
-        let (mut pmf, mut k) = (log_p0.exp(), 0u32);
-        let mut cdf = pmf;
-        while cdf < u && k < cap {
-            pmf *= m.ratio(k as f64);
-            k += 1;
-            cdf += pmf;
-        }
-        return k;
+    match negative_binomial_exact_quantile(u, mu, size) {
+        Ok(y) => u32::try_from(y).unwrap_or(u32::MAX),
+        Err(_) if mu.is_nan() || mu <= 0.0 => 0,
+        Err(_) if size.is_finite() => nb_quantile(u, mu, 0.0),
+        Err(_) => u32::MAX,
     }
-    let (mut lo, mut hi) = (0u32, cap);
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        if m.cdf(mid) >= u {
-            hi = mid;
-        } else {
-            lo = mid + 1;
-        }
-    }
-    lo
 }
 
 /// The copula's factors over one section's spots.

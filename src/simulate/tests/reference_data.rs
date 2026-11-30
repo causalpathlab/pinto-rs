@@ -1,8 +1,8 @@
 //! Reference data: states take the reference's groups largest first,
-//! each state's rates are its group's, a spot's expected count is the
-//! mixture of its states' rates (exactly, with no nuisance), the drawn
-//! counts follow those means, the nuisance is a share of the reference's
-//! variance between states, and the parameters it replaces are refused.
+//! each state's rates are its group's, the drawn
+//! counts follow their means, every term explains exactly its share of the
+//! reference cells' total log-mean variance, and the parameters it
+//! replaces are refused.
 
 use super::*;
 use crate::simulate::panel::grid;
@@ -10,7 +10,7 @@ use crate::simulate::params::SimParams;
 use crate::simulate::sim::Sim;
 use rand::rngs::SmallRng;
 use rand::SeedableRng;
-use rand_distr::{Distribution, Poisson};
+use rand_distr::{Distribution, Gamma, Poisson};
 
 /// Groups of the fixture: sizes, largest first by index, and the genes each
 /// is high in.
@@ -22,6 +22,12 @@ const N_GENES: usize = SIZES.len() * GENES_PER_GROUP + 4;
 /// (mean 8) in genes `6k..6k+6` and low (0.5) elsewhere, with its labels
 /// file; their paths.
 fn fixture(dir: &std::path::Path) -> (String, String) {
+    fixture_spread(dir, None)
+}
+
+/// [`fixture`], each cell's rates gamma-distributed around those means at
+/// `shape` (`cv²` its inverse) when given, Poisson when not.
+fn fixture_spread(dir: &std::path::Path, shape: Option<f64>) -> (String, String) {
     let names: Vec<String> = (0..N_GENES).map(|g| format!("G{g}")).collect();
     let rows: Vec<&str> = names.iter().map(String::as_str).collect();
     let mut r = SmallRng::seed_from_u64(7);
@@ -30,9 +36,12 @@ fn fixture(dir: &std::path::Path) -> (String, String) {
         for _ in 0..n {
             for g in 0..N_GENES {
                 let high = g / GENES_PER_GROUP == k;
-                let y: f64 = Poisson::new(if high { 8.0 } else { 0.5 })
-                    .unwrap()
-                    .sample(&mut r);
+                let mean = if high { 8.0 } else { 0.5 };
+                let rate = match shape {
+                    Some(a) => mean * Gamma::new(a, 1.0 / a).unwrap().sample(&mut r),
+                    None => mean,
+                };
+                let y: f64 = Poisson::new(rate.max(1e-9)).unwrap().sample(&mut r);
                 if y > 0.0 {
                     triplets.push((g as u64, col, y as f32));
                 }
@@ -58,7 +67,10 @@ fn params() -> SimParams {
 }
 
 fn simulation(dir: &std::path::Path, p: SimParams) -> Sim {
-    let (data, labels) = fixture(dir);
+    simulation_of(fixture(dir), p)
+}
+
+fn simulation_of((data, labels): (String, String), p: SimParams) -> Sim {
     let g = grid(p.grid_side, p.grid_spacing_um);
     Sim::from_reference_data(p, &[g], &data, Some(&labels)).unwrap()
 }
@@ -104,35 +116,6 @@ fn the_states_take_the_largest_groups_and_their_rates() {
 }
 
 #[test]
-fn a_spots_mean_is_its_mixture_of_rates_with_no_nuisance() {
-    let dir = tempfile::tempdir().unwrap();
-    let sim = simulation(
-        dir.path(),
-        SimParams {
-            nuisance_off: true,
-            ..params()
-        },
-    );
-    let r = sim.reference_data.as_ref().unwrap();
-    let on = crate::simulate::expression::active(&sim.p);
-    for g in [0, 7, N_GENES - 1] {
-        let mu = sim.mean(0, g, on);
-        for (i, w) in sim.truth.mixture[0].iter().enumerate() {
-            let want: f64 = w
-                .iter()
-                .zip(&r.mean_count_by_state)
-                .map(|(w, m)| w * m[g])
-                .sum();
-            assert!(
-                (mu[i] - want).abs() <= 1e-9 * want.max(1.0),
-                "{} {want}",
-                mu[i]
-            );
-        }
-    }
-}
-
-#[test]
 fn the_drawn_counts_follow_their_means() {
     let dir = tempfile::tempdir().unwrap();
     let sim = simulation(dir.path(), params());
@@ -155,33 +138,213 @@ fn the_drawn_counts_follow_their_means() {
     }
 }
 
+/// A run with every nuisance term on.
+fn with_nuisance() -> SimParams {
+    SimParams {
+        pve_donor: 0.1,
+        pve_inter: 0.1,
+        pve_section: 0.05,
+        ..params()
+    }
+}
+
 #[test]
-fn the_nuisance_is_a_share_of_the_reference_variance_between_states() {
+fn v_is_the_reference_cells_total_log_mean_variance() {
     let dir = tempfile::tempdir().unwrap();
-    let p = params();
-    let sim = simulation(dir.path(), p.clone());
+    let sim = simulation(dir.path(), params());
     let r = sim.reference_data.as_ref().unwrap();
     let share = crate::simulate::sim::spot_share_by_state(&sim.truth);
     let genes = pve_genes(&r.floored_mean_count_by_state, &share, &r.detected);
     assert_eq!(
         genes, r.pve_genes,
-        "the genes the fit scaled the nuisance on"
+        "the genes V and the scales are read over"
     );
-    let t =
+    let between =
         cell_type_log_count_variance(&r.floored_mean_count_by_state, &sim.truth.mixture, &genes);
-    assert!(t > 0.0);
-    assert!((r.log_count_variance - t / p.pve_type).abs() < 1e-12);
-    assert_eq!(sim.p.log_rate_var, r.log_count_variance);
-    // with no nuisance the type term is the whole of the realized variance
-    let flat = simulation(
+    let v = r.log_mean_variance;
+    assert!(between > 0.0);
+    assert!((v.between_type - between).abs() < 1e-12);
+    // Poisson cells: the mixtures carry little spread beyond their means
+    assert!(v.within_type >= 0.0 && v.within_type < between, "{v:?}");
+    assert_eq!(sim.p.log_rate_var, v.total());
+    // V is the reference's, whatever the shares
+    let other = simulation(dir.path(), with_nuisance());
+    assert_eq!(other.reference_data.unwrap().log_mean_variance, v);
+}
+
+/// Every term, rescaled after it is drawn, explains exactly its share of
+/// `V` over the reference's genes, alone: with the nuisance on, off, and
+/// the shares summing to 1.
+#[test]
+fn each_term_explains_exactly_its_share_of_v() {
+    let dir = tempfile::tempdir().unwrap();
+    for p in [
+        params(),
+        with_nuisance(),
+        SimParams {
+            nuisance_off: true,
+            ..with_nuisance()
+        },
+    ] {
+        let sim = simulation(dir.path(), p.clone());
+        let r = sim.reference_data.as_ref().unwrap();
+        let (genes, weight): (Vec<usize>, Vec<f64>) = r.pve_genes.iter().copied().unzip();
+        let (alone, _, _) = sim.term_variances_over(&genes, &weight);
+        let v = sim.p.log_rate_var;
+        let shares = sim.target_shares();
+        if !p.nuisance_off {
+            assert!((shares.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+        }
+        for k in 0..5 {
+            assert!(
+                (alone[k] - shares[k] * v).abs() < 1e-8 * v,
+                "term {k}: {} vs {} ({alone:?})",
+                alone[k],
+                shares[k] * v
+            );
+        }
+        // the manifest's read: each term over the total, near its share of
+        // what the run keeps
+        let realized = sim.realized_pve_expressed_genes().unwrap();
+        let kept: f64 = shares.iter().sum();
+        for k in 0..5 {
+            assert!(
+                (realized[k] - shares[k] / kept).abs() < 0.05,
+                "term {k}: {realized:?} vs {shares:?}"
+            );
+        }
+    }
+}
+
+/// With the nuisance off, the type and noise terms are those of the run
+/// with it on: an off term's share passes to no other.
+#[test]
+fn the_run_without_nuisance_is_the_exact_counterfactual() {
+    let dir = tempfile::tempdir().unwrap();
+    let on = simulation(dir.path(), with_nuisance());
+    let off = simulation(
         dir.path(),
         SimParams {
             nuisance_off: true,
+            ..with_nuisance()
+        },
+    );
+    assert_eq!(on.scaling.ty, off.scaling.ty);
+    assert_eq!(on.scaling.noise, off.scaling.noise);
+}
+
+/// At `pve_type` the reference's own between-state share `T / V`, the
+/// type term is the reference's log means unscaled (up to the spots that
+/// mix states).
+#[test]
+fn at_the_references_between_share_the_type_scale_is_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = simulation(dir.path(), params());
+    let v = first.reference_data.unwrap().log_mean_variance;
+    let sim = simulation(
+        dir.path(),
+        SimParams {
+            pve_type: v.between_type / v.total(),
             ..params()
         },
     );
-    let pve = flat.realized_pve_expressed_genes().unwrap();
-    assert!((pve[0] - 1.0).abs() < 1e-9, "{pve:?}");
+    let scale = sim.scaling.ty[0].1;
+    assert!((scale - 1.0).abs() < 0.05, "{scale}");
+}
+
+/// Tempered, a mixture keeps the asked fraction of its log-mean spread and
+/// its mean; at 1 it is itself; zeros alone past the fraction are flagged.
+#[test]
+fn a_kept_mixture_has_the_asked_share_of_its_spread() {
+    use data_beans::sim::copula::mixture::PoissonMixture;
+    let m = PoissonMixture {
+        rates: vec![1.0, 5.0, 20.0],
+        weights: vec![0.5, 0.3, 0.2],
+    };
+    let spread = |m: &PoissonMixture| m.rate_cv2().ln_1p();
+    for keep in [0.0, 0.3, 0.7] {
+        let (k, ok) = mixture_keeping(&m, keep);
+        assert!(ok);
+        assert!((spread(&k) - keep * spread(&m)).abs() < 1e-9, "{keep}");
+        assert!((k.mean() - m.mean()).abs() < 1e-9);
+    }
+    assert_eq!(mixture_keeping(&m, 1.0).0.rates, m.rates);
+    let zeros = PoissonMixture {
+        rates: vec![0.0, 4.0],
+        weights: vec![0.8, 0.2],
+    };
+    let (k, ok) = mixture_keeping(&zeros, 0.1);
+    assert!(!ok);
+    assert!(spread(&k) > 0.1 * spread(&zeros));
+}
+
+/// The noise's share is carried by the states' own mixtures first: with
+/// less noise than their spread they are tempered to it and the log-mean
+/// noise is 0; with more they stay as fitted and the log-mean noise takes
+/// the rest. Either way the noise explains exactly its share of `V`.
+#[test]
+fn the_mixtures_carry_the_noise_and_the_log_mean_noise_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let reference = fixture_spread(dir.path(), Some(2.0));
+    let first = simulation_of(reference.clone(), params());
+    let v = first.reference_data.as_ref().unwrap().log_mean_variance;
+    let within = v.within_type / v.total();
+    assert!(within > 0.1, "{v:?}");
+    for pve_type in [1.0 - 0.5 * within, 0.5 * (1.0 - within)] {
+        let sim = simulation_of(
+            reference.clone(),
+            SimParams {
+                pve_type,
+                ..params()
+            },
+        );
+        let r = sim.reference_data.as_ref().unwrap();
+        let (genes, weight): (Vec<usize>, Vec<f64>) = r.pve_genes.iter().copied().unzip();
+        let (alone, _, _) = sim.term_variances_over(&genes, &weight);
+        let noise = sim.p.pve_noise() * v.total();
+        let k = crate::simulate::expression::Term::Noise as usize;
+        assert!(
+            (alone[k] - noise).abs() < 1e-8 * v.total(),
+            "{alone:?} vs {noise}"
+        );
+        if sim.p.pve_noise() < within {
+            assert!(
+                (r.mixture_spread_kept - 0.5).abs() < 1e-9,
+                "{} {:?} {}",
+                r.mixture_spread_kept,
+                r.log_mean_variance,
+                r.mixtures_at_floor
+            );
+            assert_eq!(sim.scaling.noise, 0.0);
+        } else {
+            assert_eq!(r.mixture_spread_kept, 1.0);
+            assert!(sim.scaling.noise > 0.0);
+        }
+    }
+    // at the reference's own shares: the mixtures as fitted, no log-mean
+    // noise; with the type term unscaled, the reference's own counts
+    let own = simulation_of(
+        reference,
+        SimParams {
+            pve_type: v.between_type / v.total(),
+            ..params()
+        },
+    );
+    let r = own.reference_data.as_ref().unwrap();
+    assert!(r.mixture_spread_kept > 1.0 - 1e-9);
+    assert!(own.scaling.noise.abs() < 1e-6, "{}", own.scaling.noise);
+}
+
+/// The within-state part by hand: two states at equal shares, two genes.
+#[test]
+fn the_within_type_variance_is_each_states_log_one_plus_cv2() {
+    let cv2 = [vec![0.0, 1.0], vec![3.0, 0.0]];
+    let genes = [(0, 1.0), (1, 3.0)];
+    let w = within_type_log_mean_variance(&cv2, &[0.5, 0.5], &genes);
+    // gene 0: (ln 1 + ln 4) / 2 = ln 2; gene 1: (ln 2 + ln 1) / 2; weights 1, 3
+    let ln2 = std::f64::consts::LN_2;
+    let want = (ln2 + 3.0 * 0.5 * ln2) / 4.0;
+    assert!((w - want).abs() < 1e-12, "{w} vs {want}");
 }
 
 /// `T` by hand: two spots, one of each of two states, one gene twice as

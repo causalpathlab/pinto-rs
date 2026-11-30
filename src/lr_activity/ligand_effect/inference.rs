@@ -1,7 +1,9 @@
 //! An estimate with its standard error, and the t and normal reference it is
 //! read against.
 
-use special::{Beta, Error as _};
+use legume_numeric::continuous_distribution::{
+    ContinuousDistributionSymmetricAboutZero, StandardNormalDistribution, StudentTDistribution,
+};
 
 /// The `df` of a not-estimable estimate whose rows lie in fewer than two
 /// variance clusters, so the warnings can say why.
@@ -68,42 +70,27 @@ impl Estimate {
     }
 }
 
-/// Two-sided 5% normal critical value.
-pub const Z_975: f64 = 1.959_964;
+/// Two-sided 5% normal critical value, `Φ⁻¹(0.975)`.
+pub const Z_975: f64 = 1.959_963_984_540_054;
 
-/// Two-sided p of `t` with `df` degrees of freedom:
-/// `I_{df/(df+t²)}(df/2, 1/2)`; the normal when `df` is infinite, NaN for
-/// a NaN `t` or a `df` that is NaN or not positive (Rubin's rules can give
-/// a fractional df below 1).
+/// Two-sided p of `t` with `df` degrees of freedom (legume-numeric's t, the
+/// normal when `df` is infinite); NaN for a NaN `t` or a `df` that is NaN or
+/// not positive (Rubin's rules can give a fractional df below 1). Read from
+/// the same tail as [`t_crit_975`], so `t_two_sided_p(t_crit_975(df), df)`
+/// is 0.05.
 pub fn t_two_sided_p(t: f64, df: f64) -> f64 {
-    if t.is_nan() || df.is_nan() || df <= 0.0 {
-        return f64::NAN;
-    }
-    if df.is_infinite() {
-        return 2.0 * upper_normal_p(t.abs());
-    }
-    let (a, b) = (0.5 * df, 0.5);
-    let x = df / (df + t * t);
-    x.inc_beta(a, b, a.ln_beta(b))
+    StudentTDistribution::new(df).map_or(f64::NAN, |d| d.two_sided_p_value(t))
 }
 
 /// Upper-tail normal p, `P(Z ≥ z)`; NaN stays NaN.
 pub fn upper_normal_p(z: f64) -> f64 {
-    0.5 * (z / std::f64::consts::SQRT_2).compl_error()
+    StandardNormalDistribution.survival_probability(z)
 }
 
 /// The upper 2.5% point of t with `df` degrees of freedom; the normal's
 /// when `df` is infinite, NaN when `df` is NaN or not positive.
 pub fn t_crit_975(df: f64) -> f64 {
-    if df.is_nan() || df <= 0.0 {
-        return f64::NAN;
-    }
-    if df.is_infinite() {
-        return Z_975;
-    }
-    let (a, b) = (0.5 * df, 0.5);
-    let x = 0.05f64.inv_inc_beta(a, b, a.ln_beta(b));
-    (df * (1.0 - x) / x).sqrt()
+    StudentTDistribution::new(df).map_or(f64::NAN, |d| d.two_sided_critical_value(0.05))
 }
 
 /// `sqrt(Σ_c s_c²)` over the cluster sums `s_c` of ψ, scaled by
