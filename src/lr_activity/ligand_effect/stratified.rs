@@ -6,18 +6,19 @@
 //! exposure through K's links, its receivers alone fitted;
 //! [`super::link_community_scope`]), each writing and recording its tables
 //! as that run does. The contacts are read once for them all. A community
-//! with fewer receivers than `--min-receivers`, counted as
-//! `--link-community` counts them, is left out and said so; any other
-//! failure stops the run. Then the whole tissue's table and every
+//! that `--link-community` would refuse (fewer receivers than
+//! `--min-receivers`, or a fold holding none of them) is left out and said
+//! so; any other failure stops the run. Then the whole tissue's table and every
 //! community's are collected into `{out}.lra.by-link-community.parquet`,
 //! with a `link_community` column (`all` for the whole tissue's rows), as
 //! `pinto lra merge` collects them.
 
 use super::link_community_scope::{
-    community_inputs, community_scope, link_community_sizes, table_and_thresholds_paths,
+    community_inputs, community_scope, community_sizes, table_and_thresholds_paths,
+    CommunityNotFitted,
 };
 use super::output::collect::collect_link_community_tables;
-use super::pipeline::run;
+use super::pipeline::{prepare, run_prepared};
 use super::receivers::receiver_rows;
 use super::{RunInputs, Settings};
 use log::info;
@@ -34,7 +35,9 @@ pub struct Stratified {
 }
 
 /// The whole tissue, then every link community of `inp`'s contacts, each
-/// as its own run would fit it, collected into one table.
+/// as its own run would fit it, collected into one table. The receivers are
+/// prepared once: each community's tissue is the whole tissue's under it
+/// ([`super::tissue::Tissue::enter_community`]).
 pub fn run_stratified(inp: &RunInputs<'_>) -> anyhow::Result<Stratified> {
     let a = &inp.settings;
     anyhow::ensure!(
@@ -49,42 +52,40 @@ pub fn run_stratified(inp: &RunInputs<'_>) -> anyhow::Result<Stratified> {
         )
     })?;
     info!("Stratified by link community: the whole tissue first");
-    run(inp)?;
+    let mut prep = prepare(inp)?;
+    run_prepared(inp, &prep)?;
     let mut tables = vec![table_and_thresholds_paths(a.out, a.only, None).0];
     let (mut fitted, mut skipped) = (Vec::new(), Vec::new());
-    let (rows, row_of) = receiver_rows(inp.coords, inp.pairs);
-    // a negative id is no community
-    let (pairs, communities): (Vec<_>, Vec<i64>) = inp
-        .pairs
-        .iter()
-        .zip(community_of_pair)
-        .filter(|&(_, &c)| c >= 0)
-        .map(|(&p, &c)| (p, c))
-        .unzip();
-    let sizes = link_community_sizes(&pairs, &communities);
+    let (_, row_of) = receiver_rows(inp.coords, inp.pairs);
+    let n_rows = prep.tissue.n();
+    let sizes = community_sizes(inp.pairs, community_of_pair);
     for (n, size) in sizes.iter().enumerate() {
         let k = size.link_community;
-        // its receivers as --link-community counts them
-        let inputs = community_inputs(&pairs, &communities, k, 0)?;
-        let receivers = community_scope(&inputs, &row_of, rows.len())?
-            .receiver_rows
-            .len();
-        if receivers < a.min_receivers {
-            let why = format!(
-                "{receivers} receivers, fewer than --min-receivers {}",
-                a.min_receivers
-            );
-            info!("Link community {k}: left out, {why}");
-            skipped.push((k, why));
-            continue;
-        }
+        let inputs = community_inputs(inp.pairs, community_of_pair, k, a.min_receivers)?;
+        let entered = community_scope(&inputs, &row_of, n_rows)
+            .and_then(|scope| prep.tissue.enter_community(scope));
+        let whole = match entered {
+            Ok(whole) => whole,
+            Err(e) => match e.downcast_ref::<CommunityNotFitted>() {
+                Some(why) => {
+                    info!("Link community {k}: left out, {why}");
+                    skipped.push((k, why.to_string()));
+                    continue;
+                }
+                None => return Err(e.context(format!("link community {k}"))),
+            },
+        };
         info!(
-            "Link community {k} ({} of {}): {} links, {receivers} receivers",
+            "Link community {k} ({} of {}): {} links, {} receivers",
             n + 1,
             sizes.len(),
             size.links,
+            prep.tissue
+                .community
+                .as_ref()
+                .map_or(0, |c| c.receiver_rows.len())
         );
-        run(&RunInputs {
+        let community = RunInputs {
             settings: Settings {
                 link_community: Some(k),
                 // the co-expression baselines describe the whole tissue
@@ -92,8 +93,10 @@ pub fn run_stratified(inp: &RunInputs<'_>) -> anyhow::Result<Stratified> {
                 ..a.clone()
             },
             ..*inp
-        })
-        .map_err(|e| e.context(format!("link community {k}")))?;
+        };
+        let ran = run_prepared(&community, &prep);
+        prep.tissue.leave_community(whole);
+        ran.map_err(|e| e.context(format!("link community {k}")))?;
         tables.push(table_and_thresholds_paths(a.out, a.only, Some(k)).0);
         fitted.push(k);
     }

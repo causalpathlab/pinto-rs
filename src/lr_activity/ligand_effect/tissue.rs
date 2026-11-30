@@ -109,6 +109,16 @@ pub struct Tissue {
     pub community: Option<CommunityScope>,
 }
 
+/// The whole tissue's folds, design and scopes, while it is under a link
+/// community ([`Tissue::enter_community`]).
+pub struct WholeTissue {
+    cf: CrossFit,
+    design: Design,
+    steps: Vec<AdjustmentStep>,
+    scopes: Vec<(Box<str>, Scope)>,
+    scope_rows: Vec<Vec<u32>>,
+}
+
 /// One nested adjustment set: a column prefix of [`Tissue::design`].
 pub struct AdjustmentStep {
     pub name: &'static str,
@@ -236,7 +246,7 @@ impl Tissue {
             .map(|lc| community_scope(lc, &row_of, cell.len()))
             .transpose()?;
         let cf = match &community {
-            Some(c) => restrict_folds_to_community(cf, c)?,
+            Some(c) => restrict_folds_to_community(&cf, c)?,
             None => cf,
         };
 
@@ -363,6 +373,55 @@ impl Tissue {
             self.scopes.retain(|_| kept.next().unwrap_or(false));
             self.scope_rows.retain(|rows| !rows.is_empty());
         }
+    }
+
+    /// The tissue under link community `community`, as [`Tissue::build`]
+    /// with it would make it from the same inputs: the rows outside it out of
+    /// every fold (the design's Grams on those folds, its matrix shared) and
+    /// of every scope. The whole tissue's folds, design and scopes are
+    /// handed back for [`Tissue::leave_community`]; nothing else changes, so
+    /// no data is read again.
+    pub fn enter_community(&mut self, community: CommunityScope) -> anyhow::Result<WholeTissue> {
+        anyhow::ensure!(
+            self.community.is_none(),
+            "the tissue is under link community {} already",
+            community.link_community
+        );
+        let cf = restrict_folds_to_community(&self.cf, &community)?;
+        let design = self.design.with_folds(&cf);
+        let steps = self
+            .steps
+            .iter()
+            .map(|s| AdjustmentStep {
+                name: s.name,
+                design: design.prefix(s.design.p()),
+            })
+            .collect();
+        let whole = WholeTissue {
+            cf: std::mem::replace(&mut self.cf, cf),
+            design: std::mem::replace(&mut self.design, design),
+            steps: std::mem::replace(&mut self.steps, steps),
+            scopes: std::mem::take(&mut self.scopes),
+            scope_rows: std::mem::take(&mut self.scope_rows),
+        };
+        self.community = Some(community);
+        self.set_scopes();
+        Ok(whole)
+    }
+
+    /// The whole tissue again, from what [`Tissue::enter_community`] handed
+    /// back.
+    pub fn leave_community(&mut self, whole: WholeTissue) {
+        let WholeTissue {
+            cf,
+            design,
+            steps,
+            scopes,
+            scope_rows,
+        } = whole;
+        (self.cf, self.design, self.steps) = (cf, design, steps);
+        (self.scopes, self.scope_rows) = (scopes, scope_rows);
+        self.community = None;
     }
 
     /// Under `--link-community`, whether each row is a receiver of the community

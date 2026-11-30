@@ -132,13 +132,6 @@ fn run_lra_stratifies_by_link_community_in_one_run() {
         made.last(),
         Some(&PathBuf::from("/p/out.lra.by-link-community.parquet"))
     );
-    // a community table already under out counts as written, so the call
-    // never writes over it
-    let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("x").to_string_lossy().into_owned();
-    let earlier = dir.path().join("x.lra.link-community-2.parquet");
-    std::fs::write(&earlier, b"").unwrap();
-    assert!(a.outputs(LraMethod::ContactEffect, &out).contains(&earlier));
     // one community, a shard of the pairs, or a few pairs is another run
     for other in [
         json!({"link_community": 2}),

@@ -186,6 +186,8 @@ pub enum LraMethod {
 }
 
 #[derive(Parser, Debug, Clone)]
+#[command(group = clap::ArgGroup::new("link_community_scope")
+    .args(["link_community", "stratify_by_link_community"]))]
 pub struct SrtLrActivityArgs {
     #[command(flatten)]
     pub input: LraInputArgs,
@@ -278,7 +280,7 @@ pub struct SrtLrActivityArgs {
     #[arg(
         long,
         requires = "from",
-        conflicts_with_all = ["link_community", "shard", "only"],
+        conflicts_with_all = ["shard", "only"],
         help = "Estimate on the whole tissue and through each link community, in one run",
         long_help = "Estimate on the whole tissue, then through each link community of the\n\
                      --from run in turn, as --link-community K would, in one run: the contacts\n\
@@ -295,6 +297,7 @@ pub struct SrtLrActivityArgs {
         long,
         value_name = "N",
         default_value_t = crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS,
+        requires = "link_community_scope",
         hide = true,
         help = "Fewest receivers of a link community to fit it (with --link-community or \
                 --stratify-by-link-community)",

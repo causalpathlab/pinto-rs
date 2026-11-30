@@ -655,15 +655,8 @@ pub fn fit_srt_lr_activity(args: &SrtLrActivityArgs) -> anyhow::Result<()> {
 /// `pinto lra --method contact-effect`: expression, coordinates and spatial
 /// contacts, from the `--from` run or built from the coordinates given.
 fn contact_effect(args: &SrtLrActivityArgs, input: &LraInput, out: &str) -> anyhow::Result<()> {
-    use crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS;
     use crate::lr_activity::ligand_effect::pipeline::run;
     use crate::lr_activity::ligand_effect::{RunInputs, Settings};
-    anyhow::ensure!(
-        args.min_receivers == MIN_RECEIVERS
-            || args.link_community.is_some()
-            || args.stratify_by_link_community,
-        "--min-receivers applies with --link-community or --stratify-by-link-community"
-    );
     let memory_budget = crate::util::memory::budget_var()?;
     let contacts = load_contacts(input)?;
     let link_community_of_pair = (args.link_community.is_some() || args.stratify_by_link_community)
@@ -713,10 +706,10 @@ fn contact_effect(args: &SrtLrActivityArgs, input: &LraInput, out: &str) -> anyh
         link_community_of_pair: link_community_of_pair.as_deref(),
     };
     if args.stratify_by_link_community {
-        crate::lr_activity::ligand_effect::stratified::run_stratified(&inputs)?;
-        return Ok(());
+        crate::lr_activity::ligand_effect::stratified::run_stratified(&inputs).map(drop)
+    } else {
+        run(&inputs)
     }
-    run(&inputs)
 }
 
 /// Whether output prefixes `a` and `b`, their folders made, name the same
