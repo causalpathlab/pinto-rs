@@ -232,11 +232,6 @@ pub const ESTIMATORS: [fn(&ScopeEffects) -> Estimate; 6] = [
     |e| e.versus_rest,
 ];
 
-/// Where [`ESTIMATORS`] holds the doubly robust effect and the outcome
-/// regression.
-pub const DR: usize = 0;
-pub const OUTCOME: usize = 2;
-
 /// Each estimator's ([`ESTIMATORS`]) delete-one-tile replicates of one scope,
 /// one per tile of the scope's sections ([`scope_tiles`]; the contrast with
 /// the rest, one per tile of the tissue), as one analysis (a threshold, a
@@ -330,30 +325,20 @@ pub struct EstimatorJackknife {
 impl EstimatorJackknife {
     /// The jackknife of the average over thresholds `parts` (each
     /// threshold's estimate of one estimator, the ones averaged) from each
-    /// threshold's replicates `reps` of it, the average weighted by `by`'s
-    /// evidence ([`super::averaging::average_by`]; `by` is `parts` for an
-    /// estimator averaged by its own): each replicate's weights read from
-    /// `by`'s replicate at the same tile.
-    pub fn of_average_by(
-        (parts, reps): (&[Estimate], &[&[f64]]),
-        (by, by_reps): (&[Estimate], &[&[f64]]),
-        prior_scale: f64,
-    ) -> (f64, f64) {
+    /// threshold's replicates `reps` of it.
+    pub fn of_average(parts: &[Estimate], reps: &[&[f64]], prior_scale: f64) -> (f64, f64) {
         let g = reps.first().map_or(0, |r| r.len());
-        if g < 2 || reps.iter().chain(by_reps).any(|r| r.len() != g) {
+        if g < 2 || reps.iter().any(|r| r.len() != g) {
             return (f64::NAN, f64::NAN);
         }
-        let at = |c: usize, parts: &[Estimate], reps: &[&[f64]]| -> Vec<Estimate> {
-            parts
-                .iter()
-                .zip(reps)
-                .map(|(e, r)| Estimate { theta: r[c], ..*e })
-                .collect()
-        };
         let averaged: Vec<f64> = (0..g)
             .map(|c| {
-                let (this, weighed_by) = (at(c, parts, reps), at(c, by, by_reps));
-                super::averaging::average_by(&this, &weighed_by, prior_scale).theta
+                let at: Vec<Estimate> = parts
+                    .iter()
+                    .zip(reps)
+                    .map(|(e, r)| Estimate { theta: r[c], ..*e })
+                    .collect();
+                super::averaging::abf_average(&at, prior_scale).theta
             })
             .collect();
         super::inference::jackknife_sd(&averaged)

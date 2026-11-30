@@ -31,13 +31,12 @@
 //!   ratio; `marginal_cor`, the correlation of response and contact ligand; `effect_unadj`, the
 //!   exposed minus unexposed difference in mean response; `effect_ipw`, the
 //!   overlap weights alone, `effect_dr`'s other half. `effect_ipw` and
-//!   `effect_outcome` carry an SE, df, p and 95% interval. `effect_outcome`
-//!   is averaged over the thresholds by the doubly robust effect's evidence
-//!   ([`averaging::average_by`]), its jackknife replicates alike, so it takes
-//!   no threshold for its own large z; `effect_ipw` by its own, leaning to
-//!   its largest z. The negative controls guard the doubly robust effect
-//!   alone, and `effect_outcome` can target a different contrast when
-//!   exposure is misclassified.
+//!   `effect_outcome` carry an SE, df, p and 95% interval. Each is averaged
+//!   over the thresholds by its own evidence, so leans to its own largest z
+//!   and its p is not the t reference's; the negative controls, averaged
+//!   the same way, guard the doubly robust effect alone, and
+//!   `effect_outcome` can target a different contrast when exposure is
+//!   misclassified.
 //!   Every estimator's SE is its no-refit delete-one-tile jackknife
 //!   ([`jackknife::EstimatorJackknife`]).
 //!

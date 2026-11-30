@@ -5,7 +5,7 @@
 //! moments and the per-cell-type rows.
 
 use super::{estimate_pair, fitted_effects, lattice};
-use crate::lr_activity::ligand_effect::averaging::{abf_average, abf_weights, average_by, combine};
+use crate::lr_activity::ligand_effect::averaging::{abf_average, abf_weights, combine};
 use crate::lr_activity::ligand_effect::curve::{curve_taus, sup_t_crit};
 use crate::lr_activity::ligand_effect::dose::Exposure;
 use crate::lr_activity::ligand_effect::effects::{effects_on, Sensitivity};
@@ -829,26 +829,4 @@ fn a_jackknife_without_refits_is_the_clustered_se() {
     assert_eq!(no_refit.replicates, refit.replicates);
     assert!((0.9..1.1).contains(&no_refit.competent), "{no_refit:?}");
     assert!(refit.competent >= 0.9 * no_refit.competent, "{refit:?}");
-}
-
-/// An estimator averaged by another's evidence takes that one's weights,
-/// not its own: a threshold where it alone has a large z gains nothing.
-#[test]
-fn an_average_by_another_estimators_evidence_takes_its_weights() {
-    // the doubly robust effect: strong at the first threshold only
-    let by = [est(0.5, 0.05, 30.0), est(0.0, 0.05, 30.0)];
-    // the outcome regression: strong at the second threshold only
-    let parts = [est(0.0, 0.05, 30.0), est(0.5, 0.05, 30.0)];
-    let (weights, _) = abf_weights(&by, 1.0);
-    let expected: f64 = weights.iter().map(|&(k, w)| w * parts[k].theta).sum();
-    let averaged = average_by(&parts, &by, 1.0);
-    assert!((averaged.theta - expected).abs() < 1e-12);
-    // by its own evidence it would lean to its own strong threshold
-    assert!(abf_average(&parts, 1.0).theta > averaged.theta + 0.3);
-    // by itself is the same as by its own evidence
-    let (a, b) = (average_by(&parts, &parts, 1.0), abf_average(&parts, 1.0));
-    assert_eq!((a.theta, a.se), (b.theta, b.se));
-    // no estimate where the weights fall: the others, renormalized
-    let missing = [est(f64::NAN, f64::NAN, 30.0), est(0.5, 0.05, 30.0)];
-    assert!((average_by(&missing, &by, 1.0).theta - 0.5).abs() < 1e-12);
 }

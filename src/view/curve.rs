@@ -268,7 +268,11 @@ pub fn draw(frame: &mut Raster, c: &Curve, theme: Theme, font: Font, bold: Font)
         } else {
             "line: effect at each threshold; whiskers and shade: pointwise 95%"
         },
-        "dashed: the table's effect, averaged over thresholds; ring: the threshold it weighs most",
+        if c.band {
+            "dashed: the table's effect, averaged over thresholds; ring: the threshold it weighs most"
+        } else {
+            "dashed: the table's effect, averaged over thresholds; ring: the doubly robust average's top"
+        },
     ];
     // Both lines or neither: the dashes and the ring need the second.
     if key.iter().all(|line| font.width(line) as i32 <= w - lh) {
