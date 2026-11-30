@@ -206,9 +206,6 @@ pub fn lra_table(prefix: &str, only: &[String], options: LraOptions) -> TableRef
     .into_iter();
     let path = made.next().expect("lra writes a table");
     let thresholds = made.next().expect("and its thresholds table");
-    // an older run's curve table when it wrote no thresholds table
-    let thresholds =
-        existing_thresholds_beside(&path.to_string_lossy()).map_or(thresholds, PathBuf::from);
     let subset = (!list.is_empty()).then(|| LraSubset {
         only: only::canonical(&list),
         table: path.to_string_lossy().into_owned(),

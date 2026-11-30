@@ -197,6 +197,11 @@ pub const INTERNALS: Internals = Internals {
 /// cut into, in contact lengths, before a small tissue narrows them.
 pub const TILE_WIDTH: f64 = 25.0;
 
+/// The narrowest tiles, in contact lengths: below that they stop separating
+/// neighbourhoods and the variance clusters stop meaning anything, so
+/// `--tile-width` takes no less and a small tissue narrows them no further.
+pub const MIN_TILE_WIDTH: f64 = 3.0;
+
 /// What the user chose, and where the run records itself.
 pub struct Settings<'a> {
     pub out: &'a str,

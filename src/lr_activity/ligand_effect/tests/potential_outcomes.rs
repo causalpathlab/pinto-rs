@@ -326,6 +326,9 @@ fn a_rerun_keeps_its_tile_width() {
         panic!("an lra command")
     };
     assert_eq!(args.args.input.tile_width, 12.5);
-    // a width of 0 or less cuts no tiles
-    assert!(crate::Cli::try_parse_from(["pinto", "lra", "--tile-width", "0"]).is_err());
+    // tiles narrower than 3 contact lengths stop separating neighbourhoods
+    for narrow in ["0", "2.9", "-1"] {
+        assert!(crate::Cli::try_parse_from(["pinto", "lra", "--tile-width", narrow]).is_err());
+    }
+    assert!(crate::Cli::try_parse_from(["pinto", "lra", "--tile-width", "3"]).is_ok());
 }

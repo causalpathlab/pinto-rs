@@ -143,7 +143,7 @@ pub struct LraInputArgs {
     #[arg(
         long,
         default_value_t = crate::lr_activity::ligand_effect::TILE_WIDTH,
-        value_parser = positive_scale,
+        value_parser = tile_width,
         help_heading = "Input",
         help = "Side of the tiles lra cross-fits and clusters by, in contact lengths",
         long_help = "The side of the square tiles each section is cut into, in contact\n\
@@ -152,7 +152,8 @@ pub struct LraInputArgs {
                      jackknife deletes one tile at a time. A tissue too small for 8 tiles\n\
                      in each fold narrows them. Narrower tiles give more clusters and\n\
                      tighter SEs, but tiles narrower than the residuals' spatial\n\
-                     correlation leave SEs too small; check with `pinto lra simulate`."
+                     correlation leave SEs too small; check with `pinto lra simulate`,\n\
+                     passing the same width (it does not read the run's). At least 3."
     )]
     pub tile_width: f64,
 
@@ -607,6 +608,18 @@ fn positive_scale(s: &str) -> Result<f64, String> {
     match s.parse::<f64>() {
         Ok(v) if v.is_finite() && v > 0.0 => Ok(v),
         _ => Err(format!("{s:?}: a positive number")),
+    }
+}
+
+/// `--tile-width`: a number of contact lengths no less than
+/// [`crate::lr_activity::ligand_effect::MIN_TILE_WIDTH`].
+fn tile_width(s: &str) -> Result<f64, String> {
+    let floor = crate::lr_activity::ligand_effect::MIN_TILE_WIDTH;
+    match s.parse::<f64>() {
+        Ok(v) if v.is_finite() && v >= floor => Ok(v),
+        _ => Err(format!(
+            "{s:?}: a width of at least {floor} contact lengths"
+        )),
     }
 }
 

@@ -58,7 +58,7 @@ impl Default for TissueOpts {
         Self {
             scales: vec![8.0, 32.0],
             n_freq: 64,
-            tile: 25.0,
+            tile: super::TILE_WIDTH,
             folds: 5,
             seed: 42,
         }
@@ -198,7 +198,7 @@ impl Tissue {
         // `MIN_TILE` contact lengths; below that the tiles stop separating
         // neighbourhoods and the variance clusters stop meaning anything.
         const MIN_TILES_PER_FOLD: usize = 8;
-        const MIN_TILE: f64 = 3.0;
+        const MIN_TILE: f64 = super::MIN_TILE_WIDTH;
         let mut tile = opts.tile;
         let cf = loop {
             let side: Vec<f64> = unit.iter().map(|u| u * tile).collect();
@@ -213,8 +213,8 @@ impl Tissue {
             anyhow::ensure!(
                 tile / 1.5 >= MIN_TILE,
                 "the tissue is too small for {} cross-fitting folds of {MIN_TILES_PER_FOLD} \
-                 tiles each, even at {tile:.1} contact lengths per tile (internal setting \
-                 folds, see outputs.lra.settings in the manifest)",
+                 tiles each, even at {tile:.1} contact lengths per tile (--tile-width; the \
+                 folds are an internal setting, see outputs.lra.settings in the manifest)",
                 opts.folds
             );
             tile /= 1.5;
