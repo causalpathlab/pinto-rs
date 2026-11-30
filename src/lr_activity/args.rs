@@ -186,8 +186,6 @@ pub enum LraMethod {
 }
 
 #[derive(Parser, Debug, Clone)]
-#[command(group = clap::ArgGroup::new("link_community_scope")
-    .args(["link_community", "stratify_by_link_community"]))]
 pub struct SrtLrActivityArgs {
     #[command(flatten)]
     pub input: LraInputArgs,
@@ -279,31 +277,31 @@ pub struct SrtLrActivityArgs {
 
     #[arg(
         long,
-        requires = "from",
-        conflicts_with_all = ["shard", "only"],
-        help = "Estimate on the whole tissue and through each link community, in one run",
-        long_help = "Estimate on the whole tissue, then through each link community of the\n\
-                     --from run in turn, as --link-community K would, in one run: the contacts\n\
-                     read once, each part's tables written and recorded as its own run's, a\n\
-                     community with fewer than --min-receivers receivers left out (the log\n\
-                     says which). All are collected into {out}.lra.by-link-community.parquet\n\
-                     with a link_community column (`all` for the whole tissue), as\n\
-                     `pinto lra merge` collects them. --marginal-baselines describe the\n\
-                     whole tissue alone."
+        conflicts_with = "link_community",
+        help = "Estimate on the whole tissue alone, not also through each link community",
+        long_help = "Estimate on the whole tissue alone. By default a contact-effect run\n\
+                     whose --from run has link communities estimates on the whole tissue,\n\
+                     then through each link community in turn, as --link-community K would:\n\
+                     the contacts read once, each part's tables written and recorded as its\n\
+                     own run's, a community with fewer than --min-receivers receivers left out\n\
+                     (the log says which), all collected into\n\
+                     {out}.lra.by-link-community.parquet with a link_community column (`all`\n\
+                     for the whole tissue), as `pinto lra merge` collects them. A run on data\n\
+                     files, on a run without link communities, or with --link-community,\n\
+                     --shard or --only estimates the one scope it names."
     )]
-    pub stratify_by_link_community: bool,
+    pub marginal_only: bool,
 
     #[arg(
         long,
         value_name = "N",
         default_value_t = crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS,
-        requires = "link_community_scope",
+        conflicts_with = "marginal_only",
         hide = true,
-        help = "Fewest receivers of a link community to fit it (with --link-community or \
-                --stratify-by-link-community)",
+        help = "Fewest receivers of a link community to fit it",
         long_help = "Fewest receivers of a link community (cells with at least one link\n\
                      in it) to fit it: --link-community refuses a smaller one with a\n\
-                     message, --stratify-by-link-community leaves it out. Each receiver\n\
+                     message, a stratified run leaves it out. Each receiver\n\
                      is a row of the fits, which need exposed and unexposed receivers both."
     )]
     pub min_receivers: usize,

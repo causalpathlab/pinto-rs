@@ -1,4 +1,4 @@
-//! `pinto lra --stratify-by-link-community`: the whole tissue and every link
+//! `pinto lra` stratified by link community (its default on a run with them): the whole tissue and every link
 //! community large enough, in one run, collected into one table with a
 //! `link_community` column.
 

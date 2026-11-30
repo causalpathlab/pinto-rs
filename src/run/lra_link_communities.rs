@@ -75,6 +75,34 @@ pub(super) fn link_communities(a: LinkCommunitiesToolArgs) -> anyhow::Result<Vec
     Ok(vec![Content::Text(lines.join("\n")), Content::Json(reply)])
 }
 
+/// A test run at `dir` with two link communities recorded (0: a–b and b–c,
+/// three receivers; 1: c–d, two), or none; its manifest.
+#[cfg(test)]
+pub(crate) fn run_with_link_communities(dir: &std::path::Path, communities: bool) -> String {
+    use crate::util::metadata::PintoMetadata;
+    let prefix = dir.join("run").to_string_lossy().into_owned();
+    let mut meta = PintoMetadata {
+        prefix: prefix.clone(),
+        ..Default::default()
+    };
+    if communities {
+        let cells: Vec<Box<str>> = ["a", "b", "c", "d"].map(Box::from).to_vec();
+        let table = format!("{prefix}.link_community.parquet");
+        crate::link_community::outputs::write_link_communities(
+            &table,
+            &[(0, 1), (1, 2), (2, 3)],
+            &[0, 0, 1],
+            &cells,
+            None,
+        )
+        .unwrap();
+        meta.outputs.link_community = Some(table);
+    }
+    let manifest = format!("{prefix}.pinto.json");
+    meta.write(std::path::Path::new(&manifest)).unwrap();
+    manifest
+}
+
 #[cfg(test)]
 #[path = "tests/lra_link_communities.rs"]
 mod tests;

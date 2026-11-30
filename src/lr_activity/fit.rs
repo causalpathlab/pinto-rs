@@ -134,9 +134,9 @@ pub(crate) fn check_method_flags(args: &SrtLrActivityArgs) -> anyhow::Result<()>
          methods are marginal statistics themselves"
     );
     anyhow::ensure!(
-        args.link_community.is_none() && !args.stratify_by_link_community,
-        "--link-community and --stratify-by-link-community apply to --method \
-         contact-effect; the co-expression methods already report each link community"
+        args.link_community.is_none() && !args.marginal_only,
+        "--link-community and --marginal-only apply to --method contact-effect; the \
+         co-expression methods already report each link community"
     );
     anyhow::ensure!(
         args.null_permutations == 0,
@@ -659,9 +659,22 @@ fn contact_effect(args: &SrtLrActivityArgs, input: &LraInput, out: &str) -> anyh
     use crate::lr_activity::ligand_effect::{RunInputs, Settings};
     let memory_budget = crate::util::memory::budget_var()?;
     let contacts = load_contacts(input)?;
-    let link_community_of_pair = (args.link_community.is_some() || args.stratify_by_link_community)
-        .then(|| crate::lr_activity::input::link_community_of_contacts(input, &contacts))
-        .transpose()?;
+    let stratify = stratifies(args, input);
+    let read = (args.link_community.is_some() || stratify)
+        .then(|| crate::lr_activity::input::link_community_of_contacts(input, &contacts));
+    // by default, a link-community table that cannot be read leaves the whole
+    // tissue, said so, rather than no table at all
+    let link_community_of_pair = match read {
+        Some(Err(e)) if stratify => {
+            log::warn!(
+                "Estimating on the whole tissue alone: the run's link communities could not \
+                 be read ({e:#}); --marginal-only says so without trying"
+            );
+            None
+        }
+        read => read.transpose()?,
+    };
+    let stratify = stratify && link_community_of_pair.is_some();
     let manifest = record_manifest(input, out, &contacts)?;
     let inputs = RunInputs {
         settings: Settings {
@@ -706,11 +719,27 @@ fn contact_effect(args: &SrtLrActivityArgs, input: &LraInput, out: &str) -> anyh
             .map(|(c, n)| (c.as_slice(), n.as_slice())),
         link_community_of_pair: link_community_of_pair.as_deref(),
     };
-    if args.stratify_by_link_community {
+    if stratify {
         crate::lr_activity::ligand_effect::stratified::run_stratified(&inputs).map(drop)
     } else {
         run(&inputs)
     }
+}
+
+/// Whether a contact-effect run estimates through each link community as well
+/// as on the whole tissue: by default, when its `--from` run has link
+/// communities, unless `--marginal-only` or a single scope is asked
+/// (`--link-community`, `--shard`, `--only`).
+fn stratifies(args: &SrtLrActivityArgs, input: &LraInput) -> bool {
+    let records = input
+        .run
+        .as_ref()
+        .is_some_and(|run| run.meta.outputs.link_community.is_some());
+    let one_scope = args.marginal_only
+        || args.link_community.is_some()
+        || args.shard.is_some()
+        || !args.only.is_empty();
+    crate::lr_activity::stratifies_by_default(records, one_scope)
 }
 
 /// Whether output prefixes `a` and `b`, their folders made, name the same

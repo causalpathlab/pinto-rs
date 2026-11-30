@@ -46,6 +46,15 @@ mod tests;
 pub use args::{LraSimulateArgs, SrtLrActivityArgs};
 pub use fit::{fit_lra_simulate, fit_srt_lr_activity};
 
+/// Whether a contact-effect `pinto lra` estimates through each link
+/// community as well as on the whole tissue: by default when its `--from` run
+/// `records` a link-community table, unless the call asks for `one_scope`
+/// (`--marginal-only`, `--link-community`, `--shard` or `--only`). The
+/// command line and MCP decide by this alike.
+pub fn stratifies_by_default(records: bool, one_scope: bool) -> bool {
+    records && !one_scope
+}
+
 /// What `pinto lra --method {method} -o {out}` writes (with `--only`
 /// `only`, when not empty), its table first: the names its writers write
 /// and the MCP reply reads.
