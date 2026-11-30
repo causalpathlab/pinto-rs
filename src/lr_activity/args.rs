@@ -465,6 +465,57 @@ pub struct LraSimulateArgs {
 
     #[arg(
         long,
+        value_name = "K",
+        requires = "from",
+        conflicts_with = "plant_region",
+        help = "Plant the effect only through the links of this link community",
+        long_help = "Plant every effect only through the links of link community K of the\n\
+                     --from run (`pinto lra link-communities` lists them): a receiver's true\n\
+                     dose sums only the producers it reaches through K's links (a share\n\
+                     of them, --planted-link-share), and only K's receivers respond. Each\n\
+                     run is read on the whole tissue, on K and on another community\n\
+                     (--null-link-community) as `pinto lra --link-community` reads them,\n\
+                     each against the truth of its own arms: power where the effect is,\n\
+                     what reaches the other community through shared receivers, and type\n\
+                     I error on null pairs in all three."
+    )]
+    pub plant_link_community: Option<i64>,
+
+    #[arg(
+        long,
+        value_name = "K",
+        requires = "plant_link_community",
+        help = "The link community read beside the planted one (default: the largest other)",
+        long_help = "The link community read beside the planted one, where nothing is\n\
+                     planted through its links; by default the largest other community\n\
+                     with --min-receivers receivers."
+    )]
+    pub null_link_community: Option<i64>,
+
+    #[arg(
+        long,
+        value_name = "SHARE",
+        default_value_t = 1.0,
+        requires = "plant_link_community",
+        help = "Share of the planted community's links that carry the ligand",
+        long_help = "Share of the planted community's links that carry the ligand, in\n\
+                     (0, 1], drawn once per call from --seed: a sparser interaction than\n\
+                     the community itself. The estimator never sees which links carry it."
+    )]
+    pub planted_link_share: f64,
+
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS,
+        requires = "plant_link_community",
+        hide = true,
+        help = "Fewest receivers of a link community to read it (with --plant-link-community)"
+    )]
+    pub min_receivers: usize,
+
+    #[arg(
+        long,
         value_name = "FILE",
         value_hint = ValueHint::FilePath,
         help = "Reference data (a real data set) to draw the program genes with",

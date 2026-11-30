@@ -109,14 +109,36 @@ pub struct Tissue {
     pub community: Option<CommunityScope>,
 }
 
-/// The whole tissue's folds, design and scopes, while it is under a link
-/// community ([`Tissue::enter_community`]).
-pub struct WholeTissue {
-    cf: CrossFit,
-    design: Design,
-    steps: Vec<AdjustmentStep>,
-    scopes: Vec<(Box<str>, Scope)>,
-    scope_rows: Vec<Vec<u32>>,
+/// What the fits read of a tissue beyond its rows: its cross-fitting
+/// folds, design and adjustment steps, and its scopes with their rows.
+pub struct FitParts {
+    pub cf: CrossFit,
+    pub design: Design,
+    pub steps: Vec<AdjustmentStep>,
+    pub scopes: Vec<(Box<str>, Scope)>,
+    pub scope_rows: Vec<Vec<u32>>,
+}
+
+/// A tissue's [`FitParts`] under one link community, beside the tissue
+/// ([`Tissue::community_view`]).
+pub struct CommunityView {
+    pub community: CommunityScope,
+    pub parts: FitParts,
+}
+
+impl CommunityView {
+    /// Its rows as the fits read them.
+    pub fn rows(&self) -> super::fits::Rows<'_> {
+        let p = &self.parts;
+        super::fits::Rows {
+            design: &p.design,
+            steps: &p.steps,
+            cf: &p.cf,
+            scope_rows: &p.scope_rows,
+            share: None,
+            jackknife: None,
+        }
+    }
 }
 
 /// One nested adjustment set: a column prefix of [`Tissue::design`].
@@ -375,13 +397,13 @@ impl Tissue {
         }
     }
 
-    /// The tissue under link community `community`, as [`Tissue::build`]
-    /// with it would make it from the same inputs: the rows outside it out of
-    /// every fold (the design's Grams on those folds, its matrix shared) and
-    /// of every scope. The whole tissue's folds, design and scopes are
-    /// handed back for [`Tissue::leave_community`]; nothing else changes, so
-    /// no data is read again.
-    pub fn enter_community(&mut self, community: CommunityScope) -> anyhow::Result<WholeTissue> {
+    /// The tissue's folds, design and scopes under link community
+    /// `community`, as [`Tissue::build`] with it would make them from the same
+    /// inputs: the rows outside it out of every fold (the design's Grams on
+    /// those folds, its matrix shared) and of every scope. The tissue itself
+    /// is left whole, so runs reading it at once can each read the community
+    /// too; nothing is read again.
+    pub fn community_view(&self, community: CommunityScope) -> anyhow::Result<CommunityView> {
         anyhow::ensure!(
             self.community.is_none(),
             "the tissue is under link community {} already",
@@ -397,22 +419,54 @@ impl Tissue {
                 design: design.prefix(s.design.p()),
             })
             .collect();
-        let whole = WholeTissue {
-            cf: std::mem::replace(&mut self.cf, cf),
-            design: std::mem::replace(&mut self.design, design),
-            steps: std::mem::replace(&mut self.steps, steps),
-            scopes: std::mem::take(&mut self.scopes),
-            scope_rows: std::mem::take(&mut self.scope_rows),
+        // every scope over the community's receivers only; a scope none of
+        // them is in has nothing to report and is dropped
+        let (scopes, scope_rows) = self
+            .scopes
+            .iter()
+            .zip(&self.scope_rows)
+            .map(|(scope, rows)| {
+                let inside = rows
+                    .iter()
+                    .copied()
+                    .filter(|&row| community.in_community[row as usize])
+                    .collect::<Vec<u32>>();
+                (scope.clone(), inside)
+            })
+            .filter(|(_, rows)| !rows.is_empty())
+            .unzip();
+        Ok(CommunityView {
+            community,
+            parts: FitParts {
+                cf,
+                design,
+                steps,
+                scopes,
+                scope_rows,
+            },
+        })
+    }
+
+    /// The tissue under link community `community` ([`Tissue::community_view`]),
+    /// its whole folds, design and scopes handed back for
+    /// [`Tissue::leave_community`].
+    pub fn enter_community(&mut self, community: CommunityScope) -> anyhow::Result<FitParts> {
+        let CommunityView { community, parts } = self.community_view(community)?;
+        let whole = FitParts {
+            cf: std::mem::replace(&mut self.cf, parts.cf),
+            design: std::mem::replace(&mut self.design, parts.design),
+            steps: std::mem::replace(&mut self.steps, parts.steps),
+            scopes: std::mem::replace(&mut self.scopes, parts.scopes),
+            scope_rows: std::mem::replace(&mut self.scope_rows, parts.scope_rows),
         };
         self.community = Some(community);
-        self.set_scopes();
         Ok(whole)
     }
 
     /// The whole tissue again, from what [`Tissue::enter_community`] handed
     /// back.
-    pub fn leave_community(&mut self, whole: WholeTissue) {
-        let WholeTissue {
+    pub fn leave_community(&mut self, whole: FitParts) {
+        let FitParts {
             cf,
             design,
             steps,

@@ -253,6 +253,17 @@ lra_tool_args!(LraSimulateToolArgs {
     pub targets: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plant_region: Option<String>,
+    /// `--plant-link-community`, `--null-link-community`,
+    /// `--planted-link-share` and `--min-receivers`: the effect planted
+    /// through one link community's links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plant_link_community: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub null_link_community: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planted_link_share: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_receivers: Option<usize>,
     /// `--reference-data` and `--reference-data-labels`: the data set the
     /// program genes are drawn with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -350,12 +361,27 @@ impl LraSimulateToolArgs {
             },
             "seed": self.seed.unwrap_or(crate::lr_activity::args::DEFAULT_SEED),
             "plant_region": self.plant_region,
+            "plant_link_community": crate::lr_activity::ligand_effect::simulate::PlantLinkCommunity::asked(
+                self.plant_link_community.map(|planted| crate::lr_activity::ligand_effect::simulate::PlantLinkCommunity {
+                    planted,
+                    other: self.null_link_community,
+                    link_share: self.planted_link_share.unwrap_or(1.0),
+                }),
+                self.min_receivers.unwrap_or(crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS),
+            ),
             "assignment": crate::util::cli::value_name(&self.pair_assignment()?),
         });
-        let differs: Vec<&str> = ["scenario", "asked", "seed", "plant_region", "assignment"]
-            .into_iter()
-            .filter(|k| made[*k] != want[*k])
-            .collect();
+        let differs: Vec<&str> = [
+            "scenario",
+            "asked",
+            "seed",
+            "plant_region",
+            "plant_link_community",
+            "assignment",
+        ]
+        .into_iter()
+        .filter(|k| made[*k] != want[*k])
+        .collect();
         anyhow::ensure!(
             differs.is_empty(),
             "{} was made with another {} ({}); {NOT_WRITTEN_OVER}",
@@ -622,6 +648,18 @@ pub(super) fn lra_simulate_argv(
     }
     if let Some(r) = &a.plant_region {
         argv.push(flag_value("--plant-region", r));
+    }
+    if let Some(k) = a.plant_link_community {
+        argv.push(flag_value("--plant-link-community", k));
+    }
+    if let Some(k) = a.null_link_community {
+        argv.push(flag_value("--null-link-community", k));
+    }
+    if let Some(s) = a.planted_link_share {
+        argv.push(flag_value("--planted-link-share", s));
+    }
+    if let Some(n) = a.min_receivers {
+        argv.push(flag_value("--min-receivers", n));
     }
     // the labels go in whether or not the data does, so the command's own
     // check refuses labels with no data

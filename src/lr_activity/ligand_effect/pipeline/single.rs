@@ -145,6 +145,7 @@ pub fn run_simulate_one(
         ..prep.eopts
     };
     let region = planted_region(tissue, a.plant_region)?;
+    let communities = super::sim_communities(inp, &prep)?;
     let scen = Scenario {
         region,
         ..one.scenario
@@ -250,6 +251,7 @@ pub fn run_simulate_one(
             gene_fields: &[],
             field: Some(&field),
             reference_data: reference_data.as_ref(),
+            communities: communities.as_ref(),
         };
         let s = if l.planted {
             scen
@@ -298,6 +300,13 @@ pub fn run_simulate_one(
         "rep": scen.rep,
         "scenario": ScenarioKeys::from(&scen),
         "plant_region": a.plant_region,
+        "plant_link_community": simulate::PlantLinkCommunity::asked(a.plant_link_community, a.min_receivers),
+        "link_communities_read": communities.as_ref().map(|c| {
+            std::iter::once(&c.planted)
+                .chain(&c.other)
+                .map(|v| v.community.link_community)
+                .collect::<Vec<i64>>()
+        }),
         "reference_data": reference_data.as_ref().map(|r| r.provenance()),
         "planted": n1,
         "null": n0,

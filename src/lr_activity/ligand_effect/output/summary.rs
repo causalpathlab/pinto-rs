@@ -3,7 +3,7 @@
 use super::compare::{comparison, is_null, scenario_groups};
 use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::rows::{EffectRow, Moments};
-use crate::lr_activity::ligand_effect::simulate::{RegionRead, SimRow};
+use crate::lr_activity::ligand_effect::simulate::{CommunityRead, RegionRead, SimRow};
 
 /// Decimals to print a percent change and its interval with, from the
 /// largest of them: two under a percent (whole percents would read +0% to
@@ -124,6 +124,20 @@ fn on_region(r: &SimRow, pick: fn(&RegionRead) -> Estimate) -> Read {
     })
 }
 
+/// An estimate of a link-community read (the planted community's, or with
+/// `planted` false the other one's) against that read's truths; NaN without
+/// a planted link community.
+fn on_community(r: &SimRow, planted: bool, pick: fn(&CommunityRead) -> Estimate) -> Read {
+    let nan = f64::NAN;
+    r.link_communities
+        .iter()
+        .find(|c| c.planted == planted)
+        .map_or((nan, nan, nan, nan, nan), |c| {
+            let e = pick(c);
+            (e.theta, e.se, e.crit(), c.truth, c.truth_exposed)
+        })
+}
+
 /// An estimate read against the pooled row's truths.
 fn est(e: &Estimate, r: &SimRow) -> Read {
     (e.theta, e.se, e.crit(), r.truth, r.truth_exposed)
@@ -134,20 +148,56 @@ fn est(e: &Estimate, r: &SimRow) -> Read {
 type Read = (f64, f64, f64, f64, f64);
 type View = fn(&SimRow) -> Read;
 
-/// The lines of a scenario, in print order; `region` only under a planted
-/// region.
-/// Each with whether it reads the planted region's row, and so is shown
-/// only under one.
-const VIEWS: [(&str, View, bool); 9] = [
-    ("dr", |r| est(&r.estimate, r), false),
-    ("region", |r| on_region(r, |g| g.estimate), true),
-    ("vs_rest", |r| on_region(r, |g| g.versus_rest), true),
-    ("unadj", |r| est(&r.unadj, r), false),
-    ("ipw", |r| est(&r.ipw, r), false),
-    ("outcome", |r| est(&r.outcome, r), false),
-    ("section", |r| est(&r.steps[0], r), false),
-    ("spatial", |r| est(&r.steps[1], r), false),
-    ("identity", |r| est(&r.steps[2], r), false),
+/// What a line of a scenario needs to be shown.
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Always,
+    /// A planted region's row.
+    UnderRegion,
+    /// A planted link community's reads.
+    UnderLinkCommunity,
+}
+
+/// The lines of a scenario, in print order, each with what it needs to be
+/// shown.
+const VIEWS: [(&str, View, Shown); 13] = [
+    ("dr", |r| est(&r.estimate, r), Shown::Always),
+    (
+        "region",
+        |r| on_region(r, |g| g.estimate),
+        Shown::UnderRegion,
+    ),
+    (
+        "vs_rest",
+        |r| on_region(r, |g| g.versus_rest),
+        Shown::UnderRegion,
+    ),
+    (
+        "planted_lc",
+        |r| on_community(r, true, |c| c.estimate),
+        Shown::UnderLinkCommunity,
+    ),
+    (
+        "planted_lc_or",
+        |r| on_community(r, true, |c| c.outcome),
+        Shown::UnderLinkCommunity,
+    ),
+    (
+        "other_lc",
+        |r| on_community(r, false, |c| c.estimate),
+        Shown::UnderLinkCommunity,
+    ),
+    (
+        "other_lc_or",
+        |r| on_community(r, false, |c| c.outcome),
+        Shown::UnderLinkCommunity,
+    ),
+    ("unadj", |r| est(&r.unadj, r), Shown::Always),
+    ("ipw", |r| est(&r.ipw, r), Shown::Always),
+    ("outcome", |r| est(&r.outcome, r), Shown::Always),
+    ("section", |r| est(&r.steps[0], r), Shown::Always),
+    ("spatial", |r| est(&r.steps[1], r), Shown::Always),
+    ("identity", |r| est(&r.steps[2], r), Shown::Always),
 ];
 
 /// What the columns mean, and the column headings.
@@ -158,7 +208,7 @@ fn sim_legend() -> String {
          effect among the truly exposed. \
          `estim` is the share of runs with a reported estimate; `reject` the share \
          significant at 5%: type I error where nothing is planted, power elsewhere; `atten` mean estimate / mean effect among the \
-         exposed under a planted effect. section/spatial/identity are the partial adjustments; `region` is the estimate on the planted region's row and `vs_rest` the region minus the rest, both against that region's truths.\n",
+         exposed under a planted effect. section/spatial/identity are the partial adjustments; `region` is the estimate on the planted region's row and `vs_rest` the region minus the rest, both against that region's truths; `planted_lc` and `other_lc` (`_or` the outcome regression) are the run read as --link-community reads the planted community and another one, each against the truths of its own arms.\n",
     );
     out += &format!(
         "  {:<15} {:>5}  {:>7} {:>7}  {:>5} {:>7}  {:<6} {:>6}  {:>6}\n",
@@ -220,7 +270,7 @@ fn view_line(name: &str, view: View, g: &[&SimRow], null: bool) -> String {
         )
     };
     format!(
-        "  {name:<9} {estim:>5.2}  {bias:>+7.3} {bias_x:>+7.3}  {:>5} {:>7}  {:<6} {:>6}  {atten:>6}\n",
+        "  {name:<15} {estim:>5.2}  {bias:>+7.3} {bias_x:>+7.3}  {:>5} {:>7}  {:<6} {:>6}  {atten:>6}\n",
         share(&cover),
         share(&cover_x),
         if null { "type I" } else { "power" },
@@ -240,8 +290,13 @@ pub fn sim_summary(rows: &[SimRow], planted: Option<&str>) -> String {
         let g: Vec<&SimRow> = idx.iter().map(|&i| &rows[i]).collect();
         let null = is_null(&g[0].scenario);
         out += &scenario_title(&key, &g);
-        for (name, view, needs_region) in VIEWS {
-            if needs_region && g[0].scenario.region.is_none() {
+        for (name, view, shown) in VIEWS {
+            let skip = match shown {
+                Shown::Always => false,
+                Shown::UnderRegion => g[0].scenario.region.is_none(),
+                Shown::UnderLinkCommunity => g[0].link_communities.is_empty(),
+            };
+            if skip {
                 continue;
             }
             out += &view_line(name, view, &g, null);

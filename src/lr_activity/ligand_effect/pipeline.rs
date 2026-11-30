@@ -964,6 +964,8 @@ struct Benchmark<'a> {
     pb: &'a Progress,
     /// `--reference-data`, fitted ([`fit_reference_program_genes`]).
     reference_data: Option<&'a simulate::reference_data::ReferenceProgramGenes>,
+    /// `--plant-link-community` ([`sim_communities`]).
+    communities: Option<&'a simulate::SimCommunities>,
 }
 
 /// `--reference-data` fitted over the program genes of the pairs `order`, each
@@ -1093,6 +1095,7 @@ impl Benchmark<'_> {
             gene_fields: self.gene_fields,
             field: None,
             reference_data: self.reference_data,
+            communities: self.communities,
         };
         // Scenarios are independent: run as many at once as the memory
         // budget allows (each holds about a pair's worth of vectors).
@@ -1119,6 +1122,47 @@ impl Benchmark<'_> {
             vec![(si, r)]
         })
     }
+}
+
+/// `--plant-link-community`: the planted community and the one read beside
+/// it on the tissue ([`simulate::plant_link_community`]), shared by every
+/// run of the call; `None` without it.
+pub(super) fn sim_communities(
+    inp: &RunInputs<'_>,
+    prep: &Prepared,
+) -> anyhow::Result<Option<simulate::SimCommunities>> {
+    let a = &inp.settings;
+    let Some(plant) = a.plant_link_community else {
+        return Ok(None);
+    };
+    let of_pair = inp.link_community_of_pair.ok_or_else(|| {
+        anyhow::anyhow!("--plant-link-community needs the --from run's link communities")
+    })?;
+    let c = simulate::plant_link_community(
+        &prep.tissue,
+        inp.pairs,
+        of_pair,
+        plant,
+        a.min_receivers,
+        a.seed,
+    )?;
+    let links = |c: &super::contacts::Contacts| {
+        (0..prep.tissue.n()).map(|r| c.degree(r)).sum::<usize>() / 2
+    };
+    info!(
+        target: LOG_TARGET,
+        "Planting every effect through link community {} ({} of its {} links carry the \
+         ligand, {} receivers); read beside it: {}",
+        plant.planted,
+        links(&c.planted_links),
+        links(&c.planted.community.exposure_contacts),
+        c.planted.community.receiver_rows.len(),
+        c.other.as_ref().map_or_else(
+            || "no other community with enough receivers".to_string(),
+            |o| format!("link community {}", o.community.link_community)
+        )
+    );
+    Ok(Some(c))
 }
 
 /// The region code `--plant-region` names among the tissue's `--region`
@@ -1169,6 +1213,7 @@ pub(super) fn run_grid(
         ..prep.eopts
     };
     let region = planted_region(&prep.tissue, a.plant_region)?;
+    let communities = sim_communities(inp, &prep)?;
     let order = benchmark_pairs(&prep, eopts, gopts.pairs, region)?;
     let confounder_gene = real_gene_confounder(&prep, &order);
     settle_real_gene(&prep.pairs, confounder_gene.as_ref(), &mut gopts);
@@ -1219,6 +1264,7 @@ pub(super) fn run_grid(
         seed: a.seed,
         pb: &pb,
         reference_data: reference_data.as_ref(),
+        communities: communities.as_ref(),
     };
     let mut runs: Vec<shard::SimRun> = Vec::new();
     for (o, &k) in order.iter().enumerate() {

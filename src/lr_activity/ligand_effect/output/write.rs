@@ -2,9 +2,10 @@
 
 use super::columns::Columns;
 use crate::lr_activity::ligand_effect::baselines::{Baselines, CellTypeTest, TypeLabels, TypePair};
+use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::null_draws::NullRow;
 use crate::lr_activity::ligand_effect::rows::{CurvePoint, EffectRow, Moments};
-use crate::lr_activity::ligand_effect::simulate::{RegionRead, SimRow, COMPARED};
+use crate::lr_activity::ligand_effect::simulate::{CommunityRead, RegionRead, SimRow, COMPARED};
 
 /// The `q_scope` of a table of every pair. The column (named when tables
 /// carried BH q-values) names the pairs co-expression's local fdr is fitted
@@ -321,7 +322,47 @@ pub fn write_sim_scored(
         .d("effect_unadj_p", |r| r.unadj.p())
         .d("effect_ipw_p", |r| r.ipw.p())
         .d("effect_outcome_p", |r| r.outcome.p());
+    for (prefix, planted) in LINK_COMMUNITY_READS {
+        let on = move |pick: fn(&CommunityRead) -> f64| {
+            move |r: &SimRow| community_read(r, planted).map_or(f64::NAN, pick)
+        };
+        c.d(&format!("{prefix}_dr_p"), on(|x| x.estimate.p()))
+            .d(&format!("{prefix}_outcome_p"), on(|x| x.outcome.p()));
+    }
     c.write(path)
+}
+
+/// The run's two link-community reads (`--plant-link-community`), by the
+/// prefix of their columns: the planted community's and the other one's.
+const LINK_COMMUNITY_READS: [(&str, bool); 2] = [("planted_lc", true), ("other_lc", false)];
+
+/// The run's read on the planted link community (`planted`) or the other.
+fn community_read(r: &SimRow, planted: bool) -> Option<&CommunityRead> {
+    r.link_communities.iter().find(|x| x.planted == planted)
+}
+
+/// Each link-community read's columns, `{prefix}_…`: the community, its
+/// truths, and the doubly robust estimate and the outcome regression with
+/// their SEs, degrees of freedom and 0/1 rejection at 5%; NaN without a
+/// planted link community.
+fn link_community_columns(c: &mut Columns<'_, SimRow>) {
+    for (prefix, planted) in LINK_COMMUNITY_READS {
+        let on = move |pick: fn(&CommunityRead) -> f64| {
+            move |r: &SimRow| community_read(r, planted).map_or(f64::NAN, pick)
+        };
+        let name = |what: &str| format!("{prefix}_{what}");
+        c.f(&name("link_community"), on(|x| x.link_community as f64))
+            .f(&name("truth"), on(|x| x.truth))
+            .f(&name("truth_exposed"), on(|x| x.truth_exposed))
+            .f(&name("estimate"), on(|x| x.estimate.theta))
+            .f(&name("se"), on(|x| x.estimate.se))
+            .f(&name("df"), on(|x| x.estimate.df))
+            .f(&name("reject"), on(|x| rejected(x.estimate)))
+            .f(&name("outcome"), on(|x| x.outcome.theta))
+            .f(&name("outcome_se"), on(|x| x.outcome.se))
+            .f(&name("outcome_df"), on(|x| x.outcome.df))
+            .f(&name("outcome_reject"), on(|x| rejected(x.outcome)));
+    }
 }
 
 /// The columns of [`write_sim`].
@@ -402,5 +443,11 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
         .f("effect_ipw_df", |r| r.ipw.df)
         .f("effect_outcome_se", |r| r.outcome.se)
         .f("effect_outcome_df", |r| r.outcome.df);
+    link_community_columns(&mut c);
     c
+}
+
+/// 1 where `e` rejects at 5%, else 0.
+fn rejected(e: Estimate) -> f64 {
+    f64::from(u8::from(e.rejects()))
 }

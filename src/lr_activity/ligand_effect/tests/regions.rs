@@ -132,6 +132,7 @@ pub(super) fn planted_run(code: u32) -> SimRow {
         baseline_seconds: 0.0,
         region: None,
         field_sha256: None,
+        link_communities: Vec::new(),
     }
 }
 
