@@ -181,9 +181,12 @@ impl LraToolArgs {
         if self.null_permutations.unwrap_or(0) > 0 && method == LraMethod::ContactEffect {
             made.push(output::null_beside(&table).into());
         }
-        // the communities' own tables are known once the run has read them
+        // which communities the run fits is known once it has read them:
+        // every community table already under `out` counts as written, so a
+        // call never writes over one
         if self.stratify_by_link_community && method == LraMethod::ContactEffect {
             made.push(output::collect::by_link_community_path(out).into());
+            made.extend(community_tables_under(out));
         }
         made
     }
@@ -537,6 +540,31 @@ fn method_can_read(method: LraMethod, run: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The `--link-community` tables already under the prefix `out`
+/// (`{out}.lra.link-community-K…`), each a file a stratified run may write.
+fn community_tables_under(out: &str) -> Vec<PathBuf> {
+    let path = Path::new(out);
+    let (Some(dir), Some(stem)) = (path.parent(), path.file_name()) else {
+        return Vec::new();
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let prefix = format!("{}.lra.link-community-", stem.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| path.with_file_name(e.file_name()))
+        .collect();
+    found.sort();
+    found
+}
+
 /// `pinto lra` for `a` with `method`, reading `run` (or its data files) and
 /// writing under `out`: each choice the tool was given, as the command line
 /// takes it ([`LraOptions::argv`]).
@@ -829,12 +857,20 @@ pub(super) fn lra(cli: &clap::Command, a: LraToolArgs, cx: &Call) -> anyhow::Res
             }
         } else {
             let manifest = PathBuf::from(run.map_or_else(|| manifest_path(&o), str::to_string));
-            if let Some(reply) = read_finished(
-                cx,
-                &made,
-                || made_as_asked(&a, method, &manifest, &made),
-                |checked| lra_reply(&a, method, checked.then_some(&argv[..]), run, &made),
-            ) {
+            // a stratified run's communities depend on min_receivers, which
+            // its tables do not record: it is never read back
+            let read_back = !a.stratify_by_link_community;
+            if let Some(reply) = read_back
+                .then(|| {
+                    read_finished(
+                        cx,
+                        &made,
+                        || made_as_asked(&a, method, &manifest, &made),
+                        |checked| lra_reply(&a, method, checked.then_some(&argv[..]), run, &made),
+                    )
+                })
+                .flatten()
+            {
                 return reply;
             }
         }

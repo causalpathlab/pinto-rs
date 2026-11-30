@@ -278,7 +278,7 @@ pub struct SrtLrActivityArgs {
     #[arg(
         long,
         requires = "from",
-        conflicts_with_all = ["link_community", "shard"],
+        conflicts_with_all = ["link_community", "shard", "only"],
         help = "Estimate on the whole tissue and through each link community, in one run",
         long_help = "Estimate on the whole tissue, then through each link community of the\n\
                      --from run in turn, as --link-community K would, in one run: the contacts\n\
