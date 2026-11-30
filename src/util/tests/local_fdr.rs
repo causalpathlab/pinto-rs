@@ -6,12 +6,11 @@ use crate::util::local_fdr::{two_groups, NormalNull};
 
 /// `n` statistics at the quantiles of `N(mean, sd²)`, deterministic.
 fn normal_quantiles(n: usize, mean: f64, sd: f64) -> Vec<f64> {
-    use special::Error as _;
+    use legume_numeric::continuous_distribution::{
+        ContinuousDistributionSymmetricAboutZero, StandardNormalDistribution,
+    };
     (0..n)
-        .map(|k| {
-            let u = (k as f64 + 0.5) / n as f64;
-            mean + sd * std::f64::consts::SQRT_2 * (2.0 * u - 1.0).inv_error()
-        })
+        .map(|k| mean + sd * StandardNormalDistribution.quantile((k as f64 + 0.5) / n as f64))
         .collect()
 }
 

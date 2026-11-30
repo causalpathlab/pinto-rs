@@ -42,8 +42,8 @@ metal = [
 hdf5 = ["data-beans/hdf5"]
 
 [dependencies]
-data-beans = { version = "0.14", default-features = false, features = ["aux", "alg", "tensor", "sim"] }
-legume-numeric = { version = "0.10.17", features = ["matrix", "param", "candle", "mcmc"] }
+data-beans = { version = "0.14.4", default-features = false, features = ["aux", "alg", "tensor", "sim"] }
+legume-numeric = { version = "0.10.22", features = ["matrix", "param", "candle", "mcmc", "count_quantile", "continuous_distribution"] }
 graph-embedding-util = { version = "0.14", package = "legume-graph-embedding" }
 # Per-cell covariates as a second axis of batch, shared with senna and chickpea.
 genomic-data = { version = "0.6.6", package = "legume-genomic-types" }

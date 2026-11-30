@@ -549,11 +549,11 @@ pub struct LraSimulateArgs {
                      a program gene the data set has is drawn from that group's count\n\
                      distribution around the tissue's own mean count, correlated with the\n\
                      other program genes as in the data set, in place of the Poisson\n\
-                     log-normal draw. The planted effect keeps its log fold change (θ, from\n\
-                     effect_pve over a unit log-rate variance, as without reference data);\n\
-                     the spread around it is the data set's own, so effect_pve is then a\n\
-                     size on the log scale rather than an exact share. The record names the\n\
-                     data set by size and a fingerprint of its content."
+                     log-normal draw. effect_pve, response_field_pve and the noise they leave\n\
+                     are then shares of V, the data set's log-mean variance within its cell\n\
+                     groups (recorded), not of 1; the noise is each group's own spread, its\n\
+                     mixture tempered by data-beans to keep the noise's share of it. The\n\
+                     record names the data set by size and a fingerprint of its content."
     )]
     pub reference_data: Option<Box<str>>,
 

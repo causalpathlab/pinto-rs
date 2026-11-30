@@ -111,7 +111,10 @@ pub struct Scenario {
     /// `√pve / sd(x)` times the exposure term `x` (true exposure × the bin's
     /// share × the dose share), its variance taken over responding receivers
     /// within their identity bins. Effect, field and log-rate noise share a
-    /// unit variance, so the PVE also sets the noise and hence power. The
+    /// variance `V`, 1, or the reference cells' log-mean variance within
+    /// their groups under reference data
+    /// ([`super::reference_data::ReferenceProgramGenes::log_mean_variance_within`]),
+    /// so the PVE also sets the noise and hence power. The
     /// effect's log-rate coefficient is capped at [`MAX_EFFECT_COEF`]: where
     /// nearly every responder is exposed, the PVE asked is then not reached.
     pub effect_pve: f64,
@@ -151,7 +154,7 @@ pub struct Scenario {
 }
 
 impl Scenario {
-    /// Effect, field and noise share a unit variance: each PVE at least 0,
+    /// Effect, field and noise share one variance: each PVE at least 0,
     /// the response's two summing to at most 1, the ligand's below 1. The
     /// field's scale is positive, the dose response's midpoint a quantile and
     /// its order at least 1.

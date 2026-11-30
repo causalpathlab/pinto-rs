@@ -15,34 +15,51 @@
 //! first (the donor-only state, when there is one, the next; never the pool
 //! data-beans fits the labels of fewer than 100 cells in): state `c`'s mean
 //! count of gene `g` is its cell group's, `m[c,g]`. A spot's expected count
-//! adds the nuisance on the count scale:
+//! is the exponential of terms on the log-mean scale:
 //!
 //! ```text
-//! μ[g,i] = exp(D[g,d] + S[g,s]) · Σ_c w[i,c] · m[c,g] · exp(X[g,c,d])
+//! log μ[g,i] = a[g] + D[g,d] + S[g,s] + E[g,i] + ln Σ_c w[i,c] · exp(T[g,c] + X[g,c,d])
+//! T[g,c] = s_T · (ln m[c,g] − a[g])           a[g] = Σ_c π[c] · ln m[c,g]
 //! z[g,i] = ρ[c*,g] · zd[i] + √(1 − ρ[c*,g]²) · e[g,i]
 //! e[g,i] = L[h(g)] · η[i] + σ[h(g)] · ε[g,i]     (ε[g,i] for a gene outside the copula)
 //! y[g,i] = F⁻¹_{c*,g}(Φ(z[g,i]); counts scaled by μ[g,i] / m[c*,g])
 //! ```
 //!
-//! `c*` is the spot's dominant state, `F_{c,g}` its cell group's count
-//! distribution of the gene (a Poisson of mean `μ` where the group never
-//! shows it), `zd` the spot's depth coordinate, `L` the copula's loadings
-//! and `σ` each gene's own part. A spot of one state with no nuisance draws
-//! its cell group's counts exactly; depth and the noise beyond the states
-//! are the reference data's own. The nuisance is a share of the reference
-//! data's own log-count variance between states: `V = T / pve_type`, `T`
-//! the variance over the spots of a gene's log mixture mean, averaged over
-//! detected genes weighted by their mean count
-//! ([`cell_type_log_count_variance`] over [`pve_genes`]), so the realized PVE
-//! over those genes (the manifest's `realized_pve_expressed_genes`) meets the
-//! targets in expectation.
+//! `c*` is the spot's dominant state, `π` the states' shares of the spots,
+//! `E` noise drawn iid N(0, 1) per spot and gene (the part of the noise
+//! the mixtures do not carry, below), `F_{c,g}` the cell
+//! group's count distribution of the gene (a Poisson of mean `μ` where the
+//! group never shows it), `zd` the spot's depth coordinate, `L` the
+//! copula's loadings and `σ` each gene's own part: depth and the copula set
+//! each count's quantile, the noise its mean beside them.
+//!
+//! Every term is drawn, then rescaled so its variance over the spots, alone,
+//! is exactly its share of `V` (`target_shares`: summing to 1 with every
+//! nuisance term on; an off term's share passes to no other), pooled over
+//! [`pve_genes`] at their weights, as the manifest's
+//! `realized_pve_expressed_genes` reads it ([`super::reference_scaling`]).
+//! `V` is the reference cells' total log-mean variance, fixed whatever the
+//! shares ([`LogMeanVariance`]): between states, the variance over the spots
+//! of a gene's log mixture mean ([`cell_type_log_count_variance`]); within,
+//! each state's `ln(1 + cv²)` of its mixture's rates
+//! ([`within_type_log_mean_variance`]). At `pve_type` the between share
+//! `T / V`, the type scale `s_T` is 1 and a spot of one state draws its
+//! cell group's means.
+//!
+//! The noise's share of `V` is carried first by each state's own mixture,
+//! the empirical spread of its rates: where `pve_noise · V` is less than
+//! the within-type part, every mixture is tempered by data-beans
+//! ([`mixture_keeping`]) to keep that fraction of its `ln(1 + cv²)`, and
+//! `E` is 0; where it is more, the mixtures stay as fitted and `E` takes
+//! the rest. The within-type spread is counted once, and at the
+//! reference's own shares with no nuisance the counts are the reference's.
 
-use super::params::SimParams;
 use data_beans::sim::copula::groups::{MIN_GROUP_CELLS, SMALL_LABELS};
-use data_beans::sim::copula::mixture::Prepared as CountDistribution;
+use data_beans::sim::copula::mixture::{PoissonMixture, Prepared as CountDistribution};
 use data_beans::sim::copula::reference::SparseRef;
 use data_beans::sim::copula::{fit_global_copula, GlobalCopulaArgs, GlobalCopulaFit, GroupSpec};
 use nalgebra::{DMatrix, DVector};
+use rayon::prelude::*;
 
 /// The fit's settings: data-beans' defaults for its own reference-data
 /// simulators (`ReferenceFitArgs`).
@@ -252,10 +269,21 @@ pub struct ReferenceData {
     /// dispersion of the same variance).
     pub pooled_mean_count: Vec<f64>,
     pub pooled_extra_poisson_variance: Vec<f64>,
-    /// The derived log-count variance the nuisance is a share of, and the
-    /// genes and weights it and the realized PVE are read over
-    /// ([`pve_genes`]).
-    pub log_count_variance: f64,
+    /// `V`, the reference cells' total log-mean variance every term is a
+    /// share of, and the genes and weights it, the scaling and the realized
+    /// PVE are read over ([`pve_genes`]).
+    pub log_mean_variance: LogMeanVariance,
+    /// The share of its own log-mean spread, `ln(1 + cv²)`, each state's
+    /// mixture keeps ([`mixture_keeping`]): the noise's share of `V` over
+    /// the reference's within-type part, at most 1; how many mixtures could
+    /// not come down to it; and per gene, the log-mean variance within
+    /// states its kept mixtures carry, at the states' shares of the spots.
+    pub mixture_spread_kept: f64,
+    pub mixtures_at_floor: usize,
+    pub mixture_log_mean_variance: Vec<f64>,
+    /// `a[g]`: gene `g`'s floored log mean count, averaged over the states
+    /// at their shares of the spots; the type term is relative to it.
+    pub log_mean_level: Vec<f64>,
     pub pve_genes: Vec<(usize, f64)>,
     /// A hash of the reference data's content (genes, cells, every gene's
     /// mean count).
@@ -268,20 +296,17 @@ impl ReferenceData {
     /// lines), else in `max(MIN_CELL_GROUPS, n states)` k-means groups or
     /// more ([`fit_enough_cell_groups`]), for
     /// states holding shares `spot_share_by_state` of the spots, whose
-    /// mixtures are `spot_mixtures` (per section, per spot).
+    /// mixtures are `spot_mixtures` (per section, per spot), each state's
+    /// mixtures keeping `noise_share` of `V` of their spread
+    /// ([`Self::mixture_spread_kept`]).
     pub fn fit(
         path: &str,
         labels: Option<&str>,
         spot_share_by_state: &[f64],
         spot_mixtures: &[Vec<Vec<f64>>],
-        p: &SimParams,
+        noise_share: f64,
     ) -> anyhow::Result<Self> {
         let n_states = spot_share_by_state.len();
-        anyhow::ensure!(
-            p.pve_type > 0.0,
-            "--reference-data needs pve_type > 0: the nuisance is a share of the reference \
-             data's variance between cell states"
-        );
         let FittedReferenceData {
             fit,
             n_cells,
@@ -328,16 +353,6 @@ impl ReferenceData {
             .zip(&floor_by_state)
             .map(|(means, &floor)| means.iter().map(|m| m.max(floor)).collect())
             .collect();
-        let count_distribution_by_state = cell_group_of_state
-            .iter()
-            .map(|&k| {
-                fit.groups[k]
-                    .marginals
-                    .iter()
-                    .map(|m| m.prepare())
-                    .collect()
-            })
-            .collect();
         let depth_coupling_by_state = cell_group_of_state
             .iter()
             .map(|&k| {
@@ -355,9 +370,86 @@ impl ReferenceData {
         let pooled_mean_count: Vec<f64> = fit.marginals.iter().map(|m| m.mean()).collect();
         let pooled_extra_poisson_variance = fit.marginals.iter().map(|m| m.rate_cv2()).collect();
         let pve_genes = pve_genes(&floored_mean_count_by_state, spot_share_by_state, &detected);
-        let log_count_variance =
-            cell_type_log_count_variance(&floored_mean_count_by_state, spot_mixtures, &pve_genes)
-                / p.pve_type;
+        let rate_cv2_by_state: Vec<Vec<f64>> = cell_group_of_state
+            .iter()
+            .map(|&k| {
+                fit.groups[k]
+                    .marginals
+                    .iter()
+                    .map(PoissonMixture::rate_cv2)
+                    .collect()
+            })
+            .collect();
+        let log_mean_variance = LogMeanVariance {
+            between_type: cell_type_log_count_variance(
+                &floored_mean_count_by_state,
+                spot_mixtures,
+                &pve_genes,
+            ),
+            within_type: within_type_log_mean_variance(
+                &rate_cv2_by_state,
+                spot_share_by_state,
+                &pve_genes,
+            ),
+        };
+        // each state's mixtures keep the noise's share of `V`, or all of
+        // their own spread when that is less
+        let within = log_mean_variance.within_type;
+        let mixture_spread_kept = if within > 0.0 {
+            (noise_share * log_mean_variance.total() / within).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let kept: Vec<Vec<(PoissonMixture, bool)>> = cell_group_of_state
+            .iter()
+            .map(|&k| {
+                fit.groups[k]
+                    .marginals
+                    .par_iter()
+                    .enumerate()
+                    .map(|(g, m)| {
+                        if detected[g] {
+                            mixture_keeping(m, mixture_spread_kept)
+                        } else {
+                            (m.clone(), true)
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let mixtures_at_floor = kept.iter().flatten().filter(|(_, ok)| !ok).count();
+        if mixtures_at_floor > 0 {
+            log::warn!(
+                "--reference-data {path}: {mixtures_at_floor} state-gene mixture(s) keep more \
+                 than the noise's share of their spread, their zeros alone exceeding it"
+            );
+        }
+        let count_distribution_by_state: Vec<Vec<CountDistribution>> = kept
+            .iter()
+            .map(|by_gene| by_gene.iter().map(|(m, _)| m.prepare()).collect())
+            .collect();
+        let kept_rate_cv2_by_state: Vec<Vec<f64>> = kept
+            .iter()
+            .map(|by_gene| by_gene.iter().map(|(m, _)| m.rate_cv2()).collect())
+            .collect();
+        let mixture_log_mean_variance: Vec<f64> = (0..n_genes)
+            .map(|g| {
+                within_type_log_mean_variance(
+                    &kept_rate_cv2_by_state,
+                    spot_share_by_state,
+                    &[(g, 1.0)],
+                )
+            })
+            .collect();
+        let log_mean_level = (0..n_genes)
+            .map(|g| {
+                floored_mean_count_by_state
+                    .iter()
+                    .zip(spot_share_by_state)
+                    .map(|(m, share)| share * m[g].ln())
+                    .sum()
+            })
+            .collect();
         Ok(Self {
             gene_names: fit.gene_names,
             n_cells,
@@ -377,7 +469,11 @@ impl ReferenceData {
             detected,
             pooled_mean_count,
             pooled_extra_poisson_variance,
-            log_count_variance,
+            log_mean_variance,
+            mixture_spread_kept,
+            mixtures_at_floor,
+            mixture_log_mean_variance,
+            log_mean_level,
             pve_genes,
             content_fingerprint,
         })
@@ -426,6 +522,59 @@ impl ReferenceData {
             }
         }
         program
+    }
+}
+
+/// `mixture` tempered by data-beans ([`PoissonMixture::leaving_room_for`])
+/// so its log-mean spread, `ln(1 + cv²)` of its rates, is `keep` of its
+/// own, its mean unchanged; itself at `keep` 1 or more. `false` where its
+/// zeros alone hold more than that, the rates then all one.
+pub fn mixture_keeping(mixture: &PoissonMixture, keep: f64) -> (PoissonMixture, bool) {
+    if keep >= 1.0 {
+        return (mixture.clone(), true);
+    }
+    let room = (1.0 + mixture.rate_cv2()).powf(1.0 - keep.max(0.0));
+    mixture.leaving_room_for(room)
+}
+
+/// `V`, the reference cells' total log-mean variance, in its two parts,
+/// each averaged over [`pve_genes`] at their weights.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LogMeanVariance {
+    /// `T`: between states ([`cell_type_log_count_variance`]).
+    pub between_type: f64,
+    /// Within states ([`within_type_log_mean_variance`]).
+    pub within_type: f64,
+}
+
+impl LogMeanVariance {
+    /// `V`: the two parts summed.
+    pub fn total(&self) -> f64 {
+        self.between_type + self.within_type
+    }
+}
+
+/// The variance of the reference cells' log mean within their states:
+/// state `c`'s `ln(1 + cv²[c,g])`, `cv²` of its mixture's rates (the log
+/// variance of a log-normal of that `cv²`, finite where a rate is 0), at
+/// the states' shares of the spots, averaged over `genes` at their weights.
+pub fn within_type_log_mean_variance(
+    rate_cv2_by_state: &[Vec<f64>],
+    spot_share_by_state: &[f64],
+    genes: &[(usize, f64)],
+) -> f64 {
+    let (weighted, total) = genes.iter().fold((0.0, 0.0), |(s, t), &(g, weight)| {
+        let within: f64 = rate_cv2_by_state
+            .iter()
+            .zip(spot_share_by_state)
+            .map(|(cv2, share)| share * cv2[g].ln_1p())
+            .sum();
+        (s + weight * within, t + weight)
+    });
+    if total > 0.0 {
+        weighted / total
+    } else {
+        0.0
     }
 }
 

@@ -42,10 +42,14 @@ pub struct SimulateArgs {
                      data-beans from-h5ad x.h5ad -o x). data-beans fits each gene's count\n\
                      distribution in each of its cell groups (a Poisson mixture), each\n\
                      gene's coupling to depth, and a Gaussian copula of the highly variable\n\
-                     genes. The planted cell states take its cell groups, largest first; a\n\
-                     spot of one state draws its group's counts, and the donor,\n\
-                     donor-by-cell-type and section shifts are shares of its variance\n\
-                     between states. Its genes are the sections' genes. The parameters it\n\
+                     genes. The planted cell states take its cell groups, largest first.\n\
+                     The cell-type, donor, donor-by-cell-type and section terms are each\n\
+                     rescaled to exactly their share of V, its cells' total log-mean\n\
+                     variance (between and within its groups, recorded). The noise's share\n\
+                     is carried by each group's own mixture, tempered by data-beans when\n\
+                     that is less than its spread, with iid log-mean noise for the rest\n\
+                     when more; counts come from the mixture at that mean. Its genes are\n\
+                     the sections' genes. The parameters it\n\
                      replaces are refused with --set: n_genes, log_mean, log_mean_sd,\n\
                      dispersion, dispersion_sd, depth_sd, patch_cosine, log_rate_var,\n\
                      copula_rank, copula_strength. The manifest records its size and a\n\
@@ -285,7 +289,8 @@ pub fn run_simulate(args: &SimulateArgs) -> anyhow::Result<()> {
 
 /// What the manifest says of the reference data: its size, a fingerprint
 /// of its content (never its path), its cell groups and which state took
-/// which, and the log-count variance the nuisance is a share of.
+/// which, and the log-mean variance `V` every term is a share of, in its
+/// parts.
 fn reference_data_manifest(
     r: &super::reference_data::ReferenceData,
     sim: &Sim,
@@ -307,7 +312,13 @@ fn reference_data_manifest(
                 "share": r.cell_groups[k].1,
             }))
             .collect::<Vec<_>>(),
-        "log_count_variance": r.log_count_variance,
+        "log_mean_variance": {
+            "between_type": r.log_mean_variance.between_type,
+            "within_type": r.log_mean_variance.within_type,
+            "total": r.log_mean_variance.total(),
+        },
+        "mixture_spread_kept": r.mixture_spread_kept,
+        "mixtures_at_floor": r.mixtures_at_floor,
         "params_it_replaces": super::reference_data::PARAMS_REFERENCE_DATA_REPLACES,
     })
 }

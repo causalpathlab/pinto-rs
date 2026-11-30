@@ -8,7 +8,7 @@ use crate::lr_activity::ligand_effect::averaging::AbfSummary;
 use crate::lr_activity::ligand_effect::dose::eta_squared;
 use crate::lr_activity::ligand_effect::effects::ScopeEffects;
 use crate::lr_activity::ligand_effect::inference::{
-    t_crit_975, t_two_sided_p, upper_normal_p, Estimate,
+    t_crit_975, t_two_sided_p, upper_normal_p, Estimate, Z_975,
 };
 use crate::lr_activity::ligand_effect::report::report;
 use crate::lr_activity::ligand_effect::rows::EffectRow;
@@ -38,7 +38,7 @@ fn t_reference_matches_tables() {
         );
         assert!((t_two_sided_p(q, df) - 0.05).abs() < 1e-4);
     }
-    assert!((t_crit_975(f64::INFINITY) - 1.959_964).abs() < 1e-6);
+    assert!((t_crit_975(f64::INFINITY) - Z_975).abs() < 1e-14);
     assert!(t_crit_975(0.0).is_nan() && t_crit_975(f64::NAN).is_nan());
     assert!(t_crit_975(0.5) > t_crit_975(1.0));
     // Heavier tails than the normal at the same statistic.
@@ -105,18 +105,12 @@ fn row(section: &str, ligand: &str, z: f64, zc: f64) -> EffectRow {
 /// Null pairs in section `all`, enough for co-expression's local fdr.
 const NULL_PAIRS: usize = 150;
 
-/// The normal's quantile at `u`, by bisection on its upper tail.
+/// The normal's quantile at `u`.
 fn normal_quantile(u: f64) -> f64 {
-    let (mut lo, mut hi) = (-10.0, 10.0);
-    for _ in 0..100 {
-        let mid = 0.5 * (lo + hi);
-        if 1.0 - upper_normal_p(mid) < u {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    0.5 * (lo + hi)
+    use legume_numeric::continuous_distribution::{
+        ContinuousDistributionSymmetricAboutZero, StandardNormalDistribution,
+    };
+    StandardNormalDistribution.quantile(u)
 }
 
 /// `rows`, then [`NULL_PAIRS`] null pairs after them, every statistic at the

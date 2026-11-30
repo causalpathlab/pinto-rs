@@ -500,7 +500,6 @@ pub(super) fn score_pairs_for_stratum(
 /// One-sided upper-tail Gaussian p-value: P(Z >= z) for standard normal.
 #[inline]
 fn one_sided_p_z(z: f32) -> f32 {
-    // erfc(z/√2) / 2; numerically stable for large |z|.
     let p = super::super::ligand_effect::inference::upper_normal_p(z as f64);
     (p as f32).clamp(0.0, 1.0)
 }

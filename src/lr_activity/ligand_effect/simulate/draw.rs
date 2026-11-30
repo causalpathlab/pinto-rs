@@ -1,9 +1,9 @@
 //! Drawing counts and running one simulated pair.
 
-use super::calibrate::{marker_bins, n_bins, Producers, SimBase, MARKER_LIFT};
+use super::calibrate::{marker_bins, n_bins, receivers_by_bin, Producers, SimBase, MARKER_LIFT};
 use super::communities::SimCommunities;
 use super::fields::{confounding, field_sha256, SimShared};
-use super::reference_data::ReferenceProgramGenes;
+use super::reference_data::{CountDistributions, ReferenceProgramGenes};
 use super::row::{CommunityRead, RegionRead, SimRow};
 use super::scenario::{Scenario, MAX_EFFECT_COEF};
 use crate::lr_activity::ligand_effect::association::marginal_correlation;
@@ -28,7 +28,6 @@ use legume_numeric::matrix::rand_util::mix_seed;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use rand_distr::{Distribution, Poisson, StandardNormal};
-use special::Error as _;
 
 /// What multiplies a gene's bin mean at each row, for genes of positive then
 /// of negative weight: the field `f` at strength `beta` (normalized to keep the
@@ -65,25 +64,24 @@ fn noise_lift(rng: &mut SmallRng, var: f64) -> f64 {
     (var.sqrt() * e - 0.5 * var).exp()
 }
 
-/// The Poisson quantile at `u`: exact by summing the pmf for small rates,
-/// normal with continuity correction above 30.
+/// Log-mean noise per row, mean-preserving like [`noise_lift`], its
+/// standard normals rescaled so their variance within identity bins `bin`
+/// is exactly `var`.
+pub fn exact_noise_lift(rng: &mut SmallRng, var: f64, bin: &[usize]) -> Vec<f64> {
+    let e: Vec<f64> = (0..bin.len()).map(|_| StandardNormal.sample(rng)).collect();
+    let drawn = within_bin_variance(&e, &vec![true; bin.len()], bin);
+    let scale = if drawn > 0.0 {
+        (var / drawn).sqrt()
+    } else {
+        0.0
+    };
+    e.iter().map(|z| (scale * z - 0.5 * var).exp()).collect()
+}
+
+/// The Poisson quantile at `u`: [`crate::simulate::draw::nb_quantile`]
+/// without dispersion.
 fn poisson_quantile(u: f64, lam: f64) -> f64 {
-    if lam <= 0.0 {
-        return 0.0;
-    }
-    if lam > 30.0 {
-        let z = std::f64::consts::SQRT_2 * (2.0 * u - 1.0).clamp(-0.999_999, 0.999_999).inv_error();
-        return (lam + lam.sqrt() * z + 0.5).floor().max(0.0);
-    }
-    let mut k = 0.0;
-    let mut p = (-lam).exp();
-    let mut cdf = p;
-    while cdf < u && k < 1000.0 {
-        k += 1.0;
-        p *= lam / k;
-        cdf += p;
-    }
-    k
+    f64::from(crate::simulate::draw::nb_quantile(u, lam, 0.0))
 }
 
 fn poisson(rng: &mut SmallRng, rate: f64) -> f64 {
@@ -120,6 +118,16 @@ struct Run<'a> {
     f: std::borrow::Cow<'a, [f64]>,
     /// Where the effect is planted.
     planted: Planted<'a>,
+    /// `V`, the log-mean variance beyond the cell type that the effect,
+    /// the response field and the noise take their shares of: the
+    /// reference cells' within their groups under reference data
+    /// ([`ReferenceProgramGenes::log_mean_variance_within`]), else 1.
+    log_mean_variance: f64,
+    /// The noise's share of `V`, and whether the reference groups' tempered
+    /// mixtures carry it ([`ReferenceProgramGenes::count_distributions_keeping`]):
+    /// under reference data with `V` > 0; else log-mean noise does.
+    noise_var: f64,
+    mixtures_carry_noise: bool,
 }
 
 /// Where a run's effect is planted: which receivers respond, and through
@@ -382,30 +390,43 @@ struct ProgramDraw<'a> {
     planted: &'a [f64],
 }
 
+/// A program gene the reference data has: the reference data, the run's
+/// count distributions of it, the gene's position in it, and the receivers'
+/// copula factors.
+#[derive(Clone, Copy)]
+struct ReferenceGene<'a> {
+    r: &'a ReferenceProgramGenes,
+    counts: &'a CountDistributions,
+    j: usize,
+    factors: &'a [f64],
+}
+
 /// Draw gene `g`'s counts from one shared uniform per receiver, so that
 /// potential counts differ by the effect alone; from the reference data when
-/// it has the gene (`reference_data`: it, the gene's position in it, and the
-/// receivers' copula factors).
+/// it has the gene.
 fn draw_gene(
     run: &Run<'_>,
     g: usize,
     d: &ProgramDraw<'_>,
-    reference_data: Option<(&ReferenceProgramGenes, usize, &[f64])>,
+    reference_data: Option<ReferenceGene<'_>>,
     c: &mut GeneCounts,
     rng: &mut SmallRng,
 ) {
     let (lifts, latent, planted) = (d.lifts, d.latent, d.planted);
-    let (tissue, base, scen) = (run.tissue, run.base, run.scen);
+    let (tissue, base) = (run.tissue, run.base);
     let (sf, bin) = (&tissue.size_factor, &tissue.identity_bin);
     let ng = base.target_weights.len();
     let w = base.target_weights[g];
     let s = if w < 0.0 { -1.0 } else { 1.0 };
     let lift = &lifts[(w < 0.0) as usize];
-    let noise_var = log_rate_noise(
-        scen.noise_effect_pve.unwrap_or(scen.effect_pve),
-        scen.response_field_pve,
-    );
-    let rank = reference_data.map_or(0, |(r, _, _)| r.copula_rank());
+    let noise_var = run.noise_var;
+    // under reference data whose groups show no spread to carry the noise,
+    // log-mean noise beside the copula: iid, rescaled to exactly `noise_var`
+    // within identity bins
+    let reference_noise = reference_data
+        .filter(|_| !run.mixtures_carry_noise)
+        .map(|_| exact_noise_lift(rng, noise_var, bin));
+    let rank = reference_data.map_or(0, |x| x.r.copula_rank());
     for i in 0..tissue.n() {
         let b = bin[i];
         let tissue_mean = sf[i] * base.target_bin_means[b * ng + g] * lift[i];
@@ -413,12 +434,13 @@ fn draw_gene(
         // reference data's copula, its spread its own; or a uniform and the
         // log-normal noise
         let (u, mean) = match reference_data {
-            Some((r, j, factors)) => {
+            Some(x) => {
                 let own: f64 = StandardNormal.sample(rng);
-                let factors = factors.get(i * rank..(i + 1) * rank).unwrap_or(&[]);
+                let factors = x.factors.get(i * rank..(i + 1) * rank).unwrap_or(&[]);
+                let noise = reference_noise.as_ref().map_or(1.0, |lift| lift[i]);
                 (
-                    crate::simulate::draw::phi(r.copula_latent(j, factors, own)),
-                    tissue_mean,
+                    crate::simulate::draw::phi(x.r.copula_latent(x.j, factors, own)),
+                    tissue_mean * noise,
                 )
             }
             None => {
@@ -429,7 +451,9 @@ fn draw_gene(
         };
         let th = s * planted[i];
         let q = |l: f64| match reference_data {
-            Some((r, j, _)) => r.count_at_quantile(b, j, u, mean * l.exp(), poisson_quantile),
+            Some(x) => {
+                x.r.count_at_quantile(x.counts, b, x.j, u, mean * l.exp(), poisson_quantile)
+            }
             None => poisson_quantile(u, mean * l.exp()),
         };
         let hi = q(th);
@@ -506,15 +530,12 @@ fn draw_program(
     lifts: &[Vec<f64>; 2],
     latent: &LatentExposure,
     receivers: &Receivers,
-    reference_data: Option<&ReferenceProgramGenes>,
+    reference_data: Option<(&ReferenceProgramGenes, &CountDistributions)>,
     rng: &mut SmallRng,
 ) -> ProgramResponses {
     let (tissue, weights) = (run.tissue, run.base.target_weights);
     let n = tissue.n();
-    let mut bin_cells = vec![0usize; n_bins(tissue)];
-    for &b in tissue.identity_bin.iter() {
-        bin_cells[b] += 1;
-    }
+    let bin_cells = receivers_by_bin(tissue);
     let planted = planted_lift(run, latent, receivers);
     let mut counts = GeneCounts::new(n);
     let mut out = ProgramResponses::new(n);
@@ -522,9 +543,9 @@ fn draw_program(
     // when one of the program's genes is in the copula
     let reference_data = reference_data.zip(run.base.reference_position_of_target);
     let any_copula_gene = reference_data
-        .is_some_and(|(r, position)| position.iter().flatten().any(|&j| r.in_copula(j)));
+        .is_some_and(|((r, _), position)| position.iter().flatten().any(|&j| r.in_copula(j)));
     let copula_factors: Vec<f64> = match reference_data {
-        Some((r, _)) if any_copula_gene => (0..n * r.copula_rank())
+        Some(((r, _), _)) if any_copula_gene => (0..n * r.copula_rank())
             .map(|_| StandardNormal.sample(rng))
             .collect(),
         _ => Vec::new(),
@@ -535,8 +556,14 @@ fn draw_program(
         planted: &planted,
     };
     for (g, &w) in weights.iter().enumerate() {
-        let gene_in_reference_data = reference_data
-            .and_then(|(r, position)| position[g].map(|j| (r, j, copula_factors.as_slice())));
+        let gene_in_reference_data = reference_data.and_then(|((r, counts), position)| {
+            position[g].map(|j| ReferenceGene {
+                r,
+                counts,
+                j,
+                factors: &copula_factors,
+            })
+        });
         draw_gene(run, g, &d, gene_in_reference_data, &mut counts, rng);
         out.add_gene(run, w, &bin_cells, &counts);
     }
@@ -574,7 +601,12 @@ fn planted_lift(run: &Run<'_>, latent: &LatentExposure, receivers: &Receivers) -
             EffectTermOn { x, among }
         })
         .collect();
-    combine_effect_terms(&terms, responds, bin, run.scen.effect_pve)
+    combine_effect_terms(
+        &terms,
+        responds,
+        bin,
+        run.scen.effect_pve * run.log_mean_variance,
+    )
 }
 
 /// One effect term on the rows: its value per row, and the rows it is
@@ -896,6 +928,19 @@ pub fn simulate(
         },
         (None, None) => Planted::Everywhere,
     };
+    let (log_mean_variance, mixtures_carry_noise) = match shared.reference_data {
+        Some(r) if r.log_mean_variance_within > 0.0 => (r.log_mean_variance_within, true),
+        _ => (1.0, false),
+    };
+    // the reference groups' mixtures carry the noise's share of `V`, all of
+    // their spread being `V`
+    let noise_share = log_rate_noise(
+        scen.noise_effect_pve.unwrap_or(scen.effect_pve),
+        scen.response_field_pve,
+    );
+    let reference_counts = shared
+        .reference_data
+        .map(|r| r.count_distributions_keeping(noise_share));
     let run = Run {
         tissue,
         base,
@@ -904,6 +949,9 @@ pub fn simulate(
         seed,
         f,
         planted,
+        log_mean_variance,
+        noise_var: noise_share * log_mean_variance,
+        mixtures_carry_noise,
     };
 
     // The ligand and the program draw from this one stream, ligand first.
@@ -915,7 +963,7 @@ pub fn simulate(
     let receivers = who_responds(&run, &ligand, run.base.competent);
     let comp = &receivers.comp;
 
-    let beta = log_rate_coef(scen.response_field_pve);
+    let beta = log_rate_coef(scen.response_field_pve * run.log_mean_variance);
     let lifts = sign_lifts(&run.f, beta, &ligand.marker, bin);
     let ProgramResponses {
         y_seen,
@@ -927,7 +975,7 @@ pub fn simulate(
         &lifts,
         &latent,
         &receivers,
-        shared.reference_data,
+        shared.reference_data.zip(reference_counts.as_ref()),
         &mut rng,
     );
     let misclassified = misclassified_share(comp, &exposure.t, &latent.t);

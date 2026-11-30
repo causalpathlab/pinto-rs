@@ -1071,8 +1071,10 @@ enum Sim {
                       --reference-data takes the expression from a real data set (.zarr.zip,\n\
                       .zarr or .h5): each planted state takes one of its cell groups, its\n\
                       counts are drawn from the group's own distributions through the\n\
-                      reference's copula, and the nuisance shares are of its variance between\n\
-                      states (the manifest's realized_pve_expressed_genes says how close).\n\
+                      reference's copula, and every share is of V, its cells' total log-mean\n\
+                      variance (between and within its groups), the noise's carried first by\n\
+                      the groups' own spread (the manifest's realized_pve_expressed_genes\n\
+                      says how close).\n\
                       Convert an AnnData file first: data-beans from-h5ad x.h5ad -o x.\n\n\
                       Writes:\n\
                       \x20 {out}/sections/S*.zarr.zip       counts per section (genes × spots)\n\

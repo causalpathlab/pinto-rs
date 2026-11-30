@@ -997,7 +997,7 @@ fn fit_reference_program_genes(
         a.reference_data_labels,
         &names,
         &bin_means,
-        simulate::n_bins(&prep.tissue),
+        &simulate::receivers_by_bin(&prep.tissue),
     )?;
     let mut bins_of_group = vec![0usize; r.cell_groups.len()];
     for &k in &r.cell_group_of_bin {

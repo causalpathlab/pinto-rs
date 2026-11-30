@@ -1134,3 +1134,19 @@ fn owners_and_kinds_are_set_and_checked() {
     refused(&["patch_owners=0,1"]);
     assert!(set(&["patch_kinds=none"]).unwrap().validate().is_err());
 }
+
+/// A negative binomial legume-numeric refuses (so overdispersed its upper
+/// quantiles pass 2^53) draws the Poisson of its mean, not a saturated
+/// count; a mean that is not a number draws 0.
+#[test]
+fn a_refused_negative_binomial_draws_its_poisson() {
+    let (mu, disp) = (1e9, 1e8);
+    assert!(
+        legume_numeric::count_quantile::negative_binomial_exact_quantile(0.5, mu, 1.0 / disp)
+            .is_err()
+    );
+    let y = nb_quantile(0.5, mu, disp);
+    assert_eq!(y, nb_quantile(0.5, mu, 0.0));
+    assert!((f64::from(y) - mu).abs() < 10.0 * mu.sqrt(), "{y}");
+    assert_eq!(nb_quantile(0.5, f64::NAN, disp), 0);
+}
