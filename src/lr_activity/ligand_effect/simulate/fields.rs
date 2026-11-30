@@ -146,6 +146,9 @@ pub struct SimShared<'a> {
     /// The reference data the program genes are drawn with
     /// ([`super::reference_data`]); `None` draws them Poisson log-normal.
     pub reference_data: Option<&'a super::reference_data::ReferenceProgramGenes>,
+    /// The planted link community and the one read beside it
+    /// ([`super::communities`]); `None` plants through every contact.
+    pub communities: Option<&'a super::communities::SimCommunities>,
 }
 
 /// The hex sha256 of a hidden field's values, little-endian f64 bytes: the

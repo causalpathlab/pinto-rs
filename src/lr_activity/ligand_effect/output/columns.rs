@@ -66,6 +66,12 @@ impl<'r, T> Columns<'r, T> {
         self.push(name, values)
     }
 
+    /// A text column of values made per row.
+    pub(super) fn text(&mut self, name: &str, f: impl Fn(&T) -> String) -> &mut Self {
+        let values = Values::Str(self.rows.iter().map(|r| f(r).into()).collect());
+        self.push(name, values)
+    }
+
     pub(super) fn s(&mut self, name: &str, f: impl Fn(&'r T) -> &'r str) -> &mut Self {
         let values = Values::Str(self.rows.iter().map(|r| f(r).into()).collect());
         self.push(name, values)

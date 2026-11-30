@@ -93,6 +93,7 @@ pub fn clear_single_outputs(out: &str) -> anyhow::Result<()> {
     let earlier = [
         output::lra_simulate_sidecar_path(out),
         output::lra_simulate_path(out),
+        output::lra_simulate_link_communities_path(out),
     ];
     for path in &earlier {
         crate::util::staging::remove_file_if_present(path)
@@ -145,6 +146,7 @@ pub fn run_simulate_one(
         ..prep.eopts
     };
     let region = planted_region(tissue, a.plant_region)?;
+    let communities = super::sim_communities(inp, &prep)?;
     let scen = Scenario {
         region,
         ..one.scenario
@@ -250,6 +252,7 @@ pub fn run_simulate_one(
             gene_fields: &[],
             field: Some(&field),
             reference_data: reference_data.as_ref(),
+            communities: communities.as_ref(),
         };
         let s = if l.planted {
             scen
@@ -298,6 +301,13 @@ pub fn run_simulate_one(
         "rep": scen.rep,
         "scenario": ScenarioKeys::from(&scen),
         "plant_region": a.plant_region,
+        "plant_link_communities": simulate::PlantLinkCommunities::asked(a.plant_link_communities, a.min_receivers),
+        "link_communities": communities.as_ref().map(|c| {
+            c.communities
+                .iter()
+                .map(|k| k.view.community.link_community)
+                .collect::<Vec<i64>>()
+        }),
         "reference_data": reference_data.as_ref().map(|r| r.provenance()),
         "planted": n1,
         "null": n0,
@@ -375,6 +385,10 @@ pub(super) fn finish_one(
         rows.push(r);
     }
     output::write_sim_scored(&table, &rows, plant_region, &planted)?;
+    let reads = output::lra_simulate_link_communities_path(out);
+    if output::write_sim_link_communities(&reads, &rows, Some(&planted))? {
+        record["link_communities_table"] = crate::lr_activity::recorded(Path::new(&reads)).into();
+    }
     let (n1, n0) = (record["planted"].clone(), record["null"].clone());
     record["pairs"] = pairs.into();
     record["table"] = crate::lr_activity::recorded(Path::new(&table)).into();

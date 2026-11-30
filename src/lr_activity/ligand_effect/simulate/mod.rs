@@ -90,6 +90,7 @@
 //! [`super::baselines`] on the ligand and receptor the estimator sees.
 
 mod calibrate;
+mod communities;
 mod draw;
 mod fields;
 pub mod reference_data;
@@ -97,6 +98,7 @@ mod row;
 mod scenario;
 
 pub use calibrate::*;
+pub use communities::*;
 pub use draw::*;
 pub use fields::*;
 pub use row::*;

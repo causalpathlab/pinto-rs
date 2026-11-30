@@ -2,9 +2,10 @@
 
 use super::columns::Columns;
 use crate::lr_activity::ligand_effect::baselines::{Baselines, CellTypeTest, TypeLabels, TypePair};
+use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::null_draws::NullRow;
 use crate::lr_activity::ligand_effect::rows::{CurvePoint, EffectRow, Moments};
-use crate::lr_activity::ligand_effect::simulate::{RegionRead, SimRow, COMPARED};
+use crate::lr_activity::ligand_effect::simulate::{CommunityRead, RegionRead, SimRow, COMPARED};
 
 /// The `q_scope` of a table of every pair. The column (named when tables
 /// carried BH q-values) names the pairs co-expression's local fdr is fitted
@@ -324,6 +325,71 @@ pub fn write_sim_scored(
     c.write(path)
 }
 
+/// One run's read on one link community, as its table row
+/// ([`write_sim_link_communities`]).
+struct CommunityRow<'r> {
+    run: usize,
+    row: &'r SimRow,
+    read: &'r CommunityRead,
+    planted: Option<bool>,
+}
+
+/// `{out}.lra-simulate.link-communities.parquet`: under causal link
+/// communities, one row per run and link community it was read on (`run`
+/// numbering the runs as the simulation table's rows), with the run's pair,
+/// rep and label (`planted`, 0/1, where the call labels its pairs), the
+/// community and whether it was causal for the run, its truths, and the
+/// doubly robust estimate and the outcome regression with their SEs,
+/// degrees of freedom, two-sided p and 0/1 rejection at 5%. Not written
+/// without community reads; whether it was.
+pub fn write_sim_link_communities(
+    path: &str,
+    rows: &[SimRow],
+    planted: Option<&[bool]>,
+) -> anyhow::Result<bool> {
+    let reads: Vec<CommunityRow<'_>> = rows
+        .iter()
+        .enumerate()
+        .flat_map(|(run, row)| {
+            let planted = planted.map(|p| p[run]);
+            row.link_communities.iter().map(move |read| CommunityRow {
+                run,
+                row,
+                read,
+                planted,
+            })
+        })
+        .collect();
+    if reads.is_empty() {
+        return Ok(false);
+    }
+    let mut c = Columns::new(&reads);
+    c.i("run", |x| x.run)
+        .s("ligand", |x| &x.row.ligand)
+        .s("receptor", |x| &x.row.receptor)
+        .f(sim_cols::EFFECT_PVE, |x| x.row.scenario.effect_pve)
+        .i(sim_cols::REP, |x| x.row.scenario.rep);
+    if planted.is_some() {
+        c.i("planted", |x| usize::from(x.planted == Some(true)));
+    }
+    c.i("link_community", |x| x.read.link_community as usize)
+        .i("causal", |x| usize::from(x.read.causal))
+        .f("truth", |x| x.read.truth)
+        .f("truth_exposed", |x| x.read.truth_exposed)
+        .f("effect_dr", |x| x.read.estimate.theta)
+        .f("effect_dr_se", |x| x.read.estimate.se)
+        .f("effect_dr_df", |x| x.read.estimate.df)
+        .d("effect_dr_p", |x| x.read.estimate.p())
+        .f("effect_dr_reject", |x| rejected(x.read.estimate))
+        .f("effect_outcome", |x| x.read.outcome.theta)
+        .f("effect_outcome_se", |x| x.read.outcome.se)
+        .f("effect_outcome_df", |x| x.read.outcome.df)
+        .d("effect_outcome_p", |x| x.read.outcome.p())
+        .f("effect_outcome_reject", |x| rejected(x.read.outcome));
+    c.write(path)?;
+    Ok(true)
+}
+
 /// The columns of [`write_sim`].
 fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, SimRow> {
     use sim_cols::*;
@@ -380,10 +446,7 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
         .f("region_estimate", g(|x| x.estimate.theta))
         .f("region_se", g(|x| x.estimate.se))
         .f("region_df", g(|x| x.estimate.df))
-        .f(
-            "region_reject",
-            g(|x| f64::from(u8::from(x.estimate.rejects()))),
-        )
+        .f("region_reject", g(|x| rejected(x.estimate)))
         .f("region_jackknife_ratio", g(|x| x.jackknife.competent))
         .f(
             "region_jackknife_vs_rest_ratio",
@@ -391,10 +454,7 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
         )
         .f("region_vs_rest", g(|x| x.versus_rest.theta))
         .f("region_vs_rest_se", g(|x| x.versus_rest.se))
-        .f(
-            "region_vs_rest_reject",
-            g(|x| f64::from(u8::from(x.versus_rest.rejects()))),
-        );
+        .f("region_vs_rest_reject", g(|x| rejected(x.versus_rest)));
     for (k, m) in COMPARED.iter().enumerate() {
         c.i(&reject(m), |r| r.rejections()[k] as usize);
     }
@@ -402,5 +462,19 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
         .f("effect_ipw_df", |r| r.ipw.df)
         .f("effect_outcome_se", |r| r.outcome.se)
         .f("effect_outcome_df", |r| r.outcome.df);
+    c.text("causal_link_communities", |r| {
+        let ids: Vec<String> = r
+            .causal_link_communities
+            .iter()
+            .map(i64::to_string)
+            .collect();
+        ids.join(",")
+    })
+    .i("link_communities_read", |r| r.link_communities.len());
     c
+}
+
+/// 1 where `e` rejects at 5%, else 0.
+fn rejected(e: Estimate) -> f64 {
+    f64::from(u8::from(e.rejects()))
 }

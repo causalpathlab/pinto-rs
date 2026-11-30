@@ -465,6 +465,79 @@ pub struct LraSimulateArgs {
 
     #[arg(
         long,
+        value_name = "M",
+        requires = "from",
+        conflicts_with = "plant_region",
+        value_parser = clap::value_parser!(u32).range(1..),
+        help = "Plant each pair's effect through 1 to M of the run's link communities",
+        long_help = "Plant each pair's effect only through the links of a few link
+
+                     communities of the --from run: each planted pair draws 1 to M causal
+
+                     communities among those with --min-receivers receivers. Through each,
+
+                     a receiver's true dose sums only the producers it reaches through that
+
+                     community's links (a share of them, --planted-link-share); only the
+
+                     causal communities' receivers respond, a receiver exposed through two
+
+                     taking both. Each community's term is standardized among its own
+
+                     receivers and one coefficient gives the effect PVE in all, so effect,
+
+                     field and noise share the unit variance. Each run is read on the whole
+
+                     tissue and on every community as `pinto lra --link-community` reads
+
+                     them, against the truth of its own arms, into
+
+                     {out}.lra-simulate.link-communities.parquet: power on the causal
+
+                     communities, type I error or what reaches the others elsewhere."
+    )]
+    pub causal_link_communities: Option<u32>,
+
+    #[arg(
+        long,
+        value_name = "SHARE",
+        default_value_t = 1.0,
+        requires = "causal_link_communities",
+        help = "Share of a causal community's links that carry the ligand",
+        long_help = "Share of a causal community's links that carry the ligand, in (0, 1],
+
+                     drawn once per call from --seed: a sparser interaction than the
+
+                     community itself. The estimator never sees which links carry it."
+    )]
+    pub planted_link_share: f64,
+
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "causal_link_communities",
+        help = "Read each run on the N largest link communities (and its causal ones)",
+        long_help = "Read each run on the N largest link communities, and on its causal
+
+                     ones whatever their size; by default on every community with
+
+                     --min-receivers receivers. Each read is a fit of its own."
+    )]
+    pub read_link_communities: Option<usize>,
+
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS,
+        requires = "causal_link_communities",
+        hide = true,
+        help = "Fewest receivers of a link community to plant through or read it (with \
+                --causal-link-communities)"
+    )]
+    pub min_receivers: usize,
+
+    #[arg(
+        long,
         value_name = "FILE",
         value_hint = ValueHint::FilePath,
         help = "Reference data (a real data set) to draw the program genes with",
