@@ -95,12 +95,8 @@ pub fn clear_single_outputs(out: &str) -> anyhow::Result<()> {
         output::lra_simulate_path(out),
     ];
     for path in &earlier {
-        match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(e).with_context(|| format!("removing the earlier {path}"));
-            }
-            _ => {}
-        }
+        crate::util::staging::remove_file_if_present(path)
+            .with_context(|| format!("removing the earlier {path}"))?;
     }
     Ok(())
 }

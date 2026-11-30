@@ -548,13 +548,13 @@ fn record_tables(
     only: &[Box<str>],
     n_pairs: usize,
     path: &str,
-    curve_path: &str,
+    thresholds_path: &str,
     celltype: Option<&str>,
     null: Option<&str>,
 ) -> anyhow::Result<()> {
     let recorded = |p: &str| crate::lr_activity::recorded(Path::new(p));
     let options = record.options.clone();
-    let (table, curve) = (recorded(path), recorded(curve_path));
+    let (table, thresholds) = (recorded(path), recorded(thresholds_path));
     let (celltype, null) = (celltype.map(recorded), null.map(recorded));
     if only.is_empty() && options.link_community.is_none() {
         let reference = record
@@ -563,7 +563,7 @@ fn record_tables(
             .map(crate::lr_activity::recorded);
         self::record(&record.manifest, record.abf_prior_scale, |o| {
             o.table = Some(table);
-            o.thresholds = Some(curve);
+            o.thresholds = Some(thresholds);
             o.celltype = celltype;
             o.null = null;
             o.record_options(options);
@@ -575,7 +575,7 @@ fn record_tables(
             pairs: n_pairs,
             of: record.n_all,
             table,
-            thresholds: curve,
+            thresholds,
             celltype,
             null,
             options: Some(options),
@@ -586,7 +586,7 @@ fn record_tables(
     }
 }
 
-/// Write the effect and curve tables of `rows` (`n_pairs` pairs) under
+/// Write the effect and thresholds tables of `rows` (`n_pairs` pairs) under
 /// `out` (with `celltype` the per-type-pair table) and record them; the
 /// effect table's path and the local fdrs' scope.
 fn write_tables(
@@ -599,16 +599,13 @@ fn write_tables(
     null: Option<&[NullRow]>,
 ) -> anyhow::Result<(String, String)> {
     let link_community = record.options.link_community;
-    let (path, curve_path) =
+    let (path, thresholds_path) =
         super::link_community_scope::table_and_thresholds_paths(out, only, link_community);
     let q_scope = super::link_community_scope::q_scope(only, n_pairs, record.n_all, link_community);
     output::write_effects(&path, rows, &q_scope, celltype.is_some())?;
-    output::write_thresholds(&curve_path, rows)?;
+    output::write_thresholds(&thresholds_path, rows)?;
     // an older run's curve table beside the table no longer matches it
-    match std::fs::remove_file(output::curve_beside(&path)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-        _ => {}
-    }
+    crate::util::staging::remove_file_if_present(output::curve_beside(&path))?;
     let celltype_path = output::celltype_beside(&path);
     if let Some(table) = celltype {
         output::write_celltype(&celltype_path, table)?;
@@ -631,7 +628,15 @@ fn write_tables(
         );
     }
     let null = null.map(|_| null_path.as_str());
-    record_tables(record, only, n_pairs, &path, &curve_path, celltype, null)?;
+    record_tables(
+        record,
+        only,
+        n_pairs,
+        &path,
+        &thresholds_path,
+        celltype,
+        null,
+    )?;
     Ok((path, q_scope))
 }
 

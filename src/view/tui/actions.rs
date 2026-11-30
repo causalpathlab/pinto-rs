@@ -296,10 +296,10 @@ impl App<'_> {
                 " .outcomes.tsv"
             }
             // none drawn: an older table under this name would not match it
-            None => match std::fs::remove_file(format!("{stem}.outcomes.tsv")) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => "",
-            },
+            None => {
+                crate::util::staging::remove_file_if_present(format!("{stem}.outcomes.tsv"))?;
+                ""
+            }
         };
         // A small render of the same window for the saved figures.
         let (tw, th) = (

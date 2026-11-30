@@ -457,7 +457,6 @@ fn the_curve_draws_whatever_its_points() {
             points: pts.as_slice().into(),
             top: Some(0.0),
             average: Some(0.05),
-            band: true,
         };
         for (w, h) in [(1, 1), (40, 12), (600, 360)] {
             let f = curve::render(&c, (w, h), Theme::Dark, 16.);
@@ -474,7 +473,6 @@ fn the_curve_draws_whatever_its_points() {
         points: pts[..].into(),
         top: None,
         average: None,
-        band: true,
     };
     let f = curve::render(&c, (400, 240), Theme::Dark, 12.);
     let bg = Theme::Dark.background();
@@ -509,7 +507,6 @@ fn the_curves_range_holds_the_average() {
         points: pts[..].into(),
         top: None,
         average,
-        band: true,
     };
     let (lo, _) = curve::y_range(&c(None)).unwrap();
     assert!(lo > -10.0, "{lo}");
@@ -576,7 +573,7 @@ fn the_layer_starts_lra_beside_the_run() {
         Path::new("/r/run.lra.only-liga1-reca1+ligb1.parquet")
     );
     assert_eq!(
-        t.curve.as_deref(),
+        t.thresholds.as_deref(),
         Some(Path::new(
             "/r/run.lra.only-liga1-reca1+ligb1.thresholds.parquet"
         ))
@@ -586,7 +583,7 @@ fn the_layer_starts_lra_beside_the_run() {
     let t = lra_table("/r/run", &[], LraOptions::default());
     assert_eq!(t.path, Path::new("/r/run.lra.parquet"));
     assert_eq!(
-        t.curve.as_deref(),
+        t.thresholds.as_deref(),
         Some(Path::new("/r/run.lra.thresholds.parquet"))
     );
     assert_eq!(t.label(), "full table");
@@ -640,10 +637,10 @@ fn the_runs_tables_are_the_full_one_then_its_subsets() {
     let tables = run.tables();
     assert_eq!(tables.len(), 2);
     assert_eq!(tables[0].label(), "full table");
-    assert!(tables[0].curve.is_some());
+    assert!(tables[0].thresholds.is_some());
     assert_eq!(tables[1].label(), "only L1:R1");
     // Its curve was never written: none.
-    assert!(tables[1].curve.is_none());
+    assert!(tables[1].thresholds.is_none());
     let mut v = LraView::new(tables).unwrap().unwrap();
     assert_eq!(v.rows().len(), 3, "pooled rows only");
     assert!(!v.table().subset_fitted());
@@ -819,7 +816,7 @@ fn a_table_that_does_not_read_changes_nothing() {
     v.select("L1:R1").unwrap();
     let missing = TableRef {
         path: dir.path().join("none.lra.parquet"),
-        curve: None,
+        thresholds: None,
         subset: None,
         options: LraOptions::default(),
     };

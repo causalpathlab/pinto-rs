@@ -48,7 +48,7 @@ fn an_outcome_show_that_cannot_be_fitted_leaves_the_view_as_it_was() {
 /// doubly robust one alone, under its older column names.
 #[test]
 fn the_thresholds_table_reads_each_estimate_and_an_older_curve_reads_too() {
-    use crate::lr_activity::ligand_effect::output::{read_curves, Estimator};
+    use crate::lr_activity::ligand_effect::output::{curve_by, read_curves, Estimator};
     use legume_numeric::matrix::parquet::{write_named_table, Column};
     let dir = tempfile::tempdir().unwrap();
     let names: Vec<Box<str>> = vec!["0".into(), "1".into()];
@@ -85,8 +85,8 @@ fn the_thresholds_table_reads_each_estimate_and_an_older_curve_reads_too() {
     let close = |a: f64, b: f32| (a - f64::from(b)).abs() < 1e-6;
     let outcome = p.by(Estimator::Outcome);
     assert!(close(outcome.effect, 0.06) && close(outcome.lo, 0.02) && close(outcome.hi, 0.1));
-    // no simultaneous band but the doubly robust one's: the interval's ends
-    assert!(close(outcome.band_lo, 0.02) && close(outcome.band_hi, 0.1));
+    // no simultaneous band but the doubly robust one's
+    assert!(outcome.band_lo.is_nan() && outcome.band_hi.is_nan());
     let doubly = p.by(Estimator::Dr);
     assert!(close(doubly.effect, 0.2) && close(doubly.band_lo, 0.0) && close(doubly.band_hi, 0.4));
     assert!(p.by(Estimator::Ipw).effect.is_nan());
@@ -114,4 +114,13 @@ fn the_thresholds_table_reads_each_estimate_and_an_older_curve_reads_too() {
     let p = curves[&("L".into(), "R".into())][1];
     assert!(close(p.by(Estimator::Dr).effect, 0.2));
     assert!(p.by(Estimator::Outcome).effect.is_nan());
+    // its curve by the outcome regression falls back to the doubly robust one
+    let (drawn, points) = curve_by(&curves[&("L".into(), "R".into())], Estimator::Outcome);
+    assert_eq!(drawn, Estimator::Dr);
+    assert!(close(points[1].effect, 0.2) && close(points[1].band_hi, 0.4));
+    // the thresholds table's is its own
+    let curves = read_curves(&new.to_string_lossy()).unwrap();
+    let (drawn, points) = curve_by(&curves[&("L".into(), "R".into())], Estimator::Outcome);
+    assert_eq!(drawn, Estimator::Outcome);
+    assert!(close(points[1].effect, 0.06) && points[1].band_lo.is_nan());
 }

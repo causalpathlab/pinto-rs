@@ -96,6 +96,14 @@ fn folder(part: &str) -> PathBuf {
     crate::util::lupin_rounds::dir_or_cwd(Path::new(part))
 }
 
+/// Remove the file `path`; a missing one is fine.
+pub fn remove_file_if_present(path: impl AsRef<Path>) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Remove the folder `dir` and all in it; a missing one is fine.
 fn remove_all(dir: &Path) -> std::io::Result<()> {
     match std::fs::remove_dir_all(dir) {

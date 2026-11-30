@@ -14,6 +14,16 @@ pub fn curve_beside(table: &str) -> String {
     beside(table, "curve")
 }
 
+/// The thresholds table beside `table` as it is on disk: [`thresholds_beside`],
+/// else the [`curve_beside`] of a run before 0.17.31; `None` when neither is
+/// there.
+#[cfg(feature = "view")]
+pub fn existing_thresholds_beside(table: &str) -> Option<String> {
+    [thresholds_beside(table), curve_beside(table)]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).is_file())
+}
+
 /// The per-type-pair table (`--marginal-baselines`) beside the
 /// contact-effect table `table`: `{table without .parquet}.celltype.parquet`.
 pub fn celltype_beside(table: &str) -> String {

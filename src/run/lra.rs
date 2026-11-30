@@ -625,11 +625,11 @@ fn finished(cx: &Call, made: &[PathBuf]) -> bool {
 /// Whether `path` is there, or, for a thresholds table, the curve table a
 /// run before 0.17.31 wrote in its place.
 fn made_already(path: &Path) -> bool {
-    let name = path.to_string_lossy();
     path.is_file()
-        || name
+        || path
+            .to_string_lossy()
             .strip_suffix(".thresholds.parquet")
-            .is_some_and(|stem| Path::new(&format!("{stem}.curve.parquet")).is_file())
+            .is_some_and(|stem| Path::new(&output::curve_beside(stem)).is_file())
 }
 
 /// The reply from the tables a finished run left at `made`, read, not run

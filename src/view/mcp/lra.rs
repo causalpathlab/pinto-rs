@@ -246,7 +246,7 @@ impl Open {
             .collect();
         let q_scope = table.q_scope.to_string();
         let selected = v.selected_row().map(|r| {
-            let curve = table.curve(v.selected.expect("selected"));
+            let (drawn, curve) = table.curve_by(v.selected.expect("selected"), estimator);
             let mut out = json!({
                 "pair": r.name(),
                 "warnings": r.warnings,
@@ -277,17 +277,18 @@ impl Open {
                 "competent": r.n_competent,
                 "exposed": r.n_exposed,
                 "curve_points": curve.len(),
-                // each threshold's effect by the estimate the list shows
-                "curve_estimate": super::super::value_name(&estimator),
-                "curve": curve.iter().map(|p| p.by(estimator)).map(|p| json!({
+                // each threshold's effect by the estimate the list shows, else
+                // the doubly robust one where the table holds no other
+                "curve_estimate": super::super::value_name(&drawn),
+                "curve": curve.iter().map(|p| json!({
                     "tau": opt_finite(p.tau),
                     "quantile": opt_finite(p.quantile),
                     "effect": opt_finite(p.effect),
                     "lo": opt_finite(p.lo),
                     "hi": opt_finite(p.hi),
-                    // a simultaneous band is the doubly robust curve's alone
-                    "band_lo": (estimator == Estimator::Dr).then(|| opt_finite(p.band_lo)),
-                    "band_hi": (estimator == Estimator::Dr).then(|| opt_finite(p.band_hi)),
+                    // a simultaneous band is the doubly robust curve's alone: null else
+                    "band_lo": opt_finite(p.band_lo),
+                    "band_hi": opt_finite(p.band_hi),
                 })).collect::<Vec<_>>(),
             });
             if let Some(on) = v.shown() {

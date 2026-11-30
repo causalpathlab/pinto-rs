@@ -135,33 +135,29 @@ fn build_curve(
 pub(super) fn threshold_curve(
     n_clusters: usize,
     taus: &[(f64, f64)],
-    (points, outcome_points): (&[super::thresholds::ThresholdPoint], &[Estimate]),
+    points: &[super::thresholds::ThresholdPoint],
     seed: u64,
 ) -> Vec<CurvePoint> {
     if taus.is_empty() {
         return Vec::new();
     }
-    let point = |tau: f64| points.iter().find(|p| p.0 == tau);
-    let estimates: Vec<Estimate> = taus
+    let point = |tau: f64| points.iter().find(|p| p.tau == tau);
+    let (estimates, outcome): (Vec<Estimate>, Vec<Estimate>) = taus
         .iter()
-        .map(|t| point(t.0).map_or_else(|| combine(&[]), |p| p.1))
-        .collect();
-    // the outcome regression's at the same thresholds, matched by position
-    let outcome: Vec<Estimate> = taus
-        .iter()
-        .map(|t| {
-            points
-                .iter()
-                .position(|p| p.0 == t.0)
-                .and_then(|k| outcome_points.get(k).copied())
-                .unwrap_or_else(Estimate::missing)
+        .map(|t| match point(t.0) {
+            Some(p) => (p.effect, p.outcome),
+            None => (combine(&[]), Estimate::missing()),
         })
-        .collect();
+        .unzip();
     let mut stacked: Vec<Vec<f64>> = Vec::new();
     for c in 0..n_clusters {
         let row: Vec<f64> = taus
             .iter()
-            .map(|t| point(t.0).and_then(|p| p.2.get(c).copied()).unwrap_or(0.0))
+            .map(|t| {
+                point(t.0)
+                    .and_then(|p| p.sums.get(c).copied())
+                    .unwrap_or(0.0)
+            })
             .collect();
         if row.iter().any(|&x| x != 0.0) {
             stacked.push(row);

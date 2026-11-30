@@ -315,9 +315,9 @@ pub struct CurveRow {
 }
 
 impl CurveRow {
-    /// The point by `estimator`: its effect and pointwise interval, the band
-    /// the doubly robust one's alone (the interval for the others); NaN for
-    /// an estimate the table does not hold (IPW).
+    /// The point by `estimator`: its effect and pointwise interval, and the
+    /// simultaneous band, which is the doubly robust one's alone (NaN for
+    /// the others); NaN for an estimate the table does not hold (IPW).
     pub fn by(&self, estimator: Estimator) -> CurveRow {
         let nan = (f64::NAN, f64::NAN, f64::NAN);
         let (effect, lo, hi) = match estimator {
@@ -329,11 +329,25 @@ impl CurveRow {
             effect,
             lo,
             hi,
-            band_lo: lo,
-            band_hi: hi,
+            band_lo: f64::NAN,
+            band_hi: f64::NAN,
             ..*self
         }
     }
+}
+
+/// A pair's thresholds table rows `points` by the estimate `chosen`
+/// ([`CurveRow::by`]), and the estimate they are by: the doubly robust one
+/// where they hold none by `chosen` (an older run's curve table, or IPW) but
+/// hold that.
+pub fn curve_by(points: &[CurveRow], chosen: Estimator) -> (Estimator, Vec<CurveRow>) {
+    let holds = |e: Estimator| points.iter().any(|p| p.by(e).effect.is_finite());
+    let drawn = if holds(chosen) || !holds(Estimator::Dr) {
+        chosen
+    } else {
+        Estimator::Dr
+    };
+    (drawn, points.iter().map(|p| p.by(drawn)).collect())
 }
 
 /// Each pair's thresholds table rows, by (ligand, receptor).

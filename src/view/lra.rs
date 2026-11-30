@@ -22,8 +22,8 @@ use crate::lr_activity::args::LraMethod;
 use crate::lr_activity::ligand_effect::link_cell_types::{type_pair_named, CellTypeLinks};
 use crate::lr_activity::ligand_effect::only;
 use crate::lr_activity::ligand_effect::output::{
-    curve_beside, percent_text, read_curves, read_pair_rows, thresholds_beside, CurveRow, Curves,
-    Estimator, PairRow, Q_SCOPE_ALL,
+    curve_by, existing_thresholds_beside, percent_text, read_curves, read_pair_rows, CurveRow,
+    Curves, Estimator, PairRow, Q_SCOPE_ALL,
 };
 use crate::util::metadata::{LraOptions, LraSubset};
 use std::path::{Path, PathBuf};
@@ -835,21 +835,15 @@ impl LraView {
     }
 
     /// The selected pair's curve, ready to draw.
-    pub fn curve(&self) -> Option<Curve<'_>> {
+    pub fn curve(&self) -> Option<Curve> {
         let table = self.table();
         let i = self.selected?;
         let row = &table.rows[i];
         // by the estimate the list shows, its average over thresholds marked;
-        // the doubly robust one where the table holds no other (an older
-        // run's curve table, or IPW), said in the title
+        // the doubly robust one where the table holds no other, said in the
+        // title
         let chosen = self.filter.estimator;
-        let raw = table.curve(i);
-        let holds = |e: Estimator| raw.iter().any(|p| p.by(e).effect.is_finite());
-        let estimator = if holds(chosen) || !holds(Estimator::Dr) {
-            chosen
-        } else {
-            Estimator::Dr
-        };
+        let (estimator, points) = table.curve_by(i, chosen);
         let mut title = format!(
             "{}:{}  threshold-response, {}",
             row.ligand,
@@ -865,10 +859,9 @@ impl LraView {
         if table.subset_fitted() {
             title.push_str("  (subset)");
         }
-        let points: Vec<CurveRow> = raw.iter().map(|p| p.by(estimator)).collect();
         Some(Curve {
             title,
-            points: points.into(),
+            points,
             top: row.tau_top.is_finite().then_some(row.tau_top),
             // A table from before the average has no tau_top: its effect is
             // a point of the curve, not drawn again.
@@ -876,7 +869,6 @@ impl LraView {
                 .tau_top
                 .is_finite()
                 .then_some(row.estimate(estimator).effect),
-            band: estimator == Estimator::Dr,
         })
     }
 
