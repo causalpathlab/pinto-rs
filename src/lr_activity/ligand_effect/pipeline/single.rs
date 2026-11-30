@@ -93,6 +93,7 @@ pub fn clear_single_outputs(out: &str) -> anyhow::Result<()> {
     let earlier = [
         output::lra_simulate_sidecar_path(out),
         output::lra_simulate_path(out),
+        output::lra_simulate_link_communities_path(out),
     ];
     for path in &earlier {
         crate::util::staging::remove_file_if_present(path)
@@ -239,11 +240,7 @@ pub fn run_simulate_one(
     // Each run holds about a pair's worth of vectors, and its pair's counts.
     // and the receivers' copula factors under reference data
     let factors = reference_data.as_ref().map_or(0, |r| r.copula_rank());
-    // and the planted link community's reads, each a fit of its own
-    let fits = 1 + communities
-        .as_ref()
-        .map_or(0, simulate::SimCommunities::reads);
-    let per_run = fits * pair_memory(50 + 2 + factors, tissue, &eopts.nuisance);
+    let per_run = pair_memory(50 + 2 + factors, tissue, &eopts.nuisance);
     let workers = pair_workers(per_run, tissue, &eopts.nuisance, prep.memory_budget);
     let runs: Vec<anyhow::Result<shard::SimRun>> = run_bounded(&mine, workers, |&j| {
         let l = &labelled[j];
@@ -304,11 +301,11 @@ pub fn run_simulate_one(
         "rep": scen.rep,
         "scenario": ScenarioKeys::from(&scen),
         "plant_region": a.plant_region,
-        "plant_link_community": simulate::PlantLinkCommunity::asked(a.plant_link_community, a.min_receivers),
-        "link_communities_read": communities.as_ref().map(|c| {
-            std::iter::once(&c.planted)
-                .chain(&c.other)
-                .map(|v| v.community.link_community)
+        "plant_link_communities": simulate::PlantLinkCommunities::asked(a.plant_link_communities, a.min_receivers),
+        "link_communities": communities.as_ref().map(|c| {
+            c.communities
+                .iter()
+                .map(|k| k.view.community.link_community)
                 .collect::<Vec<i64>>()
         }),
         "reference_data": reference_data.as_ref().map(|r| r.provenance()),
@@ -388,6 +385,10 @@ pub(super) fn finish_one(
         rows.push(r);
     }
     output::write_sim_scored(&table, &rows, plant_region, &planted)?;
+    let reads = output::lra_simulate_link_communities_path(out);
+    if output::write_sim_link_communities(&reads, &rows, Some(&planted))? {
+        record["link_communities_table"] = crate::lr_activity::recorded(Path::new(&reads)).into();
+    }
     let (n1, n0) = (record["planted"].clone(), record["null"].clone());
     record["pairs"] = pairs.into();
     record["table"] = crate::lr_activity::recorded(Path::new(&table)).into();

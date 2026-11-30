@@ -1,20 +1,22 @@
-//! `pinto lra simulate --plant-link-community K`: the effect carried only
-//! through community K's links (a share of them), and each run read on the
-//! whole tissue, on K and on another community, as `--link-community` reads
-//! them.
+//! `pinto lra simulate --causal-link-communities M`: each planted pair's
+//! effect carried through a few link communities' links (a share of them),
+//! calibrated within each community, and each run read on the whole tissue
+//! and on every community as `--link-community` reads them.
 
 use super::lattice;
-use super::simulate::{base, fixture, opts};
+use super::simulate::{base, fixture, opts, Fixture};
+use crate::lr_activity::ligand_effect::receivers::receiver_rows;
 use crate::lr_activity::ligand_effect::simulate::{
-    calibrate_producers, plant_link_community, simulate, ConfounderKind, PlantLinkCommunity,
-    Scenario, SimCommunities, SimRow, SimShared,
+    calibrate_producers, combine_effect_terms, plant_link_communities, simulate,
+    within_bin_variance, ConfounderKind, EffectTermOn, PlantLinkCommunities, Scenario,
+    SimCommunities, SimRow, SimShared,
 };
 use crate::lr_activity::ligand_effect::tissue::Tissue;
 
 const SIDE: usize = 60;
 
-/// Each lattice contact's community: 3 within the bottom-right 20 × 20 corner,
-/// 1 within the left half, 2 for every other.
+/// Each lattice contact's community: 3 within the bottom-right 20 × 20
+/// corner, 1 within the left half, 2 for every other.
 fn communities() -> Vec<i64> {
     let (_, pairs) = lattice(SIDE);
     let corner = |c: usize| c % SIDE >= SIDE - 20 && c / SIDE >= SIDE - 20;
@@ -31,60 +33,118 @@ fn communities() -> Vec<i64> {
         .collect()
 }
 
-fn planted(tissue: &Tissue, link_share: f64, other: Option<i64>) -> SimCommunities {
-    let (_, pairs) = lattice(SIDE);
-    let plant = PlantLinkCommunity {
-        planted: 1,
-        other,
+fn planted(
+    tissue: &Tissue,
+    (max_causal, link_share, read_cap): (usize, f64, Option<usize>),
+    min_receivers: usize,
+) -> anyhow::Result<SimCommunities> {
+    let (coords, pairs) = lattice(SIDE);
+    let (_, row_of) = receiver_rows(&coords, &pairs);
+    let plant = PlantLinkCommunities {
+        max_causal,
         link_share,
+        read_cap,
     };
-    plant_link_community(tissue, &pairs, &communities(), plant, 1, 17).unwrap()
+    plant_link_communities(
+        tissue,
+        (&pairs, &row_of),
+        &communities(),
+        plant,
+        min_receivers,
+        17,
+    )
 }
 
 #[test]
-fn the_planted_links_are_a_share_of_the_communitys_links() {
+fn the_communities_come_largest_first_each_carrying_a_share_of_its_links() {
     let f = fixture();
-    let all = planted(&f.tissue, 1.0, None);
-    let k = &all.planted.community.exposure_contacts;
-    for row in 0..f.tissue.n() {
-        assert_eq!(all.planted_links.degree(row), k.degree(row), "row {row}");
+    let all = planted(&f.tissue, (1, 1.0, None), 1).unwrap();
+    let ids: Vec<i64> = all
+        .communities
+        .iter()
+        .map(|c| c.view.community.link_community)
+        .collect();
+    assert_eq!(ids, [1, 2, 3], "largest first");
+    for c in &all.communities {
+        let own = &c.view.community.exposure_contacts;
+        assert_eq!(c.carrying.links(), own.links());
     }
-    let links = |c: &crate::lr_activity::ligand_effect::contacts::Contacts| {
-        (0..f.tissue.n()).map(|r| c.degree(r)).sum::<usize>() / 2
-    };
-    let some = planted(&f.tissue, 0.3, None);
-    for row in 0..f.tissue.n() {
-        for &to in &some.planted_links.adj[row] {
-            assert!(
-                k.adj[row].contains(&to),
-                "{row}–{to} is no community-1 link"
-            );
+    let some = planted(&f.tissue, (1, 0.3, None), 1).unwrap();
+    let (mut carried, mut links) = (0, 0);
+    for c in &some.communities {
+        let own = &c.view.community.exposure_contacts;
+        for row in 0..f.tissue.n() {
+            for to in &c.carrying.adj[row] {
+                assert!(own.adj[row].contains(to), "{row}–{to} is not its own link");
+            }
         }
+        (carried, links) = (carried + c.carrying.links(), links + own.links());
     }
-    let share = links(&some.planted_links) as f64 / links(k) as f64;
-    assert!((0.25..0.35).contains(&share), "{share}");
+    let share = carried as f64 / links as f64;
+    assert!((0.27..0.33).contains(&share), "{share}");
+    // a community with too few receivers is not one of them
+    let large = planted(&f.tissue, (1, 1.0, None), 500).unwrap();
+    assert_eq!(large.communities.len(), 2);
 }
 
 #[test]
-fn the_other_community_is_the_largest_one_left_unless_named() {
+fn a_planted_run_draws_one_to_m_causal_communities_and_reads_them_always() {
     let f = fixture();
-    let by_default = planted(&f.tissue, 1.0, None);
-    assert_eq!(by_default.planted.community.link_community, 1);
-    let other = by_default.other.as_ref().unwrap();
-    assert_eq!(other.community.link_community, 2);
-    let named = planted(&f.tissue, 1.0, Some(3));
-    assert_eq!(named.other.as_ref().unwrap().community.link_community, 3);
-    // the planted community is never the other one
-    let (_, pairs) = lattice(SIDE);
-    let plant = PlantLinkCommunity {
-        planted: 1,
-        other: Some(1),
-        link_share: 1.0,
-    };
-    assert!(plant_link_community(&f.tissue, &pairs, &communities(), plant, 1, 17).is_err());
+    let c = planted(&f.tissue, (2, 1.0, Some(1)), 1).unwrap();
+    let mut sizes = [0usize; 3];
+    for seed in 0..200 {
+        let causal = c.causal(true, seed);
+        assert!((1..=2).contains(&causal.len()), "{causal:?}");
+        assert!(causal.windows(2).all(|w| w[0] < w[1]), "{causal:?}");
+        sizes[causal.len()] += 1;
+        // the largest, and every causal one
+        let read = c.read(&causal);
+        assert!(read.contains(&0));
+        assert!(causal.iter().all(|k| read.contains(k)));
+    }
+    assert!(sizes[1] > 50 && sizes[2] > 50, "{sizes:?}");
+    assert!(
+        c.causal(false, 3).is_empty(),
+        "no effect, no causal community"
+    );
 }
 
-fn run(f: &super::simulate::Fixture, c: &SimCommunities, effect_pve: f64) -> SimRow {
+/// Two terms on disjoint rows, one with twice the other's spread: each is
+/// standardized among its own rows, so they explain equal shares, and their
+/// sum explains `effect_pve` among the responders.
+#[test]
+fn each_community_term_is_standardized_among_its_own_receivers() {
+    let n = 400;
+    let bin: Vec<usize> = (0..n).map(|i| i % 2).collect();
+    let first: Vec<bool> = (0..n).map(|i| i < n / 2).collect();
+    let wave = |i: usize, size: f64| size * ((i * 7 % 13) as f64 - 6.0);
+    let term = |inside: &[bool], size: f64| EffectTermOn {
+        x: (0..n)
+            .map(|i| if inside[i] { wave(i, size) } else { 0.0 })
+            .collect(),
+        among: inside.to_vec(),
+    };
+    let second: Vec<bool> = first.iter().map(|&a| !a).collect();
+    let responds = vec![true; n];
+    let pve = 0.04;
+    let lift = combine_effect_terms(
+        &[term(&first, 1.0), term(&second, 2.0)],
+        &responds,
+        &bin,
+        pve,
+    );
+    let total = within_bin_variance(&lift, &responds, &bin);
+    assert!((total - pve).abs() < 1e-9, "{total}");
+    let on = |inside: &[bool]| within_bin_variance(&lift, inside, &bin);
+    let (a, b) = (on(&first), on(&second));
+    assert!((a - b).abs() < 1e-9 * a.max(b), "{a} vs {b}");
+    // nothing off the responders
+    let some: Vec<bool> = (0..n).map(|i| i % 3 != 0).collect();
+    let lift = combine_effect_terms(&[term(&first, 1.0)], &some, &bin, pve);
+    assert!((0..n).filter(|&i| !some[i]).all(|i| lift[i] == 0.0));
+}
+
+fn run(f: &Fixture, c: &SimCommunities, effect_pve: f64) -> SimRow {
     let b = base(f);
     let shared = SimShared {
         producers: calibrate_producers(&f.tissue, b.ligand_counts),
@@ -105,33 +165,41 @@ fn run(f: &super::simulate::Fixture, c: &SimCommunities, effect_pve: f64) -> Sim
 }
 
 #[test]
-fn each_run_is_read_on_the_planted_and_the_other_community() {
+fn each_run_is_read_on_every_community_its_causal_ones_marked() {
     let f = fixture();
-    let c = planted(&f.tissue, 1.0, None);
+    let c = planted(&f.tissue, (1, 1.0, None), 1).unwrap();
     let null = run(&f, &c, 0.0);
-    let ids: Vec<(i64, bool)> = null
+    let read: Vec<i64> = null
         .link_communities
         .iter()
-        .map(|r| (r.link_community, r.planted))
+        .map(|r| r.link_community)
         .collect();
-    assert_eq!(ids, [(1, true), (2, false)]);
+    assert_eq!(read, [1, 2, 3]);
+    assert!(null.causal_link_communities.is_empty());
     for r in &null.link_communities {
+        assert!(!r.causal);
         assert_eq!(r.truth, 0.0, "community {}", r.link_community);
+    }
+    // planted through one community: its read is the causal one, with the
+    // effect; the others carry it only where they share its receivers
+    let effect = run(&f, &c, 0.1);
+    let [k] = effect.causal_link_communities[..] else {
+        panic!("{:?}", effect.causal_link_communities)
+    };
+    let causal: Vec<_> = effect
+        .link_communities
+        .iter()
+        .filter(|r| r.causal)
+        .collect();
+    assert_eq!(causal.len(), 1);
+    assert_eq!(causal[0].link_community, k);
+    assert!(causal[0].truth > 0.0, "{}", causal[0].truth);
+    for r in effect.link_communities.iter().filter(|r| !r.causal) {
         assert!(
-            r.estimate.theta.is_finite(),
-            "community {}",
-            r.link_community
+            r.truth.abs() < causal[0].truth,
+            "{} vs {}",
+            r.truth,
+            causal[0].truth
         );
     }
-    // planted through community 1's links: its receivers carry the effect;
-    // community 2's receivers carry it only where they touch community 1 too
-    let effect = run(&f, &c, 0.1);
-    let (k, other) = (&effect.link_communities[0], &effect.link_communities[1]);
-    assert!(k.truth > 0.0, "{}", k.truth);
-    assert!(
-        other.truth.abs() < k.truth,
-        "{} vs {}",
-        other.truth,
-        k.truth
-    );
 }

@@ -133,6 +133,7 @@ pub(super) fn planted_run(code: u32) -> SimRow {
         region: None,
         field_sha256: None,
         link_communities: Vec::new(),
+        causal_link_communities: Vec::new(),
     }
 }
 

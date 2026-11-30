@@ -253,13 +253,13 @@ lra_tool_args!(LraSimulateToolArgs {
     pub targets: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plant_region: Option<String>,
-    /// `--plant-link-community`, `--null-link-community`,
-    /// `--planted-link-share` and `--min-receivers`: the effect planted
-    /// through one link community's links.
+    /// `--causal-link-communities`, `--planted-link-share`,
+    /// `--read-link-communities` and `--min-receivers`: each planted pair's
+    /// effect through a few link communities' links.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plant_link_community: Option<i64>,
+    pub causal_link_communities: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub null_link_community: Option<i64>,
+    pub read_link_communities: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planted_link_share: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -361,11 +361,11 @@ impl LraSimulateToolArgs {
             },
             "seed": self.seed.unwrap_or(crate::lr_activity::args::DEFAULT_SEED),
             "plant_region": self.plant_region,
-            "plant_link_community": crate::lr_activity::ligand_effect::simulate::PlantLinkCommunity::asked(
-                self.plant_link_community.map(|planted| crate::lr_activity::ligand_effect::simulate::PlantLinkCommunity {
-                    planted,
-                    other: self.null_link_community,
+            "plant_link_communities": crate::lr_activity::ligand_effect::simulate::PlantLinkCommunities::asked(
+                self.causal_link_communities.map(|max_causal| crate::lr_activity::ligand_effect::simulate::PlantLinkCommunities {
+                    max_causal: max_causal as usize,
                     link_share: self.planted_link_share.unwrap_or(1.0),
+                    read_cap: self.read_link_communities,
                 }),
                 self.min_receivers.unwrap_or(crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS),
             ),
@@ -376,7 +376,7 @@ impl LraSimulateToolArgs {
             "asked",
             "seed",
             "plant_region",
-            "plant_link_community",
+            "plant_link_communities",
             "assignment",
         ]
         .into_iter()
@@ -649,11 +649,11 @@ pub(super) fn lra_simulate_argv(
     if let Some(r) = &a.plant_region {
         argv.push(flag_value("--plant-region", r));
     }
-    if let Some(k) = a.plant_link_community {
-        argv.push(flag_value("--plant-link-community", k));
+    if let Some(m) = a.causal_link_communities {
+        argv.push(flag_value("--causal-link-communities", m));
     }
-    if let Some(k) = a.null_link_community {
-        argv.push(flag_value("--null-link-community", k));
+    if let Some(n) = a.read_link_communities {
+        argv.push(flag_value("--read-link-communities", n));
     }
     if let Some(s) = a.planted_link_share {
         argv.push(flag_value("--planted-link-share", s));

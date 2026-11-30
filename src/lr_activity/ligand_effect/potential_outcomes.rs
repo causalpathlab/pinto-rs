@@ -311,7 +311,7 @@ pub fn receiver_outcomes_of_run(
         cell_types: input.cell_types.as_deref(),
         region: input.region.as_deref(),
         plant_region: None,
-        plant_link_community: None,
+        plant_link_communities: None,
         reference_data: None,
         reference_data_labels: None,
         region_jackknife,

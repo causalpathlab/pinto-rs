@@ -209,7 +209,7 @@ pub(super) fn with_test_tissue_inputs<R>(
                 cell_types: Some("ct.tsv"),
                 region: None,
                 plant_region: None,
-                plant_link_community: None,
+                plant_link_communities: None,
                 reference_data: None,
                 reference_data_labels: None,
                 region_jackknife: RegionJackknife::NoRefit,

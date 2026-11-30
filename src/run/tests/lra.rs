@@ -245,17 +245,17 @@ fn a_simulate_call_becomes_its_command_line() {
         "{argv:?}"
     );
     checked(&cli(), &argv).unwrap();
-    // An effect planted through one link community's links, a share of them,
-    // read beside another community.
+    // Each pair's effect planted through a few link communities' links, a
+    // share of them, each run read on the largest communities.
     let a: LraSimulateToolArgs = crate::mcp::parse(json!({
-        "run": "r", "plant_link_community": 3, "null_link_community": 5,
+        "run": "r", "causal_link_communities": 3, "read_link_communities": 5,
         "planted_link_share": 0.25, "min_receivers": 50
     }))
     .unwrap();
     let argv = lra_simulate_argv(&a, Some("/p/r.pinto.json"), "/p/out");
     for flag in [
-        "--plant-link-community=3",
-        "--null-link-community=5",
+        "--causal-link-communities=3",
+        "--read-link-communities=5",
         "--planted-link-share=0.25",
         "--min-receivers=50",
     ] {

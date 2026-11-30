@@ -117,25 +117,20 @@ fn share(v: &[bool]) -> String {
 /// truths; NaN without a planted region. `vs_rest` shares them: nothing is
 /// planted outside the region.
 fn on_region(r: &SimRow, pick: fn(&RegionRead) -> Estimate) -> Read {
-    let nan = f64::NAN;
-    r.region.as_ref().map_or((nan, nan, nan, nan, nan), |g| {
-        let e = pick(g);
-        (e.theta, e.se, e.crit(), g.truth, g.truth_exposed)
-    })
+    against(
+        r.region
+            .as_ref()
+            .map(|g| (pick(g), g.truth, g.truth_exposed)),
+    )
 }
 
-/// An estimate of a link-community read (the planted community's, or with
-/// `planted` false the other one's) against that read's truths; NaN without
-/// a planted link community.
-fn on_community(r: &SimRow, planted: bool, pick: fn(&CommunityRead) -> Estimate) -> Read {
+/// An estimate against its truth and its truth among the exposed; NaN for
+/// none.
+fn against(read: Option<(Estimate, f64, f64)>) -> Read {
     let nan = f64::NAN;
-    r.link_communities
-        .iter()
-        .find(|c| c.planted == planted)
-        .map_or((nan, nan, nan, nan, nan), |c| {
-            let e = pick(c);
-            (e.theta, e.se, e.crit(), c.truth, c.truth_exposed)
-        })
+    read.map_or((nan, nan, nan, nan, nan), |(e, truth, truth_exposed)| {
+        (e.theta, e.se, e.crit(), truth, truth_exposed)
+    })
 }
 
 /// An estimate read against the pooled row's truths.
@@ -154,13 +149,25 @@ enum Shown {
     Always,
     /// A planted region's row.
     UnderRegion,
-    /// A planted link community's reads.
-    UnderLinkCommunity,
 }
+
+/// The lines pooling every run's link-community reads, under causal link
+/// communities: on its causal communities, or (false) on the others, where
+/// under an effect the rejections are what reaches them rather than power.
+/// A community line: its name, the estimate it reads and whether it pools
+/// the causal reads.
+type CommunityView = (&'static str, fn(&CommunityRead) -> Estimate, bool);
+
+const COMMUNITY_VIEWS: [CommunityView; 4] = [
+    ("lc_causal", |c| c.estimate, true),
+    ("lc_causal_or", |c| c.outcome, true),
+    ("lc_other", |c| c.estimate, false),
+    ("lc_other_or", |c| c.outcome, false),
+];
 
 /// The lines of a scenario, in print order, each with what it needs to be
 /// shown.
-const VIEWS: [(&str, View, Shown); 13] = [
+const VIEWS: [(&str, View, Shown); 9] = [
     ("dr", |r| est(&r.estimate, r), Shown::Always),
     (
         "region",
@@ -171,26 +178,6 @@ const VIEWS: [(&str, View, Shown); 13] = [
         "vs_rest",
         |r| on_region(r, |g| g.versus_rest),
         Shown::UnderRegion,
-    ),
-    (
-        "planted_lc",
-        |r| on_community(r, true, |c| c.estimate),
-        Shown::UnderLinkCommunity,
-    ),
-    (
-        "planted_lc_or",
-        |r| on_community(r, true, |c| c.outcome),
-        Shown::UnderLinkCommunity,
-    ),
-    (
-        "other_lc",
-        |r| on_community(r, false, |c| c.estimate),
-        Shown::UnderLinkCommunity,
-    ),
-    (
-        "other_lc_or",
-        |r| on_community(r, false, |c| c.outcome),
-        Shown::UnderLinkCommunity,
     ),
     ("unadj", |r| est(&r.unadj, r), Shown::Always),
     ("ipw", |r| est(&r.ipw, r), Shown::Always),
@@ -208,7 +195,7 @@ fn sim_legend() -> String {
          effect among the truly exposed. \
          `estim` is the share of runs with a reported estimate; `reject` the share \
          significant at 5%: type I error where nothing is planted, power elsewhere; `atten` mean estimate / mean effect among the \
-         exposed under a planted effect. section/spatial/identity are the partial adjustments; `region` is the estimate on the planted region's row and `vs_rest` the region minus the rest, both against that region's truths; `planted_lc` and `other_lc` (`_or` the outcome regression) are the run read as --link-community reads the planted community and another one, each against the truths of its own arms (`reach`: other_lc's rejections under an effect planted elsewhere).\n",
+         exposed under a planted effect. section/spatial/identity are the partial adjustments; `region` is the estimate on the planted region's row and `vs_rest` the region minus the rest, both against that region's truths; `lc_causal` and `lc_other` (`_or` the outcome regression) pool every run's reads, as --link-community reads them, on its causal link communities and on the others, each against the truths of its own arms (`reach`: lc_other's rejections under an effect planted elsewhere).\n",
     );
     out += &format!(
         "  {:<15} {:>5}  {:>7} {:>7}  {:>5} {:>7}  {:<6} {:>6}  {:>6}\n",
@@ -228,17 +215,15 @@ fn scenario_title(key: &str, g: &[&SimRow]) -> String {
 
 /// One estimator's line in a scenario: estimable share, bias and coverage
 /// against both truths, rejection rate and attenuation.
-fn view_line(name: &str, view: View, g: &[&SimRow], rate: &str) -> String {
-    let null = rate != "power";
-    let ok: Vec<(f64, f64, f64, f64, f64)> = g
+fn view_line(name: &str, reads: &[Read], (null, rate): (bool, &str)) -> String {
+    let ok: Vec<(f64, f64, f64, f64, f64)> = reads
         .iter()
-        .filter_map(|r| {
-            let (th, se, crit, truth, truth_x) = view(r);
+        .filter_map(|&(th, se, crit, truth, truth_x)| {
             (th.is_finite() && se.is_finite() && crit.is_finite() && truth.is_finite())
                 .then_some((th, se, truth, truth_x, crit))
         })
         .collect();
-    let estim = ok.len() as f64 / g.len() as f64;
+    let estim = ok.len() as f64 / reads.len().max(1) as f64;
     if ok.is_empty() {
         return format!("  {name:<15} {estim:>5.2}  (not estimable)\n");
     }
@@ -292,22 +277,32 @@ pub fn sim_summary(rows: &[SimRow], planted: Option<&str>) -> String {
         let null = is_null(&g[0].scenario);
         out += &scenario_title(&key, &g);
         for (name, view, shown) in VIEWS {
-            let skip = match shown {
-                Shown::Always => false,
-                Shown::UnderRegion => g[0].scenario.region.is_none(),
-                Shown::UnderLinkCommunity => g[0].link_communities.is_empty(),
-            };
-            if skip {
+            if shown == Shown::UnderRegion && g[0].scenario.region.is_none() {
                 continue;
             }
-            // under a planted effect, nothing was planted through the other
-            // community's links: its rejections are what reaches it
-            let rate = match (null, name.starts_with("other_lc")) {
-                (true, _) => "type I",
-                (false, true) => "reach",
-                (false, false) => "power",
+            let reads: Vec<Read> = g.iter().map(|r| view(r)).collect();
+            let rate = if null {
+                (true, "type I")
+            } else {
+                (false, "power")
             };
-            out += &view_line(name, view, &g, rate);
+            out += &view_line(name, &reads, rate);
+        }
+        for (name, pick, causal) in COMMUNITY_VIEWS {
+            let reads: Vec<Read> = g
+                .iter()
+                .flat_map(|r| r.link_communities.iter().filter(|c| c.causal == causal))
+                .map(|c| against(Some((pick(c), c.truth, c.truth_exposed))))
+                .collect();
+            if reads.is_empty() {
+                continue;
+            }
+            let rate = match (null, causal) {
+                (true, _) => (true, "type I"),
+                (false, false) => (true, "reach"),
+                (false, true) => (false, "power"),
+            };
+            out += &view_line(name, &reads, rate);
         }
     }
     out.push_str(&comparison(rows, planted));

@@ -49,6 +49,12 @@ pub fn lra_simulate_path(out: &str) -> String {
     format!("{out}.lra-simulate.parquet")
 }
 
+/// `{out}.lra-simulate.link-communities.parquet`, each run's reads on its
+/// link communities under `--causal-link-communities`.
+pub fn lra_simulate_link_communities_path(out: &str) -> String {
+    format!("{out}.lra-simulate.link-communities.parquet")
+}
+
 /// `{out}.lra-simulate.json`, a single-scenario call's sidecar: written last,
 /// so its presence marks the call complete.
 pub fn lra_simulate_sidecar_path(out: &str) -> String {

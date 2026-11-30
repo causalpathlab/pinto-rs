@@ -38,6 +38,11 @@ impl Contacts {
         self.adj[i].len()
     }
 
+    /// The links between rows, each counted once.
+    pub fn links(&self) -> usize {
+        self.adj.iter().map(Vec::len).sum::<usize>() / 2
+    }
+
     pub fn sum(&self, v: &[f64]) -> Vec<f64> {
         self.adj
             .par_iter()

@@ -42,11 +42,15 @@ pub struct SimRow {
     /// The estimate read on the planted region's row, when the effect was
     /// planted in one ([`Scenario::region`]).
     pub region: Option<RegionRead>,
-    /// The run read on the planted link community and on another one, as
-    /// `--link-community` reads them, when the effect was planted through
-    /// one's links ([`super::PlantLinkCommunity`]); empty otherwise.
+    /// The run read on each link community, as `--link-community` reads
+    /// them, under causal link communities ([`super::PlantLinkCommunities`]);
+    /// empty otherwise.
     #[serde(default)]
     pub link_communities: Vec<CommunityRead>,
+    /// The run's causal link communities, ascending; empty without them or
+    /// under no effect.
+    #[serde(default)]
+    pub causal_link_communities: Vec<i64>,
     /// The hidden field the run drew under ([`super::field_sha256`]), when
     /// it was handed one ([`super::SimShared::field`]): a single-scenario
     /// call's sidecar shows by it that every pair faced the call's field.
@@ -74,8 +78,9 @@ pub struct RegionRead {
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct CommunityRead {
     pub link_community: i64,
-    /// Whether the effect was planted through its links.
-    pub planted: bool,
+    /// Whether the effect was planted through its links: one of the run's
+    /// causal communities.
+    pub causal: bool,
     pub truth: f64,
     pub truth_exposed: f64,
     /// The doubly robust estimate and the outcome regression alone, each

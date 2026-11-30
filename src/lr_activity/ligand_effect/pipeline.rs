@@ -964,7 +964,7 @@ struct Benchmark<'a> {
     pb: &'a Progress,
     /// `--reference-data`, fitted ([`fit_reference_program_genes`]).
     reference_data: Option<&'a simulate::reference_data::ReferenceProgramGenes>,
-    /// `--plant-link-community` ([`sim_communities`]).
+    /// `--causal-link-communities` ([`sim_communities`]).
     communities: Option<&'a simulate::SimCommunities>,
 }
 
@@ -1101,8 +1101,9 @@ impl Benchmark<'_> {
         // budget allows (each holds about a pair's worth of vectors).
         // and the receivers' copula factors under reference data
         let factors = self.reference_data.map_or(0, |r| r.copula_rank());
-        let fits = 1 + self.communities.map_or(0, simulate::SimCommunities::reads);
-        let per_run = fits * pair_memory(50 + factors, tissue, &eopts.nuisance);
+        // a planted link community's reads run after the whole tissue's fit
+        // has let go of its buffers, each on fewer receivers: no more at once
+        let per_run = pair_memory(50 + factors, tissue, &eopts.nuisance);
         let concurrent = pair_workers(per_run, tissue, &eopts.nuisance, prep.memory_budget);
         run_bounded(scenarios, concurrent, |&si| {
             let seed = legume_numeric::matrix::rand_util::mix_seed(
@@ -1125,43 +1126,44 @@ impl Benchmark<'_> {
     }
 }
 
-/// `--plant-link-community`: the planted community and the one read beside
-/// it on the tissue ([`simulate::plant_link_community`]), shared by every
-/// run of the call; `None` without it.
+/// `--causal-link-communities`: every link community the call can plant
+/// through and read, on the tissue ([`simulate::plant_link_communities`]),
+/// shared by every run of the call; `None` without it.
 pub(super) fn sim_communities(
     inp: &RunInputs<'_>,
     prep: &Prepared,
 ) -> anyhow::Result<Option<simulate::SimCommunities>> {
     let a = &inp.settings;
-    let Some(plant) = a.plant_link_community else {
+    let Some(plant) = a.plant_link_communities else {
         return Ok(None);
     };
     let of_pair = inp.link_community_of_pair.ok_or_else(|| {
-        anyhow::anyhow!("--plant-link-community needs the --from run's link communities")
+        anyhow::anyhow!("--causal-link-communities needs the --from run's link communities")
     })?;
-    let c = simulate::plant_link_community(
+    let (_, row_of) = receivers::receiver_rows(inp.coords, inp.pairs);
+    let c = simulate::plant_link_communities(
         &prep.tissue,
-        inp.pairs,
+        (inp.pairs, &row_of),
         of_pair,
         plant,
         a.min_receivers,
         a.seed,
     )?;
-    let links = |c: &super::contacts::Contacts| {
-        (0..prep.tissue.n()).map(|r| c.degree(r)).sum::<usize>() / 2
-    };
+    let carried: usize = c.communities.iter().map(|k| k.carrying.links()).sum();
+    let links: usize = c
+        .communities
+        .iter()
+        .map(|k| k.view.community.exposure_contacts.links())
+        .sum();
     info!(
         target: LOG_TARGET,
-        "Planting every effect through link community {} ({} of its {} links carry the \
-         ligand, {} receivers); read beside it: {}",
-        plant.planted,
-        links(&c.planted_links),
-        links(&c.planted.community.exposure_contacts),
-        c.planted.community.receiver_rows.len(),
-        c.other.as_ref().map_or_else(
-            || "no other community with enough receivers".to_string(),
-            |o| format!("link community {}", o.community.link_community)
-        )
+        "Planting each effect through 1 to {} of {} link communities ({carried} of their \
+         {links} links carry the ligand); each run read on {}",
+        plant.max_causal,
+        c.communities.len(),
+        plant
+            .read_cap
+            .map_or_else(|| "every one".to_string(), |n| format!("the largest {n} and its causal ones"))
     );
     Ok(Some(c))
 }
@@ -1416,6 +1418,11 @@ fn finish_sim(
             let plant_region = plant_region.as_deref();
             let path = output::lra_simulate_path(out);
             output::write_sim(&path, &rows, plant_region)?;
+            output::write_sim_link_communities(
+                &output::lra_simulate_link_communities_path(out),
+                &rows,
+                None,
+            )?;
             // the reference data the program genes were drawn with, beside
             // the table
             // (an earlier run's is removed when this one used none)

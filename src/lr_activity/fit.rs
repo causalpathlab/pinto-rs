@@ -679,7 +679,7 @@ fn contact_effect(args: &SrtLrActivityArgs, input: &LraInput, out: &str) -> anyh
             cell_types: input.cell_types.as_deref(),
             region: input.region.as_deref(),
             plant_region: None,
-            plant_link_community: None,
+            plant_link_communities: None,
             reference_data: None,
             reference_data_labels: None,
             region_jackknife: args.input.region_jackknife,
@@ -773,7 +773,7 @@ pub fn fit_lra_simulate(args: &LraSimulateArgs) -> anyhow::Result<()> {
     }
     let contacts = load_contacts(&input)?;
     let link_community_of_pair = args
-        .plant_link_community
+        .causal_link_communities
         .map(|_| crate::lr_activity::input::link_community_of_contacts(&input, &contacts))
         .transpose()?;
     // A single scenario writes its own sidecar and records nothing in a
@@ -798,11 +798,11 @@ pub fn fit_lra_simulate(args: &LraSimulateArgs) -> anyhow::Result<()> {
             cell_types: input.cell_types.as_deref(),
             region: input.region.as_deref(),
             plant_region: args.plant_region.as_deref(),
-            plant_link_community: args.plant_link_community.map(|planted| {
-                crate::lr_activity::ligand_effect::simulate::PlantLinkCommunity {
-                    planted,
-                    other: args.null_link_community,
+            plant_link_communities: args.causal_link_communities.map(|max_causal| {
+                crate::lr_activity::ligand_effect::simulate::PlantLinkCommunities {
+                    max_causal: max_causal as usize,
                     link_share: args.planted_link_share,
+                    read_cap: args.read_link_communities,
                 }
             }),
             reference_data: args.reference_data.as_deref(),
