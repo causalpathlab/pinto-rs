@@ -2,31 +2,12 @@
 //! table the run records, as `pinto lra link-communities` does.
 
 use super::*;
-use crate::util::metadata::PintoMetadata;
-use std::path::Path;
 
 #[test]
 fn each_link_community_comes_with_its_links_receivers_and_whether_it_is_fitted() {
     let dir = tempfile::tempdir().unwrap();
-    let prefix = dir.path().join("run").to_string_lossy().into_owned();
-    let cells: Vec<Box<str>> = ["a", "b", "c", "d"].map(Box::from).to_vec();
-    // community 0: a-b and b-c (three receivers); community 1: c-d (two)
-    let table = format!("{prefix}.link_community.parquet");
-    crate::link_community::outputs::write_link_communities(
-        &table,
-        &[(0, 1), (1, 2), (2, 3)],
-        &[0, 0, 1],
-        &cells,
-        None,
-    )
-    .unwrap();
-    let mut meta = PintoMetadata {
-        prefix: prefix.clone(),
-        ..Default::default()
-    };
-    meta.outputs.link_community = Some(table);
-    meta.write(Path::new(&format!("{prefix}.pinto.json")))
-        .unwrap();
+    let manifest = run_with_link_communities(dir.path(), true);
+    let prefix = manifest.trim_end_matches(".pinto.json").to_string();
 
     let reply = link_communities(LinkCommunitiesToolArgs {
         run: prefix,

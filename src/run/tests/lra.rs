@@ -112,37 +112,10 @@ fn run_lra_passes_shard_and_writes_its_shard_file() {
         .is_err());
 }
 
-/// A run at `dir` with two link communities (0 and 1) recorded, or none;
-/// its manifest.
-fn run_with_link_communities(dir: &Path, communities: bool) -> String {
-    use crate::util::metadata::PintoMetadata;
-    let prefix = dir.join("run").to_string_lossy().into_owned();
-    let mut meta = PintoMetadata {
-        prefix: prefix.clone(),
-        ..Default::default()
-    };
-    if communities {
-        let cells: Vec<Box<str>> = ["a", "b", "c", "d"].map(Box::from).to_vec();
-        let table = format!("{prefix}.link_community.parquet");
-        crate::link_community::outputs::write_link_communities(
-            &table,
-            &[(0, 1), (1, 2), (2, 3)],
-            &[0, 0, 1],
-            &cells,
-            None,
-        )
-        .unwrap();
-        meta.outputs.link_community = Some(table);
-    }
-    let manifest = format!("{prefix}.pinto.json");
-    meta.write(Path::new(&manifest)).unwrap();
-    manifest
-}
-
 #[test]
 fn run_lra_stratifies_by_link_community_by_default() {
     let dir = tempfile::tempdir().unwrap();
-    let run = run_with_link_communities(dir.path(), true);
+    let run = crate::run::lra_link_communities::run_with_link_communities(dir.path(), true);
     let made = |v: Value| lra_args(v).outputs(LraMethod::ContactEffect, "/p/out");
     let by_community = PathBuf::from("/p/out.lra.by-link-community.parquet");
     // by default: the whole tissue, then each community, collected
@@ -182,7 +155,7 @@ fn run_lra_stratifies_by_link_community_by_default() {
     }
     // a run without link communities is estimated whole
     let plain = tempfile::tempdir().unwrap();
-    let without = run_with_link_communities(plain.path(), false);
+    let without = crate::run::lra_link_communities::run_with_link_communities(plain.path(), false);
     assert!(!made(json!({"run": without})).contains(&by_community));
     // --marginal-only reaches the command line, and refuses a community
     let a = lra_args(json!({"run": run, "marginal_only": true}));

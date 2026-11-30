@@ -659,25 +659,22 @@ fn contact_effect(args: &SrtLrActivityArgs, input: &LraInput, out: &str) -> anyh
     use crate::lr_activity::ligand_effect::{RunInputs, Settings};
     let memory_budget = crate::util::memory::budget_var()?;
     let contacts = load_contacts(input)?;
-    let link_community_of_pair = if args.link_community.is_some() {
-        Some(crate::lr_activity::input::link_community_of_contacts(
-            input, &contacts,
-        )?)
-    } else if stratifies(args, input) {
-        // by default: a link-community table that cannot be read leaves the
-        // whole tissue, said so, rather than no table at all
-        crate::lr_activity::input::link_community_of_contacts(input, &contacts)
-            .map_err(|e| {
-                log::warn!(
-                    "Estimating on the whole tissue alone: the run's link communities could \
-                     not be read ({e:#}); --marginal-only says so without trying"
-                )
-            })
-            .ok()
-    } else {
-        None
+    let stratify = stratifies(args, input);
+    let read = (args.link_community.is_some() || stratify)
+        .then(|| crate::lr_activity::input::link_community_of_contacts(input, &contacts));
+    // by default, a link-community table that cannot be read leaves the whole
+    // tissue, said so, rather than no table at all
+    let link_community_of_pair = match read {
+        Some(Err(e)) if stratify => {
+            log::warn!(
+                "Estimating on the whole tissue alone: the run's link communities could not \
+                 be read ({e:#}); --marginal-only says so without trying"
+            );
+            None
+        }
+        read => read.transpose()?,
     };
-    let stratify = link_community_of_pair.is_some() && args.link_community.is_none();
+    let stratify = stratify && link_community_of_pair.is_some();
     let manifest = record_manifest(input, out, &contacts)?;
     let inputs = RunInputs {
         settings: Settings {
@@ -737,13 +734,11 @@ fn stratifies(args: &SrtLrActivityArgs, input: &LraInput) -> bool {
         .run
         .as_ref()
         .is_some_and(|run| run.meta.outputs.link_community.is_some());
-    let asked = (
-        args.marginal_only,
-        args.link_community,
-        args.shard.is_some(),
-        !args.only.is_empty(),
-    );
-    crate::lr_activity::stratifies_by_default(asked, records)
+    let one_scope = args.marginal_only
+        || args.link_community.is_some()
+        || args.shard.is_some()
+        || !args.only.is_empty();
+    crate::lr_activity::stratifies_by_default(records, one_scope)
 }
 
 /// Whether output prefixes `a` and `b`, their folders made, name the same
