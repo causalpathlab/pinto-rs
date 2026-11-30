@@ -190,7 +190,11 @@ fn write_pair_still(args: &ViewArgs, theme: Theme, pair: &str) -> anyhow::Result
     let pair = names.first().copied().unwrap_or(pair);
     if args.curve {
         let run = data::Run::open(args.prefix())?;
-        let view = pair_layer(&run, args, pair)?;
+        let mut view = pair_layer(&run, args, pair)?;
+        // the curve by the estimate asked for, as the list shows it
+        let mut filter = view.filter().clone();
+        filter.estimator = args.lra_estimate;
+        view.set_filter(filter);
         let curve = view.curve().expect("a pair is selected");
         let w = args.width.max(1);
         let h = args.height.unwrap_or(curve::still_height(w));

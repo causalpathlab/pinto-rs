@@ -13,8 +13,13 @@
 //! neighbours carry ligand above a threshold, `Y` = the receiver's signed
 //! target program, `C` = the receiver's identity expresses the receptor:
 //!
-//! - `effect_dr`, the competent effect, **the headline**:
-//!   overlap-weighted effect of `T` on `Y` in receptor-competent receivers;
+//! - `effect_outcome`, the competent effect by the outcome regression,
+//!   **the headline** (what the run summary, `run_lra` and the viewer rank
+//!   and show first): the overlap-weighted `m₁ − m₀` in receptor-competent
+//!   receivers;
+//! - `effect_dr`, the same effect doubly robust (augmented overlap
+//!   weighting), beside it: the controls and contrasts below are its, and
+//!   the average over thresholds weighs each by its evidence;
 //! - `effect_dr_incompetent`, the incompetent effect: the same in incompetent
 //!   receivers (≈ 0 is a negative control);
 //! - `effect_dr_contrast`, the contrast: competent effect − incompetent effect.
@@ -24,11 +29,14 @@
 //!   whether the effect is specific to receptor-carrying receivers;
 //! - for comparison: `coexpr_log_or`, the co-expression log odds
 //!   ratio; `marginal_cor`, the correlation of response and contact ligand; `effect_unadj`, the
-//!   exposed minus unexposed difference in mean response; `effect_ipw` and `effect_outcome`, the headline's two halves,
-//!   overlap weights alone and the outcome regression alone. `effect_ipw` and
-//!   `effect_outcome` carry an SE, df, p and 95% interval, as read for comparison: the
-//!   average leans to thresholds with a large z, no control guards them, and
-//!   `effect_outcome` can target a different contrast when exposure is misclassified.
+//!   exposed minus unexposed difference in mean response; `effect_ipw`, the
+//!   overlap weights alone, `effect_dr`'s other half. `effect_ipw` and
+//!   `effect_outcome` carry an SE, df, p and 95% interval. Each is averaged
+//!   over the thresholds by its own evidence, so leans to its own largest z
+//!   and its p is not the t reference's; the negative controls, averaged
+//!   the same way, guard the doubly robust effect alone, and
+//!   `effect_outcome` can target a different contrast when exposure is
+//!   misclassified.
 //!   Every estimator's SE is its no-refit delete-one-tile jackknife
 //!   ([`jackknife::EstimatorJackknife`]).
 //!
@@ -137,8 +145,8 @@ const LOG_TARGET: &str = module_path!();
 
 /// The choices of the contact-effect analysis, each recorded in the
 /// manifest (`outputs.lra.settings`) beside the table it made. All are
-/// fixed but `abf_prior_scale`, which `--abf-prior-scale` sets; the
-/// manifest records the value the run used.
+/// fixed but `abf_prior_scale` and `tile`, which `--abf-prior-scale` and
+/// `--tile-width` set; the manifest records the values the run used.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Internals {
     /// Shares of a receiver identity bin detecting the receptor for its
@@ -163,7 +171,9 @@ pub struct Internals {
     pub min_targets: usize,
     /// Length scales of the regional confounder smooth, in contact lengths.
     pub scales: [f64; 2],
-    /// Tile width for cross-fitting folds and variance clusters.
+    /// Tile width for cross-fitting folds and variance clusters, in contact
+    /// lengths: `--tile-width`, recorded as the run asked for it
+    /// ([`TILE_WIDTH`] by default).
     pub tile: f64,
     pub folds: usize,
 }
@@ -179,9 +189,18 @@ pub const INTERNALS: Internals = Internals {
     identity_bits: 6,
     min_targets: 5,
     scales: [8.0, 32.0],
-    tile: 25.0,
+    tile: TILE_WIDTH,
     folds: 5,
 };
+
+/// `--tile-width`'s default: the side of the square tiles each section is
+/// cut into, in contact lengths, before a small tissue narrows them.
+pub const TILE_WIDTH: f64 = 25.0;
+
+/// The narrowest tiles, in contact lengths: below that they stop separating
+/// neighbourhoods and the variance clusters stop meaning anything, so
+/// `--tile-width` takes no less and a small tissue narrows them no further.
+pub const MIN_TILE_WIDTH: f64 = 3.0;
 
 /// What the user chose, and where the run records itself.
 pub struct Settings<'a> {
@@ -211,6 +230,8 @@ pub struct Settings<'a> {
     pub region_jackknife: RegionJackknife,
     /// `--abf-prior-scale` ([`options::ABF_PRIOR_SCALE`] by default).
     pub abf_prior_scale: f64,
+    /// `--tile-width` ([`TILE_WIDTH`] by default).
+    pub tile_width: f64,
     /// `--marginal-baselines`: the permutations of each co-expression
     /// baseline (`--marginal-permutations`); `None` without the flag, and
     /// always for `lra-simulate`, which scores its own.
@@ -248,6 +269,7 @@ impl Settings<'_> {
             region: self.region.map(abs),
             region_jackknife: value_name(&self.region_jackknife),
             abf_prior_scale: self.abf_prior_scale,
+            tile_width: self.tile_width,
             marginal_baselines: None,
             marginal_permutations: self.marginal,
             null_permutations: (self.null_permutations > 0).then_some(self.null_permutations),

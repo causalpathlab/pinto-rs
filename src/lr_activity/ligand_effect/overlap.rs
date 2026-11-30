@@ -428,14 +428,6 @@ pub fn overlap_terms_with(
 
         let p = design.p;
         let beta_o = beta_o.as_slice();
-        // the exposure's effect on row i: T's coefficient and its modifiers'
-        let effect_at = |i: usize| {
-            let mut effect = beta_o[p + n_extra];
-            for (c, m) in modifiers.iter().enumerate() {
-                effect += m[i] * beta_o[p + n_extra + 1 + c];
-            }
-            effect
-        };
         #[cfg(feature = "view")]
         if let Some((sum, k)) = pooled_beta.as_mut() {
             sum.resize(beta_o.len(), 0.);
@@ -443,7 +435,7 @@ pub fn overlap_terms_with(
             *k += 1.;
         }
         linear_predictor(design, test, beta_o, &o_cols[..n_extra], |i, base| {
-            let effect = effect_at(i);
+            let effect = exposure_effect(beta_o, p + n_extra, modifiers, i);
             let m0 = base;
             let m1 = base + effect;
             let ei = e[i];
@@ -467,16 +459,12 @@ pub fn overlap_terms_with(
     #[cfg(feature = "view")]
     if let Some((sum, k)) = pooled_beta.filter(|(_, k)| *k > 0.) {
         let beta: Vec<f64> = sum.iter().map(|s| s / k).collect();
-        let (p, effect) = (design.p, design.p + n_extra);
+        let effect = design.p + n_extra;
         let mut held_out = cf.test.concat();
         held_out.sort_unstable();
         let (mut m0, mut m1) = (vec![f64::NAN; n], vec![f64::NAN; n]);
         linear_predictor(design, &held_out, &beta, &o_cols[..n_extra], |i, base| {
-            let mut e = beta[effect];
-            for (c, m) in modifiers.iter().enumerate() {
-                e += m[i] * beta[p + n_extra + 1 + c];
-            }
-            (m0[i], m1[i]) = (base, base + e);
+            (m0[i], m1[i]) = (base, base + exposure_effect(&beta, effect, modifiers, i));
         });
         (predicted.pooled_m0, predicted.pooled_m1) = (m0, m1);
     }
@@ -702,4 +690,14 @@ impl RowPredictions {
     fn set(&mut self, i: usize, (m0, m1, e): (f64, f64, f64)) {
         (self.m0[i], self.m1[i], self.propensity[i]) = (m0, m1, e);
     }
+}
+
+/// The exposure's effect on row `i` under the outcome coefficients `beta`:
+/// T's coefficient, at `at`, and its modifiers' `T · m`, which follow it.
+fn exposure_effect(beta: &[f64], at: usize, modifiers: &[&[f64]], i: usize) -> f64 {
+    // added in turn from T's own, as the fits always have
+    modifiers
+        .iter()
+        .enumerate()
+        .fold(beta[at], |e, (c, m)| e + m[i] * beta[at + 1 + c])
 }

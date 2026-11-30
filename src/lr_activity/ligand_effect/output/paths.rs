@@ -1,9 +1,27 @@
 //! Where the tables are written.
 
-/// The curves written beside the contact-effect table `table`, the full
-/// one or a subset's: `{table without .parquet}.curve.parquet`.
+/// The effects at each exposure threshold written beside the
+/// contact-effect table `table`, the full one or a subset's:
+/// `{table without .parquet}.thresholds.parquet`.
+pub fn thresholds_beside(table: &str) -> String {
+    beside(table, "thresholds")
+}
+
+/// [`thresholds_beside`] as runs before 0.17.31 named it,
+/// `{table without .parquet}.curve.parquet`: read, never written (and
+/// removed when its table is written again).
 pub fn curve_beside(table: &str) -> String {
     beside(table, "curve")
+}
+
+/// The thresholds table beside `table` as it is on disk: [`thresholds_beside`],
+/// else the [`curve_beside`] of a run before 0.17.31; `None` when neither is
+/// there.
+#[cfg(feature = "view")]
+pub fn existing_thresholds_beside(table: &str) -> Option<String> {
+    [thresholds_beside(table), curve_beside(table)]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).is_file())
 }
 
 /// The per-type-pair table (`--marginal-baselines`) beside the

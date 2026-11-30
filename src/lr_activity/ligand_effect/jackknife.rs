@@ -219,9 +219,9 @@ fn tiles_of(tissue: &Tissue, rows: Rows<'_>, inside: &[u32]) -> Vec<Vec<u32>> {
 }
 
 /// The estimates the tile jackknife gives an SE, in the order of
-/// [`Replicates`]: the headline (doubly robust), overlap weights alone, the
-/// outcome regression alone, the unadjusted difference, and the headline's
-/// contrasts reported beside it, with the incompetent receivers
+/// [`Replicates`]: the doubly robust effect, overlap weights alone, the
+/// outcome regression (the headline), the unadjusted difference, and the
+/// doubly robust effect's contrasts reported beside it, with the incompetent receivers
 /// and with the rest of the tissue.
 pub const ESTIMATORS: [fn(&ScopeEffects) -> Estimate; 6] = [
     |e| e.competent,

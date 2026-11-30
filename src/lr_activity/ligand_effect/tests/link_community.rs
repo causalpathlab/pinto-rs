@@ -9,7 +9,7 @@ use super::marginal_run::{
 use crate::lr_activity::ligand_effect::crossfit::LEFT_OUT;
 use crate::lr_activity::ligand_effect::dose::contact_dose;
 use crate::lr_activity::ligand_effect::link_community_scope::{
-    link_community_sizes, pairs_of_link_community, q_scope, shard_path, table_and_curve_paths,
+    link_community_sizes, pairs_of_link_community, q_scope, shard_path, table_and_thresholds_paths,
     LinkCommunityInputs,
 };
 use crate::lr_activity::ligand_effect::output::collect::{
@@ -161,14 +161,14 @@ fn communities_are_listed_with_their_links_and_receivers() {
 fn a_communitys_tables_shards_and_q_scope_are_its_own() {
     let only: [Box<str>; 1] = ["GENE1".into()];
     assert_eq!(
-        table_and_curve_paths("o", &[], None),
-        ("o.lra.parquet".into(), "o.lra.curve.parquet".into())
+        table_and_thresholds_paths("o", &[], None),
+        ("o.lra.parquet".into(), "o.lra.thresholds.parquet".into())
     );
     assert_eq!(
-        table_and_curve_paths("o", &[], Some(4)).0,
+        table_and_thresholds_paths("o", &[], Some(4)).0,
         "o.lra.link-community-4.parquet"
     );
-    assert!(table_and_curve_paths("o", &only, Some(4))
+    assert!(table_and_thresholds_paths("o", &only, Some(4))
         .0
         .starts_with("o.lra.link-community-4.only-"));
     let s = Shard { index: 1, count: 3 };
@@ -210,10 +210,11 @@ fn community_shards_merged_write_the_community_runs_tables() {
         marginal_baselines: false,
         link_community: Some((1, &communities)),
         null_permutations: 0,
+        tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
     };
     let whole = at("whole");
     run_on_the_test_tissue(dir.path(), &whole, &manifest, &choices(None));
-    let (whole_table, whole_curve) = table_and_curve_paths(&whole, &[], Some(1));
+    let (whole_table, whole_curve) = table_and_thresholds_paths(&whole, &[], Some(1));
     assert!(Path::new(&whole_table).exists());
     let files: Vec<String> = (0..2)
         .map(|index| {
@@ -225,7 +226,7 @@ fn community_shards_merged_write_the_community_runs_tables() {
         .collect();
     let merged = at("merged");
     merge(&files, &merged).unwrap();
-    let (merged_table, merged_curve) = table_and_curve_paths(&merged, &[], Some(1));
+    let (merged_table, merged_curve) = table_and_thresholds_paths(&merged, &[], Some(1));
     for (a, b) in [(&whole_table, &merged_table), (&whole_curve, &merged_curve)] {
         assert_eq!(std::fs::read(a).unwrap(), std::fs::read(b).unwrap(), "{b}");
     }
@@ -273,9 +274,12 @@ fn collecting_tables_adds_their_link_community() {
     let path = collect_link_community_tables(&[subset], &at("x")).unwrap();
     let (labels, _) = read_table_columns(&path, &["link_community"], &[]).unwrap();
     assert_eq!(&*labels[0][0], "3");
-    let curve = at("run.lra.curve.parquet");
-    write(&curve, &["L1:R1"], &[0.2]);
-    assert!(collect_link_community_tables(&[curve], &at("y")).is_err());
+    // nor a thresholds table, nor an older run's curve table
+    for name in ["run.lra.thresholds.parquet", "run.lra.curve.parquet"] {
+        let beside = at(name);
+        write(&beside, &["L1:R1"], &[0.2]);
+        assert!(collect_link_community_tables(&[beside], &at("y")).is_err());
+    }
 }
 
 #[test]

@@ -184,6 +184,7 @@ impl Fixture {
                 reference_data_labels: None,
                 region_jackknife: RegionJackknife::NoRefit,
                 abf_prior_scale: crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
+                tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
                 marginal: None,
                 null_permutations: 0,
                 memory_budget: None,

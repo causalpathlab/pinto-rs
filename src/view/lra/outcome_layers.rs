@@ -13,6 +13,7 @@ use crate::lr_activity::ligand_effect::potential_outcomes::ReceiverOutcomes;
 use crate::view::gene::{significant, top_of_sizes, GeneMap, Scale};
 use crate::view::Base;
 use clap::ValueEnum;
+use std::borrow::Cow;
 use std::cell::OnceCell;
 
 /// Percentile of the values' sizes each layer's ramp tops out at.
@@ -85,18 +86,16 @@ impl OutcomeLayers {
     fn make(&self, base: &Base, show: PairShow, estimator: Estimator, pair: &str) -> GeneMap {
         let r = &self.reads;
         let on_cells = |of_row: &[f64]| self.on_cells(base.geom.n(), of_row);
-        // the values drawn, and the maps its scale is read from: Y(0) and
-        // Y(1) on one, so their colours compare
-        let (shown, read_with): (OnCells, Vec<OnCells>) = match show {
+        // the values drawn, and for Y(0) or Y(1) the other, its scale read
+        // from both so their colours compare
+        let (shown, other): (Cow<OnCells>, Option<OnCells>) = match show {
             PairShow::IfUnexposed | PairShow::IfExposed => {
                 let (y0, y1) = r.potential(estimator);
                 let (y0, y1) = (on_cells(&y0), on_cells(&y1));
-                let shown = if show == PairShow::IfUnexposed {
-                    y0.clone()
-                } else {
-                    y1.clone()
-                };
-                (shown, vec![y0, y1])
+                match show {
+                    PairShow::IfUnexposed => (Cow::Owned(y0), Some(y1)),
+                    _ => (Cow::Owned(y1), Some(y0)),
+                }
             }
             PairShow::Response => {
                 let observed: Vec<f64> = (0..r.observed.len())
@@ -108,19 +107,14 @@ impl OutcomeLayers {
                         }
                     })
                     .collect();
-                let shown = on_cells(&observed);
-                (shown.clone(), vec![shown])
+                (Cow::Owned(on_cells(&observed)), None)
             }
-            PairShow::IndividualSmoothed => {
-                let shown = self.smoothed_cells(base).clone();
-                (shown.clone(), vec![shown])
-            }
+            PairShow::IndividualSmoothed => (Cow::Borrowed(self.smoothed_cells(base)), None),
             PairShow::IndividualBySection => {
                 let (values, measured) = on_cells(&r.individual());
                 let section = &base.geom.batch;
                 let scaled = scaled_by_section((&values, &measured), section, INDIVIDUAL_CLIP);
-                let shown = (scaled, measured);
-                (shown.clone(), vec![shown])
+                (Cow::Owned((scaled, measured)), None)
             }
             _ => {
                 let effect: Vec<f64> = if show == PairShow::Individual {
@@ -129,12 +123,11 @@ impl OutcomeLayers {
                     let (y0, y1) = r.potential(estimator);
                     y0.iter().zip(&y1).map(|(a, b)| b - a).collect()
                 };
-                let shown = on_cells(&effect);
-                (shown.clone(), vec![shown])
+                (Cow::Owned(on_cells(&effect)), None)
             }
         };
-        let maps: Vec<(&[f32], &[bool])> = read_with
-            .iter()
+        let maps: Vec<(&[f32], &[bool])> = std::iter::once(&*shown)
+            .chain(&other)
             .map(|(v, m)| (v.as_slice(), m.as_slice()))
             .collect();
         // the individual effect, mostly near 0, tops out lower so it reads;

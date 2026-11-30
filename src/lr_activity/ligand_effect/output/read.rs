@@ -90,10 +90,10 @@ pub struct PairRow {
 )]
 #[serde(rename_all = "lowercase")]
 pub enum Estimator {
-    /// Doubly robust (augmented overlap weighting): the headline.
-    #[default]
+    /// Doubly robust (augmented overlap weighting).
     Dr,
-    /// The outcome regression alone.
+    /// The outcome regression: the headline.
+    #[default]
     Outcome,
     /// Overlap weighting alone.
     Ipw,
@@ -176,11 +176,11 @@ impl From<&PairRow> for PooledEffect {
         Self {
             ligand: r.ligand.clone(),
             receptor: r.receptor.clone(),
-            effect: r.effect,
-            effect_dr_p: r.effect_dr_p,
-            pct: r.pct,
-            pct_lo: r.pct_lo,
-            pct_hi: r.pct_hi,
+            effect: r.outcome.effect,
+            p: r.outcome.p,
+            pct: r.outcome.pct,
+            pct_lo: r.outcome.pct_lo,
+            pct_hi: r.outcome.pct_hi,
         }
     }
 }
@@ -295,8 +295,11 @@ pub fn read_pooled_effects(path: &str) -> anyhow::Result<Vec<PooledEffect>> {
         .collect())
 }
 
-/// One point of a pair's threshold–response curve, as
-/// `{out}.lra.curve.parquet` holds it (log rate ratios).
+/// One point of a pair's effects at its exposure thresholds, as
+/// `{out}.lra.thresholds.parquet` holds it (log rate ratios): the doubly
+/// robust effect with its pointwise interval and simultaneous band, and the
+/// outcome regression's with its interval (NaN from an older run's
+/// `.lra.curve.parquet`, which has the doubly robust one alone).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CurveRow {
     pub tau: f64,
@@ -306,33 +309,92 @@ pub struct CurveRow {
     pub hi: f64,
     pub band_lo: f64,
     pub band_hi: f64,
+    pub outcome: f64,
+    pub outcome_lo: f64,
+    pub outcome_hi: f64,
 }
 
-/// Each pair's curve points, by `(ligand, receptor)`.
+impl CurveRow {
+    /// The point by `estimator`: its effect and pointwise interval, and the
+    /// simultaneous band, which is the doubly robust one's alone (NaN for
+    /// the others); NaN for an estimate the table does not hold (IPW).
+    pub fn by(&self, estimator: Estimator) -> CurveRow {
+        let nan = (f64::NAN, f64::NAN, f64::NAN);
+        let (effect, lo, hi) = match estimator {
+            Estimator::Dr => return *self,
+            Estimator::Outcome => (self.outcome, self.outcome_lo, self.outcome_hi),
+            Estimator::Ipw => nan,
+        };
+        CurveRow {
+            effect,
+            lo,
+            hi,
+            band_lo: f64::NAN,
+            band_hi: f64::NAN,
+            ..*self
+        }
+    }
+}
+
+/// A pair's thresholds table rows `points` by the estimate `chosen`
+/// ([`CurveRow::by`]), and the estimate they are by: the doubly robust one
+/// where they hold none by `chosen` (an older run's curve table, or IPW) but
+/// hold that.
+pub fn curve_by(points: &[CurveRow], chosen: Estimator) -> (Estimator, Vec<CurveRow>) {
+    let holds = |e: Estimator| points.iter().any(|p| p.by(e).effect.is_finite());
+    let drawn = if holds(chosen) || !holds(Estimator::Dr) {
+        chosen
+    } else {
+        Estimator::Dr
+    };
+    (drawn, points.iter().map(|p| p.by(drawn)).collect())
+}
+
+/// Each pair's thresholds table rows, by (ligand, receptor).
 pub type Curves = std::collections::HashMap<(Box<str>, Box<str>), Vec<CurveRow>>;
 
-/// Every pair's curve, by `(ligand, receptor)`, points in table order.
+/// The effects at each threshold in `path`: a thresholds table, or an
+/// older run's curve table (the doubly robust effect alone, under its
+/// older column names).
 pub fn read_curves(path: &str) -> anyhow::Result<Curves> {
-    use legume_numeric::matrix::parquet::read_table_columns;
-    let (s, x) = read_table_columns(
-        path,
-        &["ligand", "receptor"],
+    use legume_numeric::matrix::parquet::{peek_parquet_field_names, read_table_columns};
+    let names = peek_parquet_field_names(path)?;
+    let thresholds = names.iter().any(|n| &**n == "effect_dr");
+    let columns: &[&str] = if thresholds {
+        &[
+            "tau",
+            "quantile",
+            "effect_dr",
+            "effect_dr_lo",
+            "effect_dr_hi",
+            "band_lo",
+            "band_hi",
+            "effect_outcome",
+            "effect_outcome_lo",
+            "effect_outcome_hi",
+        ]
+    } else {
         &[
             "tau", "quantile", "effect", "lo", "hi", "band_lo", "band_hi",
-        ],
-    )?;
+        ]
+    };
+    let (s, x) = read_table_columns(path, &["ligand", "receptor"], columns)?;
+    let at = |k: usize, i: usize| x.get(k).map_or(f64::NAN, |c| c[i]);
     let mut out = Curves::default();
     for i in 0..s[0].len() {
         out.entry((s[0][i].clone(), s[1][i].clone()))
             .or_default()
             .push(CurveRow {
-                tau: x[0][i],
-                quantile: x[1][i],
-                effect: x[2][i],
-                lo: x[3][i],
-                hi: x[4][i],
-                band_lo: x[5][i],
-                band_hi: x[6][i],
+                tau: at(0, i),
+                quantile: at(1, i),
+                effect: at(2, i),
+                lo: at(3, i),
+                hi: at(4, i),
+                band_lo: at(5, i),
+                band_hi: at(6, i),
+                outcome: at(7, i),
+                outcome_lo: at(8, i),
+                outcome_hi: at(9, i),
             });
     }
     Ok(out)

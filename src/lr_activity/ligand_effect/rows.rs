@@ -113,12 +113,21 @@ pub struct CurvePoint {
     pub hi: f64,
     pub band_lo: f64,
     pub band_hi: f64,
+    /// The outcome regression's effect at the same threshold (its SE takes
+    /// the fits as known: narrower than the doubly robust one's).
+    #[serde(default = "Estimate::missing")]
+    pub outcome: Estimate,
 }
 
 impl CurvePoint {
     /// The point with its pointwise interval and a band of half-width
-    /// `band_crit` × SE, never narrower than the pointwise interval.
-    pub fn new(tau: f64, quantile: f64, effect: Estimate, band_crit: f64) -> Self {
+    /// `band_crit` × SE, never narrower than the pointwise interval; the
+    /// outcome regression's effect beside.
+    pub fn new(
+        (tau, quantile): (f64, f64),
+        (effect, outcome): (Estimate, Estimate),
+        band_crit: f64,
+    ) -> Self {
         let c = effect.crit();
         let b = if band_crit.is_finite() {
             band_crit.max(c)
@@ -135,6 +144,7 @@ impl CurvePoint {
             hi,
             band_lo: t - b * se,
             band_hi: t + b * se,
+            outcome,
         }
     }
 }

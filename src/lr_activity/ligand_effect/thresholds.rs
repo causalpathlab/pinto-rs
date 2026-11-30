@@ -14,14 +14,23 @@ use super::response::Response;
 use super::timing;
 use rayon::prelude::*;
 
+/// One threshold fitted: its `tau`, the effect there, that effect's cluster
+/// sums, and the outcome regression's effect there (same weighting and
+/// competence), what the thresholds table writes beside.
+pub struct ThresholdPoint {
+    pub tau: f64,
+    pub effect: Estimate,
+    pub sums: Vec<f64>,
+    pub outcome: Estimate,
+}
+
 /// Every estimand of a pair averaged over its exposure thresholds
 /// ([`over_thresholds`]).
 pub struct ThresholdAverage {
     pub scopes: Vec<ScopeEffects>,
     /// Each threshold fitted, the headline first: its first weighting's
-    /// effect at the middle competence threshold and that effect's cluster
-    /// sums, what a curve reads.
-    pub points: Vec<(f64, Estimate, Vec<f64>)>,
+    /// effect at the middle competence threshold, what a curve reads.
+    pub points: Vec<ThresholdPoint>,
     /// The main fit's arm weights under the first weighting, one per point of
     /// `points`; empty unless [`super::options::EffectOpts::keep_arm_weights`].
     pub arm_weights: Vec<Vec<f64>>,
@@ -119,7 +128,12 @@ pub fn over_thresholds(
         for (w, per_c) in per_response.into_iter().enumerate() {
             if w == 0 {
                 let head = &per_c.levels[mid];
-                points.push((tau, head.scopes[0].competent, head.pooled_sums.clone()));
+                points.push(ThresholdPoint {
+                    tau,
+                    effect: head.scopes[0].competent,
+                    sums: head.pooled_sums.clone(),
+                    outcome: head.scopes[0].outcome,
+                });
                 scope_points.push(head.scopes.iter().map(|s| s.competent).collect());
                 if opts.keep_arm_weights {
                     arm_weights.push(per_c.arm_weight);

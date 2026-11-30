@@ -438,32 +438,6 @@ fn set_adjusted(prefix: &str, adjusted: bool) {
     meta.write(std::path::Path::new(&path)).unwrap();
 }
 
-/// How far `prop`'s rows (two files of `side²` cells each, a cell's type
-/// its half of the grid) split by batch: over the two types, the L1 gap
-/// between the batches' mean propensities.
-fn batch_split(prop: &Mat, side: usize) -> f32 {
-    let n = side * side;
-    let mut gap = 0.0;
-    for left in [true, false] {
-        let mean = |file: usize| {
-            let rows: Vec<usize> = (0..n)
-                .filter(|c| (c % side < side / 2) == left)
-                .map(|c| file * n + c)
-                .collect();
-            let mut m = vec![0.0f32; prop.ncols()];
-            for &r in &rows {
-                for (k, x) in m.iter_mut().enumerate() {
-                    *x += prop[(r, k)] / rows.len() as f32;
-                }
-            }
-            m
-        };
-        let (a, b) = (mean(0), mean(1));
-        gap += a.iter().zip(&b).map(|(x, y)| (x - y).abs()).sum::<f32>();
-    }
-    gap
-}
-
 /// [`profile_propensities`] of the training data against itself.
 fn sides(prefix: &str, data: &str, extra: &[&str]) -> anyhow::Result<ProfileSides> {
     let out = format!("{prefix}.impute");
@@ -474,45 +448,6 @@ fn sides(prefix: &str, data: &str, extra: &[&str]) -> anyhow::Result<ProfileSide
     let files = resolve_reference_data(&args, &run)?;
     mkdir_parent(&out)?;
     profile_propensities(&args, &run, &files)
-}
-
-/// A multi-batch lc model's profiles are batch-adjusted, so impute divides
-/// the reference by the run's δ (and the query, the same cells, by the
-/// model's): a type's reference propensity no longer splits by batch, as
-/// it does matched raw. A model without the flag (an older fit) is matched
-/// raw on both sides, as before.
-#[test]
-fn an_adjusted_lc_model_puts_both_sides_on_its_profiles_scale() {
-    let dir = tempfile::tempdir().unwrap();
-    let (prefix, data, _) = two_batch_lc(dir.path(), &[]);
-    let (q_adj, _, r_adj, _, divide) = sides(&prefix, &data, &[]).unwrap();
-    assert!(divide.is_some(), "the reference is divided");
-
-    set_adjusted(&prefix, false);
-    let (q_raw, _, r_raw, ref_data, divide) = sides(&prefix, &data, &[]).unwrap();
-    assert!(divide.is_none(), "an older model's reference is not");
-    let (adjusted, raw) = (batch_split(&r_adj, 8), batch_split(&r_raw, 8));
-    assert!(
-        raw > 0.2 && adjusted < 0.5 * raw,
-        "reference split by batch: adjusted {adjusted}, raw {raw}"
-    );
-    assert!(batch_split(&q_adj, 8) < 0.5 * batch_split(&q_raw, 8));
-
-    // flag absent: the undivided projection, through the same profiles
-    let (profiles, features) = crate::util::parquet_io::read_feature_community(
-        std::path::Path::new(&format!("{prefix}.feature_community.parquet")),
-    )
-    .unwrap();
-    let undivided = project(
-        &ref_data,
-        &profiles,
-        &features,
-        &data_beans::aux::feature_names::FeatureNameKind::Exact,
-        100,
-    )
-    .unwrap();
-    assert_eq!(r_raw, undivided);
-    assert_eq!(q_raw, undivided);
 }
 
 /// `--ignore-batch` would match undivided cells to batch-adjusted

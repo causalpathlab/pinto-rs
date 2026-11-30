@@ -141,6 +141,23 @@ pub struct LraInputArgs {
     pub abf_prior_scale: f64,
 
     #[arg(
+        long,
+        default_value_t = crate::lr_activity::ligand_effect::TILE_WIDTH,
+        value_parser = tile_width,
+        help_heading = "Input",
+        help = "Side of the tiles lra cross-fits and clusters by, in contact lengths",
+        long_help = "The side of the square tiles each section is cut into, in contact\n\
+                     lengths (default 25): the nuisance models are cross-fitted on whole\n\
+                     tiles dealt to folds, the standard errors cluster by tile and the\n\
+                     jackknife deletes one tile at a time. A tissue too small for 8 tiles\n\
+                     in each fold narrows them. Narrower tiles give more clusters and\n\
+                     tighter SEs, but tiles narrower than the residuals' spatial\n\
+                     correlation leave SEs too small; check with `pinto lra simulate`,\n\
+                     passing the same width (it does not read the run's). At least 3."
+    )]
+    pub tile_width: f64,
+
+    #[arg(
         long = "knn-spatial",
         short = 'k',
         default_value_t = 5,
@@ -213,7 +230,7 @@ pub struct SrtLrActivityArgs {
                      bare LIGAND for all of its pairs. Matched on genes, case aside, among\n\
                      the reference pairs and --lr-pairs; an entry no pair answers is an\n\
                      error naming the nearest. The subset goes to\n\
-                     {out}.lra.only-<tag>.parquet (and .curve.parquet, and .celltype.parquet\n\
+                     {out}.lra.only-<tag>.parquet (and .thresholds.parquet, and .celltype.parquet\n\
                      with --marginal-baselines), never over the full table, and is recorded\n\
                      apart in the manifest (outputs.lra.subsets).\n\
                      Its local fdrs are fitted within the subset only (column q_scope).\n\
@@ -337,8 +354,8 @@ pub struct SrtLrActivityArgs {
         help = "Also estimate every pair under K permutation draws of its ligand (a null table)",
         long_help = "Also estimate every pair (contact-effect) again under K draws of its\n\
                      ligand shuffled within each identity bin x spatial tile, and write\n\
-                     each draw's estimates (the doubly robust headline and the outcome\n\
-                     regression) to {table}.null.parquet beside the table, recorded in\n\
+                     each draw's estimates (the outcome regression, the headline, and the\n\
+                     doubly robust) to {table}.null.parquet beside the table, recorded in\n\
                      the manifest as outputs.lra.null. A comparison for the reader, not\n\
                      a verdict: lra reads nothing from it. Each draw costs about one\n\
                      more run. Off (0) by default."
@@ -591,6 +608,18 @@ fn positive_scale(s: &str) -> Result<f64, String> {
     match s.parse::<f64>() {
         Ok(v) if v.is_finite() && v > 0.0 => Ok(v),
         _ => Err(format!("{s:?}: a positive number")),
+    }
+}
+
+/// `--tile-width`: a number of contact lengths no less than
+/// [`crate::lr_activity::ligand_effect::MIN_TILE_WIDTH`].
+fn tile_width(s: &str) -> Result<f64, String> {
+    let floor = crate::lr_activity::ligand_effect::MIN_TILE_WIDTH;
+    match s.parse::<f64>() {
+        Ok(v) if v.is_finite() && v >= floor => Ok(v),
+        _ => Err(format!(
+            "{s:?}: a width of at least {floor} contact lengths"
+        )),
     }
 }
 

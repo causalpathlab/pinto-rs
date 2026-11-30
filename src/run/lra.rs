@@ -65,6 +65,8 @@ macro_rules! lra_tool_args {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub abf_prior_scale: Option<f64>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub tile_width: Option<f64>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
             pub max_threads: Option<usize>,
             #[serde(default, skip_serializing)]
             pub atomic_outputs: Option<bool>,
@@ -86,6 +88,7 @@ macro_rules! lra_tool_args {
                     region: self.region.as_deref(),
                     region_jackknife: self.region_jackknife.as_deref(),
                     abf_prior_scale: self.abf_prior_scale,
+                    tile_width: self.tile_width,
                     max_threads: self.max_threads,
                     atomic_outputs: self.atomic_outputs,
                 }
@@ -208,6 +211,7 @@ impl LraToolArgs {
             region: self.region.as_ref().map(shown),
             region_jackknife: self.region_jackknife.clone().unwrap_or(d.region_jackknife),
             abf_prior_scale: self.abf_prior_scale.unwrap_or(d.abf_prior_scale),
+            tile_width: self.tile_width.unwrap_or(d.tile_width),
             link_community: self.link_community,
             marginal_permutations: self.marginal_baselines.then(|| {
                 self.marginal_permutations
@@ -361,6 +365,7 @@ struct Input<'a> {
     region: Option<&'a str>,
     region_jackknife: Option<&'a str>,
     abf_prior_scale: Option<f64>,
+    tile_width: Option<f64>,
     max_threads: Option<usize>,
     atomic_outputs: Option<bool>,
 }
@@ -441,6 +446,9 @@ impl Input<'_> {
         if let Some(s) = self.abf_prior_scale {
             argv.push(flag_value("--abf-prior-scale", s));
         }
+        if let Some(w) = self.tile_width {
+            argv.push(flag_value("--tile-width", w));
+        }
         argv.extend(shared_flags(self.max_threads, self.atomic_outputs));
         argv
     }
@@ -477,6 +485,9 @@ impl Input<'_> {
         }
         if let Some(s) = self.abf_prior_scale {
             args["abf_prior_scale"] = s.into();
+        }
+        if let Some(w) = self.tile_width {
+            args["tile_width"] = w.into();
         }
         args
     }
@@ -534,6 +545,7 @@ pub(super) fn lra_argv(
         region: None,
         region_jackknife: d.region_jackknife,
         abf_prior_scale: d.abf_prior_scale,
+        tile_width: d.tile_width,
         marginal_permutations: None,
         ..a.asked_options()
     };
@@ -619,7 +631,17 @@ pub(super) fn lra_simulate_argv(
 /// Whether every output of a step is there and no job holds it: a finished
 /// step, whose reply is read rather than run again.
 fn finished(cx: &Call, made: &[PathBuf]) -> bool {
-    made.iter().all(|p| p.is_file()) && cx.ensure_free(made).is_ok()
+    made.iter().all(|p| made_already(p)) && cx.ensure_free(made).is_ok()
+}
+
+/// Whether `path` is there, or, for a thresholds table, the curve table a
+/// run before 0.17.31 wrote in its place.
+fn made_already(path: &Path) -> bool {
+    path.is_file()
+        || path
+            .to_string_lossy()
+            .strip_suffix(".thresholds.parquet")
+            .is_some_and(|stem| Path::new(&output::curve_beside(stem)).is_file())
 }
 
 /// The reply from the tables a finished run left at `made`, read, not run
@@ -962,7 +984,7 @@ pub(super) fn effects_summary(rows: &[output::PooledEffect]) -> Value {
                 "ligand": r.ligand,
                 "receptor": r.receptor,
                 "change": percent_text(r.pct, r.pct_lo, r.pct_hi),
-                "p": sig(r.effect_dr_p),
+                "p": sig(r.p),
             })
         })
         .collect();
@@ -1047,7 +1069,7 @@ pub(super) fn lra_merge(
             link_community,
         } => {
             let (table, curve) =
-                crate::lr_activity::ligand_effect::link_community_scope::table_and_curve_paths(
+                crate::lr_activity::ligand_effect::link_community_scope::table_and_thresholds_paths(
                     o,
                     &[],
                     link_community,
@@ -1297,9 +1319,9 @@ pub(super) fn comparison_summary(runs: &[output::SimRun], planted: Option<&str>)
                     adjusted effect (doubly robust); marginal the correlation of response and contact ligand; \
                     unadj the difference in mean response, exposed minus unexposed, with no adjustment; ipw the effect by overlap weights alone; outcome by the outcome regression alone (each with its delete-one-tile jackknife SE); \
                     celltype, moran, contact and coexpr the co-expression baselines (CellPhoneDB/CellChat, SpatialDM, \
-                    NICHES/COMMOT, lra's log odds). Trust lra here when dr keeps type I \
-                    near 0.05 under the confounded nulls and has power at the effect sizes \
-                    that matter.",
+                    NICHES/COMMOT, lra's log odds). Trust lra's headline, the outcome regression, \
+                    here when outcome keeps type I near 0.05 under the confounded nulls and \
+                    has power at the effect sizes that matter; dr beside it the same.",
     })
 }
 

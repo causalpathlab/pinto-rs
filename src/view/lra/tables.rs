@@ -10,7 +10,7 @@ use super::*;
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableRef {
     pub path: PathBuf,
-    pub curve: Option<PathBuf>,
+    pub thresholds: Option<PathBuf>,
     /// The `--only` subset it holds; `None` for the full table.
     pub subset: Option<LraSubset>,
     pub options: LraOptions,
@@ -45,14 +45,15 @@ impl TableRef {
             return t;
         }
         let name = path.to_string_lossy();
-        let curve = PathBuf::from(curve_beside(&name));
+        // its thresholds table, or an older run's curve table
+        let thresholds = existing_thresholds_beside(&name).map(PathBuf::from);
         // a --link-community table names its community, which its exposure
         // runs through, so it is never read as the marginal run's
         let link_community =
             crate::lr_activity::ligand_effect::link_community_scope::link_community_in_name(&name);
         TableRef {
             path: path.to_path_buf(),
-            curve: curve.is_file().then_some(curve),
+            thresholds,
             subset: name.contains(".only-").then(|| LraSubset {
                 table: name.to_string(),
                 ..Default::default()
@@ -93,7 +94,7 @@ impl Run {
         if let Some(path) = lra.table.as_deref().and_then(file) {
             out.push(TableRef {
                 path,
-                curve: lra.curve.as_deref().and_then(file),
+                thresholds: lra.thresholds.as_deref().and_then(file),
                 subset: None,
                 options: self.lra_options(),
             });
@@ -102,7 +103,7 @@ impl Run {
             if let Some(path) = file(&s.table) {
                 out.push(TableRef {
                     path,
-                    curve: file(&s.curve),
+                    thresholds: file(&s.thresholds),
                     options: lra.subset_options(s).unwrap_or_else(|| self.lra_options()),
                     subset: Some(s.clone()),
                 });
@@ -126,7 +127,7 @@ impl Table {
     pub fn load(r: TableRef) -> anyhow::Result<Self> {
         let (rows, q_scope) = read_pair_rows(&r.path.to_string_lossy())
             .map_err(|e| anyhow::anyhow!("{}: {e}", r.path.display()))?;
-        let curves = match &r.curve {
+        let curves = match &r.thresholds {
             Some(c) => read_curves(&c.to_string_lossy())
                 .map_err(|e| anyhow::anyhow!("{}: {e}", c.display()))?,
             None => Curves::default(),
@@ -150,6 +151,12 @@ impl Table {
         self.curves
             .get(&(r.ligand.clone(), r.receptor.clone()))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// Row `i`'s curve by the estimate `chosen`, and the estimate it is by
+    /// ([`curve_by`]).
+    pub fn curve_by(&self, i: usize, chosen: Estimator) -> (Estimator, Vec<CurveRow>) {
+        curve_by(self.curve(i), chosen)
     }
 
     /// The row of `name` (`LIGAND:RECEPTOR`, case aside); else the nearest
@@ -198,16 +205,16 @@ pub fn lra_table(prefix: &str, only: &[String], options: LraOptions) -> TableRef
     )
     .into_iter();
     let path = made.next().expect("lra writes a table");
-    let curve = made.next().expect("and its curve");
+    let thresholds = made.next().expect("and its thresholds table");
     let subset = (!list.is_empty()).then(|| LraSubset {
         only: only::canonical(&list),
         table: path.to_string_lossy().into_owned(),
-        curve: curve.to_string_lossy().into_owned(),
+        thresholds: thresholds.to_string_lossy().into_owned(),
         ..Default::default()
     });
     TableRef {
         path,
-        curve: Some(curve),
+        thresholds: Some(thresholds),
         subset,
         options,
     }

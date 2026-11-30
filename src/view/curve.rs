@@ -19,9 +19,12 @@ use legume_tui::map::raster::{self, Canvas, Frame as Raster, Shape};
 use legume_tui::map::text::{self, Font};
 
 /// What the plot shows.
-pub struct Curve<'a> {
+pub struct Curve {
     pub title: String,
-    pub points: &'a [CurveRow],
+    /// Its points, by the estimate drawn ([`CurveRow::by`]): the shade is
+    /// their simultaneous band where they hold one (the doubly robust
+    /// curve's), else their pointwise interval.
+    pub points: Vec<CurveRow>,
     /// The threshold τ the table's average leans on most, ringed when it
     /// is a point.
     pub top: Option<f64>,
@@ -78,7 +81,7 @@ pub fn y_range(c: &Curve) -> Option<(f64, f64)> {
 /// The points that can be drawn, by quantile, as percent changes; their
 /// y range (with 0 and the average), padded.
 fn layout(c: &Curve) -> (Vec<CurveRow>, Option<(f64, f64)>) {
-    let points = c.points;
+    let points = &c.points;
     // In percent from here on.
     let mut pts: Vec<CurveRow> = points
         .iter()
@@ -212,11 +215,19 @@ pub fn draw(frame: &mut Raster, c: &Curve, theme: Theme, font: Font, bold: Font)
     );
 
     let line = to_linear(ink(theme));
-    // The simultaneous band, column by column between its points.
+    // The simultaneous band, else the pointwise interval, column by column
+    // between its points.
+    let simultaneous = pts
+        .iter()
+        .any(|p| p.band_lo.is_finite() && p.band_hi.is_finite());
     let band: Vec<(f32, f32, f32)> = pts
         .iter()
-        .filter(|p| p.band_lo.is_finite() && p.band_hi.is_finite())
-        .map(|p| (px(p.quantile), py(p.band_hi), py(p.band_lo)))
+        .map(|p| match simultaneous {
+            true => (p.quantile, p.band_hi, p.band_lo),
+            false => (p.quantile, p.hi, p.lo),
+        })
+        .filter(|(_, hi, lo)| hi.is_finite() && lo.is_finite())
+        .map(|(q, hi, lo)| (px(q), py(hi), py(lo)))
         .collect();
     fill_band(frame, &band, line, 0.16);
     // Pointwise intervals, the curve and its points.
@@ -259,8 +270,16 @@ pub fn draw(frame: &mut Raster, c: &Curve, theme: Theme, font: Font, bold: Font)
         }
     }
     let key = [
-        "line: effect at each threshold; whiskers: pointwise 95%; shade: simultaneous 95% band",
-        "dashed: the table's effect, averaged over thresholds; ring: the threshold it weighs most",
+        if simultaneous {
+            "line: effect at each threshold; whiskers: pointwise 95%; shade: simultaneous 95% band"
+        } else {
+            "line: effect at each threshold; whiskers and shade: pointwise 95%"
+        },
+        if simultaneous {
+            "dashed: the table's effect, averaged over thresholds; ring: the threshold it weighs most"
+        } else {
+            "dashed: the table's effect, averaged over thresholds; ring: the doubly robust average's top"
+        },
     ];
     // Both lines or neither: the dashes and the ring need the second.
     if key.iter().all(|line| font.width(line) as i32 <= w - lh) {

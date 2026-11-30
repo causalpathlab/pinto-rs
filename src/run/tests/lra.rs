@@ -165,7 +165,7 @@ fn each_method_declares_what_it_writes() {
             .map(|p| p.to_string_lossy().into_owned())
             .collect()
     };
-    assert_eq!(names(None), ["o.lra.parquet", "o.lra.curve.parquet"]);
+    assert_eq!(names(None), ["o.lra.parquet", "o.lra.thresholds.parquet"]);
     assert_eq!(
         names(Some("coexpression-test")),
         ["o.lr_activity.parquet", "o.lr_activity.json"]
@@ -203,6 +203,13 @@ fn a_simulate_call_becomes_its_command_line() {
         argv.iter().any(|w| w == "--region-jackknife=no-refit"),
         "{argv:?}"
     );
+    checked(&cli(), &argv).unwrap();
+    // The tile width passes through as given, so a power check cuts the
+    // tissue as the run it checks.
+    let a: LraSimulateToolArgs =
+        crate::mcp::parse(json!({"run": "r", "tile_width": 12.5})).unwrap();
+    let argv = lra_simulate_argv(&a, Some("/p/r.pinto.json"), "/p/out");
+    assert!(argv.iter().any(|w| w == "--tile-width=12.5"), "{argv:?}");
     checked(&cli(), &argv).unwrap();
     // A region benchmark on data no reference names.
     let a: LraSimulateToolArgs = crate::mcp::parse(json!({
@@ -391,7 +398,7 @@ fn recorded_run(dir: &Path, options: LraOptions) -> (String, Vec<PathBuf>) {
     lra.record_subset(crate::util::metadata::LraSubset {
         only: vec!["LIGA1".into()],
         table: crate::lr_activity::recorded(&subset[0]),
-        curve: crate::lr_activity::recorded(&subset[1]),
+        thresholds: crate::lr_activity::recorded(&subset[1]),
         options: Some(LraOptions { seed: 9, ..options }),
         ..Default::default()
     });
@@ -551,6 +558,9 @@ fn write_effects(path: &str) {
     let pct = [35.0f32, 1.0, f32::NAN, 49.0];
     let lo = [20.0f32, -5.0, f32::NAN, 10.0];
     let hi = [51.0f32, 7.0, f32::NAN, 90.0];
+    // the outcome regression, the headline: the same, its interval as log rate ratios
+    let log = |v: [f32; 4]| v.map(|x| (1.0 + x / 100.0).ln());
+    let (log_lo, log_hi) = (log(lo), log(hi));
     let names = s(&["0", "1", "2", "3"]);
     let blank = s(&["", "", "", ""]);
     let all = s(&["all pairs"; 4]);
@@ -575,6 +585,11 @@ fn write_effects(path: &str) {
             ("effect_dr_pct".into(), Column::F32(&pct)),
             ("effect_dr_pct_lo".into(), Column::F32(&lo)),
             ("effect_dr_pct_hi".into(), Column::F32(&hi)),
+            ("effect_outcome".into(), Column::F32(&effect)),
+            ("effect_outcome_se".into(), Column::F32(&zero)),
+            ("effect_outcome_p".into(), Column::F32(&p)),
+            ("effect_outcome_lo".into(), Column::F32(&log_lo)),
+            ("effect_outcome_hi".into(), Column::F32(&log_hi)),
             ("tau_top".into(), Column::F32(&zero)),
             ("tau_top_weight".into(), Column::F32(&zero)),
             ("effect_dr_contrast".into(), Column::F32(&zero)),

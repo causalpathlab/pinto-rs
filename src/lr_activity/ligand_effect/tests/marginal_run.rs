@@ -2,7 +2,7 @@
 //! pipeline on a small tissue with named cell types, in full and with
 //! `--only`, its tables and its record in the manifest.
 
-use super::super::output::{celltype_beside, curve_beside};
+use super::super::output::{celltype_beside, thresholds_beside};
 use super::super::pipeline::merge;
 use super::super::pipeline::run;
 use super::super::reference::{with_test_root, write_empty_reference, Species};
@@ -114,6 +114,7 @@ fn marginal_run(dir: &Path, out: &str, manifest: &Path, only: &[Box<str>], shard
             marginal_baselines: true,
             link_community: None,
             null_permutations: 0,
+            tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
         },
     );
 }
@@ -129,6 +130,8 @@ pub(super) struct TestRunChoices<'a> {
     pub link_community: Option<(i64, &'a [i64])>,
     /// `--null-permutations`.
     pub null_permutations: u32,
+    /// `--tile-width`.
+    pub tile_width: f64,
 }
 
 /// The test tissue's contacts: two [`SIDE`]-square lattices.
@@ -167,6 +170,7 @@ pub(super) fn with_test_tissue_inputs<R>(
         marginal_baselines,
         link_community,
         null_permutations,
+        tile_width,
     } = *choices;
     let n = SECTIONS * SIDE * SIDE;
     let data = data(dir, n);
@@ -208,6 +212,7 @@ pub(super) fn with_test_tissue_inputs<R>(
                 reference_data: None,
                 reference_data_labels: None,
                 region_jackknife: RegionJackknife::NoRefit,
+                tile_width,
                 abf_prior_scale: crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
                 marginal: marginal_baselines.then_some(PERMUTATIONS),
                 null_permutations,
@@ -305,7 +310,7 @@ fn a_run_with_marginal_baselines_writes_and_records_its_tables() {
     let subset: Vec<Box<str>> = vec!["GENE1:GENE2".into()];
     marginal_run(dir.path(), &out, &manifest, &subset, None);
     let sub_table =
-        super::super::link_community_scope::table_and_curve_paths(&out, &subset, None).0;
+        super::super::link_community_scope::table_and_thresholds_paths(&out, &subset, None).0;
     let sub_celltype = celltype_beside(&sub_table);
     assert_full_celltype_table(&sub_celltype);
     let lra = PintoMetadata::read(&manifest).unwrap().outputs.lra;
@@ -365,8 +370,8 @@ fn shards_merged_write_the_tables_of_the_whole_run() {
     for (a, b) in [
         (lra_path(&whole), lra_path(&merged)),
         (
-            curve_beside(&lra_path(&whole)),
-            curve_beside(&lra_path(&merged)),
+            thresholds_beside(&lra_path(&whole)),
+            thresholds_beside(&lra_path(&merged)),
         ),
         (
             celltype_beside(&lra_path(&whole)),

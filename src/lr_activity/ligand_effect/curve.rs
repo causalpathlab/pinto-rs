@@ -102,7 +102,7 @@ pub fn sup_t_crit(stacked: &[Vec<f64>], k: usize, seed: u64) -> f64 {
 /// `c_k = c · t_{df_k} / z`, and never below the pointwise `t_{df_k}`.
 fn build_curve(
     taus: &[(f64, f64)],
-    est: &[Estimate],
+    (est, outcome): (&[Estimate], &[Estimate]),
     stacked: &[Vec<f64>],
     seed: u64,
 ) -> Vec<CurvePoint> {
@@ -122,9 +122,10 @@ fn build_curve(
     let crit = sup_t_crit(&masked, est.len(), seed);
     taus.iter()
         .zip(est)
-        .map(|(&(tau, q), e)| {
+        .zip(outcome)
+        .map(|((&(tau, q), e), o)| {
             let c = crit * e.crit() / super::inference::Z_975;
-            CurvePoint::new(tau, q, *e, c)
+            CurvePoint::new((tau, q), (*e, *o), c)
         })
         .collect()
 }
@@ -134,28 +135,35 @@ fn build_curve(
 pub(super) fn threshold_curve(
     n_clusters: usize,
     taus: &[(f64, f64)],
-    points: &[(f64, Estimate, Vec<f64>)],
+    points: &[super::thresholds::ThresholdPoint],
     seed: u64,
 ) -> Vec<CurvePoint> {
     if taus.is_empty() {
         return Vec::new();
     }
-    let point = |tau: f64| points.iter().find(|p| p.0 == tau);
-    let estimates: Vec<Estimate> = taus
+    let point = |tau: f64| points.iter().find(|p| p.tau == tau);
+    let (estimates, outcome): (Vec<Estimate>, Vec<Estimate>) = taus
         .iter()
-        .map(|t| point(t.0).map_or_else(|| combine(&[]), |p| p.1))
-        .collect();
+        .map(|t| match point(t.0) {
+            Some(p) => (p.effect, p.outcome),
+            None => (combine(&[]), Estimate::missing()),
+        })
+        .unzip();
     let mut stacked: Vec<Vec<f64>> = Vec::new();
     for c in 0..n_clusters {
         let row: Vec<f64> = taus
             .iter()
-            .map(|t| point(t.0).and_then(|p| p.2.get(c).copied()).unwrap_or(0.0))
+            .map(|t| {
+                point(t.0)
+                    .and_then(|p| p.sums.get(c).copied())
+                    .unwrap_or(0.0)
+            })
             .collect();
         if row.iter().any(|&x| x != 0.0) {
             stacked.push(row);
         }
     }
     timing::time(timing::BAND, || {
-        build_curve(taus, &estimates, &stacked, seed)
+        build_curve(taus, (&estimates, &outcome), &stacked, seed)
     })
 }

@@ -193,7 +193,7 @@ fn build_tissue(
     let community_pairs = super::link_community_scope::community_pairs_of_run(inp)?;
     let topts = TissueOpts {
         scales: k.scales.to_vec(),
-        tile: k.tile,
+        tile: inp.settings.tile_width,
         folds: k.folds,
         seed: inp.settings.seed,
         ..TissueOpts::default()
@@ -342,14 +342,15 @@ fn keep_shard(prep: &mut Prepared, s: shard::Shard) {
 
 /// Record lra's outputs and the settings in the run's manifest, each path
 /// absolute ([`crate::lr_activity::recorded`]): the fixed ones, with the
-/// `--abf-prior-scale` the run used.
+/// `--abf-prior-scale` and `--tile-width` the run used.
 pub(super) fn record(
     manifest: &Path,
-    abf_prior_scale: f64,
+    (abf_prior_scale, tile): (f64, f64),
     set: impl FnOnce(&mut crate::util::metadata::LraFiles) + Send + 'static,
 ) -> anyhow::Result<()> {
     let settings = Internals {
         abf_prior_scale,
+        tile,
         ..INTERNALS
     };
     crate::util::metadata::PintoMetadata::backfill(manifest, move |m| {
@@ -548,45 +549,51 @@ fn record_tables(
     only: &[Box<str>],
     n_pairs: usize,
     path: &str,
-    curve_path: &str,
+    thresholds_path: &str,
     celltype: Option<&str>,
     null: Option<&str>,
 ) -> anyhow::Result<()> {
     let recorded = |p: &str| crate::lr_activity::recorded(Path::new(p));
     let options = record.options.clone();
-    let (table, curve) = (recorded(path), recorded(curve_path));
+    let (table, thresholds) = (recorded(path), recorded(thresholds_path));
     let (celltype, null) = (celltype.map(recorded), null.map(recorded));
     if only.is_empty() && options.link_community.is_none() {
         let reference = record
             .reference_record
             .as_deref()
             .map(crate::lr_activity::recorded);
-        self::record(&record.manifest, record.abf_prior_scale, |o| {
-            o.table = Some(table);
-            o.curve = Some(curve);
-            o.celltype = celltype;
-            o.null = null;
-            o.record_options(options);
-            o.reference = reference;
-        })
+        self::record(
+            &record.manifest,
+            (record.abf_prior_scale, record.options.tile_width),
+            |o| {
+                o.table = Some(table);
+                o.thresholds = Some(thresholds);
+                o.celltype = celltype;
+                o.null = null;
+                o.record_options(options);
+                o.reference = reference;
+            },
+        )
     } else {
         let entry = crate::util::metadata::LraSubset {
             only: only::canonical(only),
             pairs: n_pairs,
             of: record.n_all,
             table,
-            curve,
+            thresholds,
             celltype,
             null,
             options: Some(options),
         };
-        self::record(&record.manifest, record.abf_prior_scale, |o| {
-            o.record_subset(entry)
-        })
+        self::record(
+            &record.manifest,
+            (record.abf_prior_scale, record.options.tile_width),
+            |o| o.record_subset(entry),
+        )
     }
 }
 
-/// Write the effect and curve tables of `rows` (`n_pairs` pairs) under
+/// Write the effect and thresholds tables of `rows` (`n_pairs` pairs) under
 /// `out` (with `celltype` the per-type-pair table) and record them; the
 /// effect table's path and the local fdrs' scope.
 fn write_tables(
@@ -599,11 +606,13 @@ fn write_tables(
     null: Option<&[NullRow]>,
 ) -> anyhow::Result<(String, String)> {
     let link_community = record.options.link_community;
-    let (path, curve_path) =
-        super::link_community_scope::table_and_curve_paths(out, only, link_community);
+    let (path, thresholds_path) =
+        super::link_community_scope::table_and_thresholds_paths(out, only, link_community);
     let q_scope = super::link_community_scope::q_scope(only, n_pairs, record.n_all, link_community);
     output::write_effects(&path, rows, &q_scope, celltype.is_some())?;
-    output::write_curve(&curve_path, rows)?;
+    output::write_thresholds(&thresholds_path, rows)?;
+    // an older run's curve table beside the table no longer matches it
+    crate::util::staging::remove_file_if_present(output::curve_beside(&path))?;
     let celltype_path = output::celltype_beside(&path);
     if let Some(table) = celltype {
         output::write_celltype(&celltype_path, table)?;
@@ -626,7 +635,15 @@ fn write_tables(
         );
     }
     let null = null.map(|_| null_path.as_str());
-    record_tables(record, only, n_pairs, &path, &curve_path, celltype, null)?;
+    record_tables(
+        record,
+        only,
+        n_pairs,
+        &path,
+        &thresholds_path,
+        celltype,
+        null,
+    )?;
     Ok((path, q_scope))
 }
 
@@ -1170,6 +1187,7 @@ pub(super) fn run_grid(
         manifest: std::path::absolute(a.manifest).unwrap_or_else(|_| a.manifest.to_path_buf()),
         from_run: a.from_run,
         abf_prior_scale: a.abf_prior_scale,
+        tile_width: a.tile_width,
         plant_region: a.plant_region.map(str::to_string),
         reference_provenance: reference_data
             .as_ref()
@@ -1337,6 +1355,7 @@ fn finish_sim(
         shard::SimFinish::Grid {
             manifest,
             abf_prior_scale,
+            tile_width,
             plant_region,
             reference_provenance,
             ..
@@ -1355,7 +1374,9 @@ fn finish_sim(
                 None => {}
             }
             let table = crate::lr_activity::recorded(Path::new(&path));
-            record(manifest, *abf_prior_scale, |o| o.simulate = Some(table))?;
+            record(manifest, (*abf_prior_scale, *tile_width), |o| {
+                o.simulate = Some(table)
+            })?;
             crate::util::staging::say(output::sim_summary(&rows, plant_region));
             crate::util::staging::say(format!(
                 "lra-simulate: wrote {} runs to {}",

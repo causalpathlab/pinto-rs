@@ -243,6 +243,8 @@ pub enum SimFinish {
         manifest: PathBuf,
         from_run: bool,
         abf_prior_scale: f64,
+        /// `--tile-width`, recorded beside it.
+        tile_width: f64,
         plant_region: Option<String>,
         reference_provenance: Option<String>,
     },

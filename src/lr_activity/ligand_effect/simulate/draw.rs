@@ -586,7 +586,7 @@ fn effect_truths(
         weights
             .iter()
             .map(|&(k, w)| {
-                let t = exposed(dose, avg.points[k].0);
+                let t = exposed(dose, avg.points[k].tau);
                 w * seen_contrast(&realized, &t, comp, &avg.arm_weights[k])
             })
             .sum()

@@ -26,8 +26,8 @@ use rand::SeedableRng;
 /// Reads one estimator's estimate off a row.
 type EstimatorOfRow = fn(&EffectRow) -> Estimate;
 
-/// The estimators a null draw reports: the headline (doubly robust) and the
-/// outcome regression alone, so either can be read as the headline.
+/// The estimators a null draw reports: the doubly robust and the outcome
+/// regression (the headline), so either can be read against its null.
 pub const NULL_ESTIMATORS: [(&str, EstimatorOfRow); 2] = [
     ("dr", |r| r.effects.competent),
     ("outcome", |r| r.effects.outcome),

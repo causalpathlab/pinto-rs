@@ -133,7 +133,7 @@ impl App<'_> {
             let estimator = v.filter().estimator;
             let shown_estimate = row.estimate(estimator);
             let by = match estimator {
-                Estimator::Dr => String::new(),
+                Estimator::Outcome => String::new(),
                 other => format!("{} · ", super::super::super::value_name(&other)),
             };
             prose(&format!("{by}{}", change(row, estimator)), plain, 2);

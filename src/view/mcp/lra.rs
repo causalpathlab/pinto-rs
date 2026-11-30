@@ -246,7 +246,7 @@ impl Open {
             .collect();
         let q_scope = table.q_scope.to_string();
         let selected = v.selected_row().map(|r| {
-            let curve = table.curve(v.selected.expect("selected"));
+            let (drawn, curve) = table.curve_by(v.selected.expect("selected"), estimator);
             let mut out = json!({
                 "pair": r.name(),
                 "warnings": r.warnings,
@@ -277,12 +277,16 @@ impl Open {
                 "competent": r.n_competent,
                 "exposed": r.n_exposed,
                 "curve_points": curve.len(),
+                // each threshold's effect by the estimate the list shows, else
+                // the doubly robust one where the table holds no other
+                "curve_estimate": super::super::value_name(&drawn),
                 "curve": curve.iter().map(|p| json!({
                     "tau": opt_finite(p.tau),
                     "quantile": opt_finite(p.quantile),
                     "effect": opt_finite(p.effect),
                     "lo": opt_finite(p.lo),
                     "hi": opt_finite(p.hi),
+                    // a simultaneous band is the doubly robust curve's alone: null else
                     "band_lo": opt_finite(p.band_lo),
                     "band_hi": opt_finite(p.band_hi),
                 })).collect::<Vec<_>>(),
@@ -347,7 +351,7 @@ impl Open {
                         tau_top: the threshold the average weighs most, at weight \
                         tau_top_weight; threshold: the one the counts and the map read; \
                         estimate (filter.estimate): which estimate the list and change \
-                        show, dr (the headline) unless outcome or ipw is asked; \
+                        show, outcome (the headline) unless dr or ipw is asked; \
                         selected.estimates: all three, each its effect, se, p and change; \
                         controls: the effect minus the negative control \
                         (receptor-negative receivers) as a log rate ratio, with its \
@@ -368,8 +372,9 @@ impl Open {
                         receptor+ receiver) from the sender's colour to the receiver's, \
                         more opaque the larger the share of the receiver's exposure (a ligand+ \
                         cell is drawn as a sender, though it can receive too). \
-                        curve: the threshold-response points (effect with its CI lo, hi \
-                        and simultaneous band at each threshold tau); view_map curve: \
+                        curve: the threshold-response points by curve_estimate (effect \
+                        with its pointwise CI lo, hi at each threshold tau, and for dr \
+                        alone the simultaneous band band_lo, band_hi; null otherwise); view_map curve: \
                         true draws them under the map, view_export curve: true writes them. \
                         map.cell_types: the pair's links by sender cell type and receiver \
                         cell type (the table's cell types: its --cell-types, else the run's \

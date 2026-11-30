@@ -22,8 +22,8 @@ use crate::lr_activity::args::LraMethod;
 use crate::lr_activity::ligand_effect::link_cell_types::{type_pair_named, CellTypeLinks};
 use crate::lr_activity::ligand_effect::only;
 use crate::lr_activity::ligand_effect::output::{
-    curve_beside, percent_text, read_curves, read_pair_rows, CurveRow, Curves, Estimator, PairRow,
-    Q_SCOPE_ALL,
+    curve_by, existing_thresholds_beside, percent_text, read_curves, read_pair_rows, CurveRow,
+    Curves, Estimator, PairRow, Q_SCOPE_ALL,
 };
 use crate::util::metadata::{LraOptions, LraSubset};
 use std::path::{Path, PathBuf};
@@ -73,8 +73,8 @@ pub struct Filter {
     /// Genes: each word must be in the ligand's or the receptor's name.
     pub search: String,
     pub sort: Sort,
-    /// The estimate the list shows and sorts by (the headline, DR, unless
-    /// asked).
+    /// The estimate the list shows and sorts by (the headline, the outcome
+    /// regression, unless asked).
     pub estimator: Estimator,
 }
 
@@ -835,21 +835,40 @@ impl LraView {
     }
 
     /// The selected pair's curve, ready to draw.
-    pub fn curve(&self) -> Option<Curve<'_>> {
+    pub fn curve(&self) -> Option<Curve> {
         let table = self.table();
         let i = self.selected?;
         let row = &table.rows[i];
-        let mut title = format!("{}:{}  threshold-response", row.ligand, row.receptor);
+        // by the estimate the list shows, its average over thresholds marked;
+        // the doubly robust one where the table holds no other, said in the
+        // title
+        let chosen = self.filter.estimator;
+        let (estimator, points) = table.curve_by(i, chosen);
+        let mut title = format!(
+            "{}:{}  threshold-response, {}",
+            row.ligand,
+            row.receptor,
+            super::value_name(&estimator)
+        );
+        if estimator != chosen {
+            title.push_str(&format!(
+                "  (the table holds no {} curve)",
+                super::value_name(&chosen)
+            ));
+        }
         if table.subset_fitted() {
             title.push_str("  (subset)");
         }
         Some(Curve {
             title,
-            points: table.curve(i),
+            points,
             top: row.tau_top.is_finite().then_some(row.tau_top),
             // A table from before the average has no tau_top: its effect is
             // a point of the curve, not drawn again.
-            average: row.tau_top.is_finite().then_some(row.effect),
+            average: row
+                .tau_top
+                .is_finite()
+                .then_some(row.estimate(estimator).effect),
         })
     }
 
