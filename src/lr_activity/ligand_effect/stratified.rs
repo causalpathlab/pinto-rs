@@ -1,5 +1,6 @@
-//! `pinto lra --stratify-by-link-community`: the whole tissue and then every
-//! stage-1 link community, in one run, collected into one table.
+//! `pinto lra`'s default on a run with link communities (`--marginal-only`
+//! not given): the whole tissue and then every stage-1 link community, in one
+//! run, collected into one table.
 //!
 //! Each part is the run of its own: the whole tissue is `pinto lra` without
 //! `--link-community`, community K is `pinto lra --link-community K` (its
@@ -42,12 +43,12 @@ pub fn run_stratified(inp: &RunInputs<'_>) -> anyhow::Result<Stratified> {
     let a = &inp.settings;
     anyhow::ensure!(
         a.link_community.is_none() && a.shard.is_none() && a.only.is_empty(),
-        "--stratify-by-link-community fits every pair on the whole tissue and every link \
+        "a stratified run fits every pair on the whole tissue and every link \
          community: give it without --link-community, --shard or --only"
     );
     let community_of_pair = inp.link_community_of_pair.ok_or_else(|| {
         anyhow::anyhow!(
-            "--stratify-by-link-community: the contacts carry no link communities \
+            "a stratified run: the contacts carry no link communities \
              (it needs a --from run with a link_community table)"
         )
     })?;

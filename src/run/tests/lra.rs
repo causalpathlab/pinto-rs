@@ -112,45 +112,69 @@ fn run_lra_passes_shard_and_writes_its_shard_file() {
         .is_err());
 }
 
-#[test]
-fn run_lra_stratifies_by_link_community_in_one_run() {
-    let a = lra_args(json!({"run": "r", "stratify_by_link_community": true}));
-    let argv = lra_argv(
-        &a,
-        LraMethod::ContactEffect,
-        Some("/p/r.pinto.json"),
-        "/p/out",
-    );
-    assert!(
-        argv.contains(&"--stratify-by-link-community".to_string()),
-        "{argv:?}"
-    );
-    checked_lra(&cli(), &argv).unwrap();
-    let made = a.outputs(LraMethod::ContactEffect, "/p/out");
-    assert_eq!(made[0], PathBuf::from("/p/out.lra.parquet"));
-    assert_eq!(
-        made.last(),
-        Some(&PathBuf::from("/p/out.lra.by-link-community.parquet"))
-    );
-    // one community, a shard of the pairs, or a few pairs is another run
-    for other in [
-        json!({"link_community": 2}),
-        json!({"shard": "0/2"}),
-        json!({"only": ["LIGA1"]}),
-    ] {
-        let mut v = json!({"run": "r", "stratify_by_link_community": true});
-        v.as_object_mut()
-            .unwrap()
-            .extend(other.as_object().unwrap().clone());
-        let argv = lra_argv(
-            &lra_args(v),
-            LraMethod::ContactEffect,
-            Some("r.pinto.json"),
-            "o",
-        );
-        let said = checked_lra(&cli(), &argv).unwrap_err().to_string();
-        assert!(said.contains("--stratify-by-link-community"), "{said}");
+/// A run at `dir` with two link communities (0 and 1) recorded, or none;
+/// its manifest.
+fn run_with_link_communities(dir: &Path, communities: bool) -> String {
+    use crate::util::metadata::PintoMetadata;
+    let prefix = dir.join("run").to_string_lossy().into_owned();
+    let mut meta = PintoMetadata {
+        prefix: prefix.clone(),
+        ..Default::default()
+    };
+    if communities {
+        let cells: Vec<Box<str>> = ["a", "b", "c", "d"].map(Box::from).to_vec();
+        let table = format!("{prefix}.link_community.parquet");
+        crate::link_community::outputs::write_link_communities(
+            &table,
+            &[(0, 1), (1, 2), (2, 3)],
+            &[0, 0, 1],
+            &cells,
+            None,
+        )
+        .unwrap();
+        meta.outputs.link_community = Some(table);
     }
+    let manifest = format!("{prefix}.pinto.json");
+    meta.write(Path::new(&manifest)).unwrap();
+    manifest
+}
+
+#[test]
+fn run_lra_stratifies_by_link_community_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = run_with_link_communities(dir.path(), true);
+    let made = |v: Value| lra_args(v).outputs(LraMethod::ContactEffect, "/p/out");
+    let by_community = PathBuf::from("/p/out.lra.by-link-community.parquet");
+    // by default: the whole tissue, then each community, collected
+    let all = made(json!({"run": run}));
+    assert_eq!(all[0], PathBuf::from("/p/out.lra.parquet"));
+    assert!(all.contains(&by_community), "{all:?}");
+    for k in [0, 1] {
+        let table = PathBuf::from(format!("/p/out.lra.link-community-{k}.parquet"));
+        assert!(all.contains(&table), "{all:?}");
+    }
+    // the whole tissue alone, one community, a shard or a few pairs: one scope
+    for one in [
+        json!({"run": run, "marginal_only": true}),
+        json!({"run": run, "link_community": 1}),
+        json!({"run": run, "shard": "0/2"}),
+        json!({"run": run, "only": ["LIGA1"]}),
+    ] {
+        assert!(!made(one.clone()).contains(&by_community), "{one}");
+    }
+    // a run without link communities is estimated whole
+    let plain = tempfile::tempdir().unwrap();
+    let without = run_with_link_communities(plain.path(), false);
+    assert!(!made(json!({"run": without})).contains(&by_community));
+    // --marginal-only reaches the command line, and refuses a community
+    let a = lra_args(json!({"run": run, "marginal_only": true}));
+    let argv = lra_argv(&a, LraMethod::ContactEffect, Some(&run), "/p/out");
+    assert!(argv.contains(&"--marginal-only".to_string()), "{argv:?}");
+    checked_lra(&cli(), &argv).unwrap();
+    let both = lra_args(json!({"run": run, "marginal_only": true, "link_community": 1}));
+    let argv = lra_argv(&both, LraMethod::ContactEffect, Some(&run), "o");
+    let said = checked_lra(&cli(), &argv).unwrap_err().to_string();
+    assert!(said.contains("--marginal-only"), "{said}");
 }
 
 #[test]

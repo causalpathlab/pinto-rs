@@ -985,11 +985,12 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
              and records the table in the run's manifest (slot lra.table); with \
              marginal_baselines also {out}.lra.celltype.parquet (slot lra.celltype); with only, \
              a few pairs to {out}.lra.only-<tag>.parquet (and .thresholds.parquet, and \
-             .celltype.parquet with marginal_baselines; slot lra.subsets); with \
-             stratify_by_link_community, the whole tissue and then each link community (as \
-             link_community K would, those with fewer than min_receivers left out) in one run, \
-             collected into {out}.lra.by-link-community.parquet with a link_community column \
-             (all for the whole tissue); with shard I/N, only \
+             .celltype.parquet with marginal_baselines; slot lra.subsets). By default, on a \
+             run with link communities, it also estimates through each link community (as \
+             link_community K would, those with fewer than min_receivers left out), each \
+             community's tables beside, all collected into {out}.lra.by-link-community.parquet \
+             with a link_community column (all for the whole tissue); marginal_only, \
+             link_community, shard or only estimate the one scope they name. With shard I/N, only \
              shard I of the pairs to {out}.lra.shard-I-of-N.cbor (no table, nothing in the \
              manifest), each shard its own job, then run_lra_merge writes the tables; with cluster_shards N, \
              nothing runs: it writes a legume benchmark spec of N shards and their merge for \
@@ -1013,7 +1014,7 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
                     "only": long_flag_arg(lra_cmd, "only", json!({"type": "array", "items": {"type": "string"}})),
                     "shard": long_flag_arg(lra_cmd, "shard", json!({"type": "string", "pattern": "^[0-9]+/[0-9]+$"})),
                     "link_community": long_flag_arg(lra_cmd, "link_community", json!({"type": "integer"})),
-                    "stratify_by_link_community": long_flag_arg(lra_cmd, "stratify_by_link_community", json!({"type": "boolean"})),
+                    "marginal_only": long_flag_arg(lra_cmd, "marginal_only", json!({"type": "boolean"})),
                     "min_receivers": lra("min_receivers", json!({"type": "integer", "minimum": 1})),
                     "n_permutations": lra("n_permutations", json!({"type": "integer", "minimum": 1})),
                     "min_gene_count": lra("min_gene_count", json!({"type": "number"})),

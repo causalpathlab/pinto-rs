@@ -122,12 +122,12 @@ lra_tool_args!(LraToolArgs {
     /// community of the run (`pinto lra link-communities` lists them).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_community: Option<i64>,
-    /// `--stratify-by-link-community`: the whole tissue and then every link
-    /// community in one run, collected into one table.
+    /// `--marginal-only`: the whole tissue alone, not also each link
+    /// community ([`LraToolArgs::stratifies`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub stratify_by_link_community: bool,
+    pub marginal_only: bool,
     /// `--min-receivers`: the fewest receivers a link community needs to
-    /// be fitted (with `link_community` or `stratify_by_link_community`).
+    /// be fitted (with `link_community`, or in a stratified run).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_receivers: Option<usize>,
 } {
@@ -183,11 +183,9 @@ impl LraToolArgs {
         }
         // every community of the run may be fitted: each one's tables count
         // as written, so a call never writes over one
-        if self.stratify_by_link_community && method == LraMethod::ContactEffect {
+        if let Some(sizes) = self.stratifies(method) {
             made.push(output::collect::by_link_community_path(out).into());
-            let run = self.input().run().ok().flatten();
-            let sizes = run.map(|r| link_community_scope::recorded_link_community_sizes(&r));
-            for size in sizes.and_then(Result::ok).unwrap_or_default() {
+            for size in sizes {
                 made.extend(crate::lr_activity::lra_outputs_of_link_community(
                     method,
                     out,
@@ -197,6 +195,29 @@ impl LraToolArgs {
             }
         }
         made
+    }
+
+    /// Whether `pinto lra` estimates through each link community as well as
+    /// on the whole tissue, as it decides it: by default for contact-effect
+    /// on a run with link communities, unless `marginal_only` or a single
+    /// scope is asked (`link_community`, `shard`, `only`); the run's
+    /// communities when it does.
+    fn stratifies(
+        &self,
+        method: LraMethod,
+    ) -> Option<Vec<crate::lr_activity::ligand_effect::link_community_scope::LinkCommunitySize>>
+    {
+        let single_scope = self.marginal_only
+            || self.link_community.is_some()
+            || self.shard.is_some()
+            || !self.only.is_empty();
+        if single_scope || method != LraMethod::ContactEffect {
+            return None;
+        }
+        let run = self.input().run().ok().flatten()?;
+        crate::lr_activity::ligand_effect::link_community_scope::recorded_link_community_sizes(&run)
+            .ok()
+            .filter(|sizes| !sizes.is_empty())
     }
 
     /// The `run_lra_simulate` call checking this analysis's power: the same
@@ -572,8 +593,8 @@ pub(super) fn lra_argv(
     if let Some(s) = &a.shard {
         argv.push(flag_value("--shard", s));
     }
-    if a.stratify_by_link_community {
-        argv.push("--stratify-by-link-community".into());
+    if a.marginal_only {
+        argv.push("--marginal-only".into());
     }
     if let Some(n) = a.min_receivers {
         argv.push(flag_value("--min-receivers", n));
@@ -838,7 +859,7 @@ pub(super) fn lra(cli: &clap::Command, a: LraToolArgs, cx: &Call) -> anyhow::Res
                 );
                 return Ok(reply);
             }
-        } else if !a.stratify_by_link_community {
+        } else if a.stratifies(method).is_none() {
             // a stratified run's communities depend on min_receivers, which
             // its tables do not record: it is never read back
             let manifest = PathBuf::from(run.map_or_else(|| manifest_path(&o), str::to_string));
