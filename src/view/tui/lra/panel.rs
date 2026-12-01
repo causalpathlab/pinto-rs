@@ -234,6 +234,9 @@ impl App<'_> {
                 }
             }
         }
+        for (kind, rates) in &v.power_by_group {
+            tail.extend(power_by_group_lines(*kind, rates));
+        }
         tail.extend(job);
 
         let shown = v.visible();
@@ -285,6 +288,60 @@ impl App<'_> {
 
 /// Type pairs the panel lists under the pair, the largest share first.
 const TYPE_LINES: usize = 5;
+
+/// The panel's lines of the `lra simulate` check by groups of `kind`: each
+/// group's rejections in each role ([`GroupRole`]) at each effect size:
+/// power where the effect was planted in it, reach where it reached some of
+/// its receivers, type I error where it reached none.
+fn power_by_group_lines(
+    kind: crate::lr_activity::ligand_effect::simulate::GroupKind,
+    rates: &[crate::lr_activity::ligand_effect::output::GroupRates],
+) -> Vec<(Line<'static>, Option<Pick>)> {
+    use crate::lr_activity::ligand_effect::simulate::GroupRole;
+    // the group column's width, its names cut to it
+    const NAME_W: usize = 12;
+    let (bold, dim) = (style::bold(), style::dim());
+    let rate = |k: usize, n: usize| {
+        if n == 0 {
+            "    -".to_string()
+        } else {
+            format!("{:>5.2}", k as f64 / n as f64)
+        }
+    };
+    let heads: Vec<String> = GroupRole::ALL
+        .iter()
+        .map(|r| format!("{} (runs)", r.rate()))
+        .collect();
+    let mut out = vec![
+        (Line::raw(""), None),
+        (
+            Line::styled(format!(" power check by {}", kind.label()), bold),
+            None,
+        ),
+        (
+            Line::styled(
+                format!(" {:<5} {:<NAME_W$} {}", "pve", "group", heads.join(" · ")),
+                dim,
+            ),
+            None,
+        ),
+    ];
+    for g in rates {
+        let name = style::middle(&g.group, NAME_W);
+        let cells: Vec<String> = (0..GroupRole::ALL.len())
+            .map(|r| format!("{} ({:>3})", rate(g.rejected[r], g.runs[r]), g.runs[r]))
+            .collect();
+        out.push((
+            Line::raw(format!(
+                " {:<5.2} {name:<NAME_W$} {}",
+                g.effect_pve,
+                cells.join(" · ")
+            )),
+            None,
+        ));
+    }
+    out
+}
 
 /// The panel's lines for the marked pairs drawn together: each pair with
 /// its colour, responders and links, or why none are drawn.

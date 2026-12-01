@@ -42,11 +42,16 @@ pub struct SimRow {
     /// The estimate read on the planted region's row, when the effect was
     /// planted in one ([`Scenario::region`]).
     pub region: Option<RegionRead>,
-    /// The run read on each link community, as `--link-community` reads
-    /// them, under causal link communities ([`super::PlantLinkCommunities`]);
-    /// empty otherwise.
+    /// Under an effect planted in groups (link communities or cell types),
+    /// the run read on each link community the run has, as stratified `lra`
+    /// fits them ([`super::SimCommunities`]); empty otherwise.
     #[serde(default)]
-    pub link_communities: Vec<CommunityRead>,
+    pub link_communities: Vec<GroupRead>,
+    /// Under an effect planted in groups, the run read on every receiver
+    /// cell type the run names, each within its stratum
+    /// ([`super::SimCellTypes`]); empty otherwise.
+    #[serde(default)]
+    pub cell_types: Vec<GroupRead>,
     /// The run's causal link communities, ascending; empty without them or
     /// under no effect.
     #[serde(default)]
@@ -72,21 +77,130 @@ pub struct RegionRead {
     pub jackknife: Jackknife,
 }
 
-/// A run read on one link community as `--link-community K` reads it: its
-/// exposure through K's links, its receivers alone fitted, against the truths
-/// of its own arms.
+/// A run read on one group, against the truths of its own arms, as
+/// stratified `lra` fits it: a link community as `--link-community K` reads
+/// it (its exposure through K's links, its receivers alone fitted), or a
+/// receiver cell type within its stratum (its cells with a contact alone
+/// fitted, their exposure through every contact). Every run with an effect
+/// planted in groups is read on both kinds the input has, whichever kind
+/// the effect was planted in.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
-pub struct CommunityRead {
-    pub link_community: i64,
-    /// Whether the effect was planted through its links: one of the run's
-    /// causal communities.
-    pub causal: bool,
+pub struct GroupRead {
+    /// The link community, or the cell type's code.
+    pub group: i64,
+    /// The planted effect's sign in it: +1 or −1 where the effect was
+    /// planted in it (`--effect-sign-mix`), 0 where not, among the groups of
+    /// the kind it was planted in; 0 for every group of the other kind.
+    #[serde(default)]
+    pub sign: f64,
     pub truth: f64,
     pub truth_exposed: f64,
     /// The doubly robust estimate and the outcome regression alone, each
     /// with its tile-jackknife SE, as on the whole tissue's row.
     pub estimate: Estimate,
     pub outcome: Estimate,
+    /// The share of its competent receivers that truly respond to the
+    /// planted effect, whichever kind of group it was planted in: 0 for a
+    /// group the effect never reaches, where a rejection is a type I error.
+    #[serde(default)]
+    pub reached_share: f64,
+}
+
+/// What a group read measures, by where the planted effect truly went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupRole {
+    /// The effect was planted in it: its rejections are power.
+    Causal,
+    /// Not planted in it, but some of its receivers respond (a cell type
+    /// overlapping a causal community, or a community sharing receivers
+    /// with a causal one): its rejections are what reaches it.
+    Reached,
+    /// None of its receivers respond: its rejections are type I errors.
+    Untouched,
+}
+
+impl GroupRole {
+    pub const ALL: [Self; 3] = [Self::Causal, Self::Reached, Self::Untouched];
+
+    /// What its rejections rate: `power`, `reach` or `type I`.
+    pub fn rate(self) -> &'static str {
+        match self {
+            Self::Causal => "power",
+            Self::Reached => "reach",
+            Self::Untouched => "type I",
+        }
+    }
+
+    /// As the summary and the tables name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Causal => "causal",
+            Self::Reached => "reached",
+            Self::Untouched => "untouched",
+        }
+    }
+}
+
+/// A kind of group a run is read on, each with its table of reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupKind {
+    CellType,
+    LinkCommunity,
+}
+
+impl GroupKind {
+    pub const ALL: [Self; 2] = [Self::CellType, Self::LinkCommunity];
+
+    /// Its column in its table of reads.
+    pub fn column(self) -> &'static str {
+        match self {
+            Self::CellType => "cell_type",
+            Self::LinkCommunity => "link_community",
+        }
+    }
+
+    /// As the viewer names it.
+    #[cfg(feature = "view")]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CellType => "cell type",
+            Self::LinkCommunity => "link community",
+        }
+    }
+
+    /// Its lines' prefix in the summary.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::CellType => "type",
+            Self::LinkCommunity => "lc",
+        }
+    }
+
+    /// A run's reads on groups of this kind.
+    pub fn reads(self, r: &SimRow) -> &[GroupRead] {
+        match self {
+            Self::CellType => &r.cell_types,
+            Self::LinkCommunity => &r.link_communities,
+        }
+    }
+}
+
+impl GroupRead {
+    /// Whether the effect was planted in it: it has the planted effect's
+    /// sign.
+    pub fn causal(&self) -> bool {
+        self.sign != 0.0
+    }
+
+    pub fn role(&self) -> GroupRole {
+        if self.causal() {
+            GroupRole::Causal
+        } else if self.reached_share > 0.0 {
+            GroupRole::Reached
+        } else {
+            GroupRole::Untouched
+        }
+    }
 }
 
 impl SimRow {

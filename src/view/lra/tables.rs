@@ -25,7 +25,8 @@ impl TableRef {
         let community = self
             .options
             .link_community
-            .map(|k| format!("link community {k}"));
+            .map(|k| format!("link community {k}"))
+            .or_else(|| self.options.cell_type_stratum.as_ref().map(|s| s.label()));
         let only = self.subset.as_ref().and_then(|s| match s.only.is_empty() {
             false => Some(format!("only {}", s.only.join(","))),
             true => only_tag_in_name(&self.path.to_string_lossy()).map(|t| format!("only-{t}")),

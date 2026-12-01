@@ -100,25 +100,45 @@ pub fn community_scope(
     let in_community: Vec<bool> = (0..number_of_rows)
         .map(|row| exposure_contacts.degree(row) > 0)
         .collect();
-    let receiver_rows: Vec<u32> = (0..number_of_rows as u32)
-        .filter(|&row| in_community[row as usize])
-        .collect();
-    if receiver_rows.len() < inputs.min_receivers {
-        return Err(CommunityNotFitted(format!(
-            "link community {} has {} receivers (cells with a link in it), fewer than \
-             --min-receivers {}",
-            inputs.link_community,
-            receiver_rows.len(),
-            inputs.min_receivers
-        ))
-        .into());
-    }
-    Ok(CommunityScope {
-        link_community: inputs.link_community,
+    let k = inputs.link_community;
+    CommunityScope::new(
+        k,
         exposure_contacts,
         in_community,
-        receiver_rows,
-    })
+        inputs.min_receivers,
+        |n| format!("link community {k} has {n} receivers (cells with a link in it)"),
+    )
+}
+
+impl CommunityScope {
+    /// The scope numbered `id` whose receivers are the rows `in_community`,
+    /// their dose summed over `exposure_contacts`: a link community, or a
+    /// cell-type stratum. [`CommunityNotFitted`] below `min_receivers`
+    /// receivers, said as `has` says the scope has so many.
+    pub fn new(
+        id: i64,
+        exposure_contacts: Contacts,
+        in_community: Vec<bool>,
+        min_receivers: usize,
+        has: impl FnOnce(usize) -> String,
+    ) -> anyhow::Result<Self> {
+        let receiver_rows: Vec<u32> = (0..in_community.len() as u32)
+            .filter(|&row| in_community[row as usize])
+            .collect();
+        if receiver_rows.len() < min_receivers {
+            return Err(CommunityNotFitted(format!(
+                "{}, fewer than --min-receivers {min_receivers}",
+                has(receiver_rows.len())
+            ))
+            .into());
+        }
+        Ok(Self {
+            link_community: id,
+            exposure_contacts,
+            in_community,
+            receiver_rows,
+        })
+    }
 }
 
 /// One line of `pinto lra link-communities`.

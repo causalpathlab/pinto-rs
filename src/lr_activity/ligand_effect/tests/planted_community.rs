@@ -33,7 +33,7 @@ fn communities() -> Vec<i64> {
         .collect()
 }
 
-fn planted(
+pub(super) fn planted(
     tissue: &Tissue,
     (max_causal, link_share, read_cap): (usize, f64, Option<usize>),
     min_receivers: usize,
@@ -49,7 +49,7 @@ fn planted(
         tissue,
         (&pairs, &row_of),
         &communities(),
-        plant,
+        Some(plant),
         min_receivers,
         17,
     )
@@ -152,6 +152,8 @@ fn run(f: &Fixture, c: &SimCommunities, effect_pve: f64) -> SimRow {
         field: None,
         reference_data: None,
         communities: Some(c),
+        cell_types: None,
+        effect_sign_mix: 0.0,
     };
     let scen = Scenario {
         effect_pve,
@@ -169,16 +171,12 @@ fn each_run_is_read_on_every_community_its_causal_ones_marked() {
     let f = fixture();
     let c = planted(&f.tissue, (1, 1.0, None), 1).unwrap();
     let null = run(&f, &c, 0.0);
-    let read: Vec<i64> = null
-        .link_communities
-        .iter()
-        .map(|r| r.link_community)
-        .collect();
+    let read: Vec<i64> = null.link_communities.iter().map(|r| r.group).collect();
     assert_eq!(read, [1, 2, 3]);
     assert!(null.causal_link_communities.is_empty());
     for r in &null.link_communities {
-        assert!(!r.causal);
-        assert_eq!(r.truth, 0.0, "community {}", r.link_community);
+        assert!(!r.causal());
+        assert_eq!(r.truth, 0.0, "community {}", r.group);
     }
     // planted through one community: its read is the causal one, with the
     // effect; the others carry it only where they share its receivers
@@ -189,12 +187,12 @@ fn each_run_is_read_on_every_community_its_causal_ones_marked() {
     let causal: Vec<_> = effect
         .link_communities
         .iter()
-        .filter(|r| r.causal)
+        .filter(|r| r.causal())
         .collect();
     assert_eq!(causal.len(), 1);
-    assert_eq!(causal[0].link_community, k);
+    assert_eq!(causal[0].group, k);
     assert!(causal[0].truth > 0.0, "{}", causal[0].truth);
-    for r in effect.link_communities.iter().filter(|r| !r.causal) {
+    for r in effect.link_communities.iter().filter(|r| !r.causal()) {
         assert!(
             r.truth.abs() < causal[0].truth,
             "{} vs {}",

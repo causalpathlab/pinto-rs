@@ -70,6 +70,9 @@ pub struct ReceiverOutcomes {
     /// The link community its exposure runs through (`--link-community`);
     /// `None` for the whole tissue's links.
     pub link_community: Option<i64>,
+    /// The cell-type stratum it was fitted within; `None` for any other
+    /// table.
+    pub cell_type_stratum: Option<crate::util::metadata::CellTypeStratumNames>,
     /// Contact exposure, and whether it is above the threshold.
     pub exposure: Vec<f64>,
     pub exposed: Vec<bool>,
@@ -148,7 +151,12 @@ pub fn receiver_outcomes(
     threshold: Option<f64>,
     identity_excluded: &[String],
 ) -> anyhow::Result<ReceiverOutcomes> {
-    let prep = prepare(inp)?;
+    let mut prep = prepare(inp)?;
+    // a by-cell-type table's stratum, as it was fitted within
+    if let Some(stratum) = inp.settings.cell_type_stratum {
+        super::cell_type_strata::enter_cell_type_stratum(&mut prep.tissue, stratum)?;
+    }
+    let prep = prep;
     // the receivers' identity as the table's: the genes it left out, when
     // the table records them
     if !identity_excluded.is_empty() {
@@ -232,6 +240,7 @@ pub fn receiver_outcomes(
         cell: tissue.cell.iter().map(|&c| names[c].clone()).collect(),
         threshold: ex.tau,
         link_community: inp.settings.link_community,
+        cell_type_stratum: inp.settings.cell_type_stratum.cloned(),
         exposure: ex.dose.clone(),
         exposed: ex.t.clone(),
         competent: middle.clone(),
@@ -312,6 +321,9 @@ pub fn receiver_outcomes_of_run(
         region: input.region.as_deref(),
         plant_region: None,
         plant_link_communities: None,
+        plant_cell_types: None,
+        cell_type_stratum: options.cell_type_stratum.as_ref(),
+        effect_sign_mix: 0.0,
         reference_data: None,
         reference_data_labels: None,
         region_jackknife,

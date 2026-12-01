@@ -92,6 +92,12 @@ pub struct Tissue {
     /// ([`Tissue::with_cell_type_names`]); with names, every pair also gets
     /// one row per receiver cell type (`section` = `type:<name>`).
     pub cell_type_names: Vec<Box<str>>,
+    /// With named cell types, one indicator per receiver type but the
+    /// largest: the outcome model's effect modifiers beside competence, so
+    /// its effect `m₁ − m₀` is each type's own and a `type:` row's outcome
+    /// regression reads that type's effect, not the pooled one
+    /// ([`cell_type_modifiers`]). Empty without named types.
+    pub type_modifiers: Vec<Vec<f64>>,
     /// Where each pair's estimands are summed, with their row labels
     /// ([`Tissue::scopes`]), pooled first, and each scope's rows.
     pub scopes: Vec<(Box<str>, Scope)>,
@@ -117,6 +123,10 @@ pub struct FitParts {
     pub steps: Vec<AdjustmentStep>,
     pub scopes: Vec<(Box<str>, Scope)>,
     pub scope_rows: Vec<Vec<u32>>,
+    /// The outcome model's per-type effect modifiers
+    /// ([`Tissue::type_modifiers`]) that vary among these receivers: none
+    /// within one receiving type, where each would be constant.
+    pub type_modifiers: Vec<Vec<f64>>,
 }
 
 /// A tissue's [`FitParts`] under one link community, beside the tissue
@@ -137,6 +147,7 @@ impl CommunityView {
             scope_rows: &p.scope_rows,
             share: None,
             jackknife: None,
+            type_modifiers: &p.type_modifiers,
         }
     }
 }
@@ -345,6 +356,7 @@ impl Tissue {
             identity_bin,
             cell_type,
             cell_type_names: Vec::new(),
+            type_modifiers: Vec::new(),
             scopes: Vec::new(),
             scope_rows: Vec::new(),
             neighbour_bin,
@@ -435,6 +447,11 @@ impl Tissue {
             })
             .filter(|(_, rows)| !rows.is_empty())
             .unzip();
+        let varies = |m: &&Vec<f64>| {
+            let mut seen = community.receiver_rows.iter().map(|&i| m[i as usize]);
+            seen.next().is_some_and(|first| seen.any(|v| v != first))
+        };
+        let type_modifiers = self.type_modifiers.iter().filter(varies).cloned().collect();
         Ok(CommunityView {
             community,
             parts: FitParts {
@@ -443,6 +460,7 @@ impl Tissue {
                 steps,
                 scopes,
                 scope_rows,
+                type_modifiers,
             },
         })
     }
@@ -458,6 +476,7 @@ impl Tissue {
             steps: std::mem::replace(&mut self.steps, parts.steps),
             scopes: std::mem::replace(&mut self.scopes, parts.scopes),
             scope_rows: std::mem::replace(&mut self.scope_rows, parts.scope_rows),
+            type_modifiers: std::mem::replace(&mut self.type_modifiers, parts.type_modifiers),
         };
         self.community = Some(community);
         Ok(whole)
@@ -472,9 +491,11 @@ impl Tissue {
             steps,
             scopes,
             scope_rows,
+            type_modifiers,
         } = whole;
         (self.cf, self.design, self.steps) = (cf, design, steps);
         (self.scopes, self.scope_rows) = (scopes, scope_rows);
+        self.type_modifiers = type_modifiers;
         self.community = None;
     }
 
@@ -522,7 +543,8 @@ impl Tissue {
     /// (`names[code]`), which turns on the per-type rows. Ignored without
     /// cell types.
     pub fn with_cell_type_names(mut self, names: Vec<Box<str>>) -> Self {
-        if self.cell_type.is_some() {
+        if let Some(codes) = &self.cell_type {
+            self.type_modifiers = cell_type_modifiers(codes);
             self.cell_type_names = names;
             self.set_scopes();
         }
@@ -601,6 +623,26 @@ fn labelled_scopes(
             (!skip_unassigned || name != UNASSIGNED)
                 .then(|| (format!("{prefix}:{name}").into(), scope(c)))
         })
+        .collect()
+}
+
+/// One indicator per cell type among `codes` but the most common (the
+/// reference, its effect the outcome model's own `T` term; ties to the
+/// smaller code), in code order: the outcome model's per-type effect
+/// modifiers. None with fewer than two types.
+pub fn cell_type_modifiers(codes: &[u32]) -> Vec<Vec<f64>> {
+    let mut count: std::collections::BTreeMap<u32, usize> = Default::default();
+    for &c in codes {
+        *count.entry(c).or_default() += 1;
+    }
+    let reference = count
+        .iter()
+        .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+        .map(|(&c, _)| c);
+    count
+        .keys()
+        .filter(|&&c| Some(c) != reference)
+        .map(|&c| codes.iter().map(|&x| f64::from(u8::from(x == c))).collect())
         .collect()
 }
 

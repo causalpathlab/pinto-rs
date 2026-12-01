@@ -58,22 +58,45 @@ fn link_community_of_table(path: &str) -> anyhow::Result<String> {
     Ok(MARGINAL_LINK_COMMUNITY.to_string())
 }
 
-/// Collect `tables` into `{out}.lra.by-link-community.parquet`. Their columns
-/// are lined up by name: one a table lacks (the marginal table's
-/// `--marginal-baselines` columns, which a link community cannot have) is
-/// empty on its rows. The path written.
+/// Collect `tables` into `{out}.lra.by-link-community.parquet`, each
+/// table's rows under its link community ([`collect_tables`]). The path
+/// written.
 pub fn collect_link_community_tables(tables: &[String], out: &str) -> anyhow::Result<String> {
-    // every table's batches with its community, and the columns of them all
-    // in order of first appearance after the community's
-    let mut fields = vec![Field::new("link_community", DataType::Utf8, false)];
-    let mut batches: Vec<(String, RecordBatch)> = Vec::new();
-    for table in tables {
-        let link_community = link_community_of_table(table)?;
+    let parts = tables
+        .iter()
+        .map(|table| Ok((vec![link_community_of_table(table)?], table.clone())))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let path = by_link_community_path(out);
+    collect_tables(&parts, &["link_community"], &path)?;
+    Ok(path)
+}
+
+/// Collect effect tables into one long table at `path`: each part's rows
+/// under its key values (`keys` the columns they go in, in front). Their
+/// columns are lined up by name: one a table lacks is empty on its rows.
+pub fn collect_tables(
+    parts: &[(Vec<String>, String)],
+    keys: &[&str],
+    path: &str,
+) -> anyhow::Result<()> {
+    // every table's batches with its keys, and the columns of them all in
+    // order of first appearance after the keys
+    let mut fields: Vec<Field> = keys
+        .iter()
+        .map(|k| Field::new(*k, DataType::Utf8, false))
+        .collect();
+    let mut batches: Vec<(&[String], RecordBatch)> = Vec::new();
+    for (values, table) in parts {
+        anyhow::ensure!(
+            values.len() == keys.len(),
+            "{table}: {} key values for {} keys",
+            values.len(),
+            keys.len()
+        );
         let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(table)?)?;
         super::refuse_q_value_columns(builder.schema().fields().iter().map(|f| f.name().as_str()))
             .map_err(|e| anyhow::anyhow!("{table}: {e}"))?;
-        let reader = builder.build()?;
-        for batch in reader {
+        for batch in builder.build()? {
             let batch = batch?;
             for field in batch.schema().fields() {
                 match fields.iter().find(|f| f.name() == field.name()) {
@@ -87,22 +110,20 @@ pub fn collect_link_community_tables(tables: &[String], out: &str) -> anyhow::Re
                     None => fields.push(field.as_ref().clone().with_nullable(true)),
                 }
             }
-            batches.push((link_community.clone(), batch));
+            batches.push((values, batch));
         }
     }
     anyhow::ensure!(!batches.is_empty(), "no rows in the tables given");
     let schema = Arc::new(Schema::new(fields));
-    let path = by_link_community_path(out);
-    legume_numeric::matrix::common_io::mkdir_parent(&path)?;
-    let mut writer = ArrowWriter::try_new(File::create(&path)?, schema.clone(), None)?;
+    legume_numeric::matrix::common_io::mkdir_parent(path)?;
+    let mut writer = ArrowWriter::try_new(File::create(path)?, schema.clone(), None)?;
     let mut rows = 0;
-    for (link_community, batch) in &batches {
-        let community_column: ArrayRef = Arc::new(StringArray::from(vec![
-            link_community.as_str();
-            batch.num_rows()
-        ]));
-        let columns: Vec<ArrayRef> = std::iter::once(community_column)
-            .chain(schema.fields().iter().skip(1).map(|field| {
+    for (values, batch) in &batches {
+        let key_columns = values.iter().map(|v| -> ArrayRef {
+            Arc::new(StringArray::from(vec![v.as_str(); batch.num_rows()]))
+        });
+        let columns: Vec<ArrayRef> = key_columns
+            .chain(schema.fields().iter().skip(keys.len()).map(|field| {
                 match batch.column_by_name(field.name()) {
                     Some(column) => column.clone(),
                     None => arrow_array::new_null_array(field.data_type(), batch.num_rows()),
@@ -113,9 +134,6 @@ pub fn collect_link_community_tables(tables: &[String], out: &str) -> anyhow::Re
         rows += batch.num_rows();
     }
     writer.close()?;
-    log::info!(
-        "Collected {} tables ({rows} rows) into {path}",
-        tables.len()
-    );
-    Ok(path)
+    log::info!("Collected {} tables ({rows} rows) into {path}", parts.len());
+    Ok(())
 }

@@ -15,6 +15,7 @@ fn each_estimator_reads_its_potential_outcomes() {
         cell: vec!["a".into(), "b".into(), "c".into()],
         threshold: 0.0,
         link_community: None,
+        cell_type_stratum: None,
         exposure: vec![2.0, 0.0, 1.0],
         exposed: vec![true, false, true],
         competent: vec![true, true, false],
@@ -116,8 +117,9 @@ fn the_doubly_robust_effects_average_to_lras_estimate_at_the_threshold() {
         "at tau_top",
     );
     // what is drawn of the outcome model is pooled over its folds: its
-    // effect is one value per competence level, whichever fold holds a
-    // receiver out, while the held-out ones differ by fold
+    // effect is one value per competence level and receiver cell type (its
+    // effect modifiers), whichever fold holds a receiver out, while the
+    // held-out ones differ by fold
     let distinct = |of: &dyn Fn(usize) -> f64| {
         let mut v: Vec<i64> = (0..reads.cell.len())
             .filter(|&i| reads.competent[i] && reads.propensity[i].is_finite())
@@ -130,7 +132,7 @@ fn the_doubly_robust_effects_average_to_lras_estimate_at_the_threshold() {
     let pooled = distinct(&|i| reads.pooled_m1[i] - reads.pooled_m0[i]);
     let held_out = distinct(&|i| reads.m1[i] - reads.m0[i]);
     assert!(
-        pooled <= COMPETENCE_GRID.len() + 1,
+        pooled <= (COMPETENCE_GRID.len() + 1) * super::type_names().len(),
         "{pooled} pooled effects"
     );
     assert!(

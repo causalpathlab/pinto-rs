@@ -5,7 +5,9 @@ use crate::lr_activity::ligand_effect::baselines::{Baselines, CellTypeTest, Type
 use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::null_draws::NullRow;
 use crate::lr_activity::ligand_effect::rows::{CurvePoint, EffectRow, Moments};
-use crate::lr_activity::ligand_effect::simulate::{CommunityRead, RegionRead, SimRow, COMPARED};
+use crate::lr_activity::ligand_effect::simulate::{
+    GroupKind, GroupRead, RegionRead, SimRow, COMPARED,
+};
 
 /// The `q_scope` of a table of every pair. The column (named when tables
 /// carried BH q-values) names the pairs co-expression's local fdr is fitted
@@ -325,34 +327,69 @@ pub fn write_sim_scored(
     c.write(path)
 }
 
-/// One run's read on one link community, as its table row
-/// ([`write_sim_link_communities`]).
-struct CommunityRow<'r> {
+/// One run's read on one group, as its table row ([`write_sim_groups`]).
+struct GroupRow<'r> {
     run: usize,
     row: &'r SimRow,
-    read: &'r CommunityRead,
+    read: &'r GroupRead,
     planted: Option<bool>,
 }
 
-/// `{out}.lra-simulate.link-communities.parquet`: under causal link
-/// communities, one row per run and link community it was read on (`run`
-/// numbering the runs as the simulation table's rows), with the run's pair,
-/// rep and label (`planted`, 0/1, where the call labels its pairs), the
-/// community and whether it was causal for the run, its truths, and the
-/// doubly robust estimate and the outcome regression with their SEs,
-/// degrees of freedom, two-sided p and 0/1 rejection at 5%. Not written
-/// without community reads; whether it was.
-pub fn write_sim_link_communities(
+/// `{out}`'s table of every run's reads on groups of `kind`
+/// ([`super::lra_simulate_groups_path`]): under an effect planted in link
+/// communities or cell types, one row per run and group it was read on
+/// (`run` numbering the runs as the simulation table's rows), with the
+/// run's pair, rep and label (`planted`, 0/1, where the call labels its
+/// pairs), the group (`link_community`, or `cell_type` by its name in
+/// `names`), whether it was causal for the run, its role (`causal`,
+/// `reached` or `untouched`, [`crate::lr_activity::ligand_effect::simulate::GroupRole`])
+/// and the share of its competent
+/// receivers that respond, its truths, and the doubly robust estimate and
+/// the outcome regression with their SEs, degrees of freedom, two-sided p
+/// and 0/1 rejection at 5%. Without reads on groups of `kind`, an earlier
+/// call's table is removed instead, so it is not read as this one's; the
+/// path when written.
+pub fn write_sim_group_reads(
+    out: &str,
+    kind: GroupKind,
+    (rows, planted): (&[SimRow], Option<&[bool]>),
+    names: &[(i64, String)],
+) -> anyhow::Result<Option<String>> {
+    let path = super::lra_simulate_groups_path(out, kind);
+    let name = |code: i64| {
+        names
+            .iter()
+            .find(|(c, _)| *c == code)
+            .map_or_else(|| code.to_string(), |(_, n)| n.clone())
+    };
+    let written = write_sim_groups(&path, (rows, planted), kind, |c| match kind {
+        GroupKind::LinkCommunity => {
+            c.i(kind.column(), |x| x.read.group as usize);
+        }
+        GroupKind::CellType => {
+            c.text(kind.column(), move |x| name(x.read.group));
+        }
+    })?;
+    if !written {
+        crate::util::staging::remove_file_if_present(&path)?;
+    }
+    Ok(written.then_some(path))
+}
+
+/// A table of every run's reads on its groups of `kind`, the group's column
+/// written by `group` ([`write_sim_group_reads`]).
+fn write_sim_groups<'r>(
     path: &str,
-    rows: &[SimRow],
-    planted: Option<&[bool]>,
+    (rows, planted): (&'r [SimRow], Option<&[bool]>),
+    kind: GroupKind,
+    group: impl FnOnce(&mut Columns<'_, GroupRow<'r>>),
 ) -> anyhow::Result<bool> {
-    let reads: Vec<CommunityRow<'_>> = rows
+    let reads: Vec<GroupRow<'r>> = rows
         .iter()
         .enumerate()
         .flat_map(|(run, row)| {
             let planted = planted.map(|p| p[run]);
-            row.link_communities.iter().map(move |read| CommunityRow {
+            kind.reads(row).iter().map(move |read| GroupRow {
                 run,
                 row,
                 read,
@@ -372,8 +409,11 @@ pub fn write_sim_link_communities(
     if planted.is_some() {
         c.i("planted", |x| usize::from(x.planted == Some(true)));
     }
-    c.i("link_community", |x| x.read.link_community as usize)
-        .i("causal", |x| usize::from(x.read.causal))
+    group(&mut c);
+    c.i("causal", |x| usize::from(x.read.causal()))
+        .text("role", |x| x.read.role().name().to_string())
+        .f("reached_share", |x| x.read.reached_share)
+        .f("sign", |x| x.read.sign)
         .f("truth", |x| x.read.truth)
         .f("truth_exposed", |x| x.read.truth_exposed)
         .f("effect_dr", |x| x.read.estimate.theta)

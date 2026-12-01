@@ -28,6 +28,13 @@ pub(super) struct Fixture {
 }
 
 pub(super) fn fixture() -> Fixture {
+    fixture_typed(false)
+}
+
+/// [`fixture`], its two types named `T0` and `T1` when `named` (a `type:`
+/// row each, and the receiver's and its neighbours' types among the
+/// confounders).
+pub(super) fn fixture_typed(named: bool) -> Fixture {
     let n = SIDE * SIDE;
     let (coords, pairs) = lattice(SIDE);
     // Two types in 10×10 patches; type 1 makes the ligand, type 0 expresses
@@ -43,6 +50,7 @@ pub(super) fn fixture() -> Fixture {
     let log1p_depth: Vec<f32> = (0..n)
         .map(|i| (200.0 + (i % 17) as f32 * 30.0).ln_1p())
         .collect();
+    let codes: Vec<u32> = ty.iter().map(|&t| t as u32).collect();
     let tissue = Tissue::build(
         &TissueInputs {
             coords: &coords,
@@ -51,7 +59,7 @@ pub(super) fn fixture() -> Fixture {
             identity: &identity,
             identity_bin: &ty,
             log1p_depth: &log1p_depth,
-            cell_type: None,
+            cell_type: named.then_some(codes.as_slice()),
             region: None,
             link_community: None,
         },
@@ -62,6 +70,11 @@ pub(super) fn fixture() -> Fixture {
         },
     )
     .unwrap();
+    let tissue = if named {
+        tissue.with_cell_type_names(vec!["T0".into(), "T1".into()])
+    } else {
+        tissue
+    };
     // Type 1 makes the ligand: a third of its cells detect six counts,
     // which the calibration reads as a share of strong producers. Type 0
     // detects as many in one cell of forty: rare producers, which reach
@@ -257,6 +270,8 @@ fn a_shared_field_is_the_run_s_field() {
             field: Some(&field),
             reference_data: None,
             communities: None,
+            cell_types: None,
+            effect_sign_mix: 0.0,
         };
         simulate(&f.tissue, &b, &shared, &scen, &opts(), seed).unwrap()
     };

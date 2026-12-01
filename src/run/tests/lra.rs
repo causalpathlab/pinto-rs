@@ -277,6 +277,17 @@ fn a_simulate_call_becomes_its_command_line() {
         assert!(argv.iter().any(|w| w == flag), "{flag}: {argv:?}");
     }
     checked(&cli(), &argv).unwrap();
+    // Each pair's effect planted in a few receiver cell types, half of them
+    // negative, each run read on every type.
+    let a: LraSimulateToolArgs = crate::mcp::parse(json!({
+        "run": "r", "causal_cell_types": 2, "effect_sign_mix": 0.5
+    }))
+    .unwrap();
+    let argv = lra_simulate_argv(&a, Some("/p/r.pinto.json"), "/p/out");
+    for flag in ["--causal-cell-types=2", "--effect-sign-mix=0.5"] {
+        assert!(argv.iter().any(|w| w == flag), "{flag}: {argv:?}");
+    }
+    checked(&cli(), &argv).unwrap();
     // The tile width passes through as given, so a power check cuts the
     // tissue as the run it checks.
     let a: LraSimulateToolArgs =
@@ -596,6 +607,28 @@ fn the_suggested_power_check_reads_the_same_pairs() {
     checked(&cli(), &argv).unwrap();
 }
 
+/// The by-cell-type table, written only when the input names cell types,
+/// is listed when it was.
+#[test]
+fn a_reply_lists_the_by_cell_type_table_when_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("o.lra.parquet");
+    write_effects(path.to_str().unwrap());
+    let a = lra_args(json!({"run": "r"}));
+    let made = [path.clone()];
+    let out = dir.path().join("o").to_string_lossy().into_owned();
+    let written = |out: &str| {
+        let reply = lra_reply(&a, LraMethod::ContactEffect, None, None, (out, &made)).unwrap();
+        let Content::Json(v) = &reply[0] else {
+            panic!("a JSON reply")
+        };
+        v["written"].to_string()
+    };
+    assert!(!written(&out).contains("by-cell-type"));
+    std::fs::write(format!("{out}.lra.by-cell-type.parquet"), b"").unwrap();
+    assert!(written(&out).contains("o.lra.by-cell-type.parquet"));
+}
+
 /// A reply read back unchecked shows no command: the call's flags may not
 /// be those that made the table.
 #[test]
@@ -606,12 +639,20 @@ fn an_unchecked_read_back_shows_no_command() {
     let a = lra_args(json!({"run": "r"}));
     let made = [path.clone()];
     let argv: Vec<String> = vec!["lra".into()];
-    let reply = lra_reply(&a, LraMethod::ContactEffect, Some(&argv), None, &made).unwrap();
+    let out = dir.path().join("o").to_string_lossy().into_owned();
+    let reply = lra_reply(
+        &a,
+        LraMethod::ContactEffect,
+        Some(&argv),
+        None,
+        (&out, &made),
+    )
+    .unwrap();
     let Content::Json(v) = &reply[0] else {
         panic!("a JSON reply")
     };
     assert_eq!(v["command"], "pinto lra");
-    let reply = lra_reply(&a, LraMethod::ContactEffect, None, None, &made).unwrap();
+    let reply = lra_reply(&a, LraMethod::ContactEffect, None, None, (&out, &made)).unwrap();
     let Content::Json(v) = &reply[0] else {
         panic!("a JSON reply")
     };

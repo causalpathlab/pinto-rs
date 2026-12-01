@@ -30,6 +30,9 @@ pub struct Rows<'a> {
     /// Per scope, the tiles its jackknife replicates delete
     /// ([`super::jackknife::scope_tiles`]); `None` reads no replicates.
     pub jackknife: Option<&'a [Vec<u32>]>,
+    /// The outcome model's per-type effect modifiers
+    /// ([`super::tissue::Tissue::type_modifiers`]); empty for none.
+    pub type_modifiers: &'a [Vec<f64>],
 }
 
 impl<'a> Rows<'a> {
@@ -41,6 +44,7 @@ impl<'a> Rows<'a> {
             scope_rows: &tissue.scope_rows,
             share: None,
             jackknife: None,
+            type_modifiers: &tissue.type_modifiers,
         }
     }
 
@@ -293,12 +297,14 @@ impl<'a> ThresholdFits<'a> {
         opts: &EffectOpts,
         starts: &mut FoldStarts,
     ) -> anyhow::Result<Self> {
-        let modifiers: Vec<Vec<f64>> = levels.iter().map(|c| indicator(c)).collect();
+        let mut modifiers: Vec<Vec<f64>> = levels.iter().map(|c| indicator(c)).collect();
         let ligand_cols = [&exposure.own, &exposure.niche]
             .into_iter()
             .map(|c| standardize(c))
             .collect();
         let receptor_cols = modifiers.iter().map(|c| standardize(c)).collect();
+        // each receiver type's own effect beside competence's
+        modifiers.extend(rows.type_modifiers.iter().cloned());
         let mut fits = Self {
             exposure,
             levels,

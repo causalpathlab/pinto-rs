@@ -693,6 +693,9 @@ fn contact_effect(args: &SrtLrActivityArgs, input: &LraInput, out: &str) -> anyh
             region: input.region.as_deref(),
             plant_region: None,
             plant_link_communities: None,
+            plant_cell_types: None,
+            cell_type_stratum: None,
+            effect_sign_mix: 0.0,
             reference_data: None,
             reference_data_labels: None,
             region_jackknife: args.input.region_jackknife,
@@ -719,8 +722,17 @@ fn contact_effect(args: &SrtLrActivityArgs, input: &LraInput, out: &str) -> anyh
             .map(|(c, n)| (c.as_slice(), n.as_slice())),
         link_community_of_pair: link_community_of_pair.as_deref(),
     };
-    if stratify {
-        crate::lr_activity::ligand_effect::stratified::run_stratified(&inputs).map(drop)
+    let by_cell_type = !one_scope(args) && names_cell_types(contacts.cell_type.as_ref());
+    // a full run's by-cell-type table is its own or none: an older run's
+    // never stands beside it
+    if args.link_community.is_none() && args.shard.is_none() && args.only.is_empty() {
+        crate::util::staging::remove_file_if_present(
+            crate::lr_activity::ligand_effect::cell_type_strata::by_cell_type_path(out),
+        )?;
+    }
+    if stratify || by_cell_type {
+        crate::lr_activity::ligand_effect::stratified::run_strata(&inputs, stratify, by_cell_type)
+            .map(drop)
     } else {
         run(&inputs)
     }
@@ -735,11 +747,28 @@ fn stratifies(args: &SrtLrActivityArgs, input: &LraInput) -> bool {
         .run
         .as_ref()
         .is_some_and(|run| run.meta.outputs.link_community.is_some());
-    let one_scope = args.marginal_only
+    crate::lr_activity::stratifies_by_default(records, one_scope(args))
+}
+
+/// Whether a contact-effect run estimates one scope alone, never stratified:
+/// `--marginal-only`, or a single scope asked (`--link-community`, `--shard`,
+/// `--only`).
+fn one_scope(args: &SrtLrActivityArgs) -> bool {
+    args.marginal_only
         || args.link_community.is_some()
         || args.shard.is_some()
-        || !args.only.is_empty();
-    crate::lr_activity::stratifies_by_default(records, one_scope)
+        || !args.only.is_empty()
+}
+
+/// Whether the run's cell types (codes and names) name one type or more, so
+/// a stratified run estimates within each
+/// ([`crate::lr_activity::ligand_effect::cell_type_strata`]).
+fn names_cell_types<C>(cell_type: Option<&(C, Vec<Box<str>>)>) -> bool {
+    cell_type.is_some_and(|(_, names)| {
+        names
+            .iter()
+            .any(|n| &**n != crate::lr_activity::input::UNASSIGNED)
+    })
 }
 
 /// Whether output prefixes `a` and `b`, their folders made, name the same
@@ -801,10 +830,23 @@ pub fn fit_lra_simulate(args: &LraSimulateArgs) -> anyhow::Result<()> {
         }
     }
     let contacts = load_contacts(&input)?;
-    let link_community_of_pair = args
-        .causal_link_communities
-        .map(|_| crate::lr_activity::input::link_community_of_contacts(&input, &contacts))
-        .transpose()?;
+    // planted through link communities, they must be read; planted in cell
+    // types, each run is also read on them when the run has them, as
+    // stratified `lra` would
+    let records = input
+        .run
+        .as_ref()
+        .is_some_and(|run| run.meta.outputs.link_community.is_some());
+    let read_too = args.causal_cell_types.is_some() && records;
+    let link_community_of_pair = match (args.causal_link_communities, read_too) {
+        (Some(_), _) => Some(crate::lr_activity::input::link_community_of_contacts(
+            &input, &contacts,
+        )?),
+        (None, true) => crate::lr_activity::input::link_community_of_contacts(&input, &contacts)
+            .map_err(|e| log::warn!("Not reading link communities: {e:#}"))
+            .ok(),
+        (None, false) => None,
+    };
     // A single scenario writes its own sidecar and records nothing in a
     // manifest, so it is handed none.
     let manifest = match single {
@@ -834,6 +876,9 @@ pub fn fit_lra_simulate(args: &LraSimulateArgs) -> anyhow::Result<()> {
                     read_cap: args.read_link_communities,
                 }
             }),
+            plant_cell_types: args.causal_cell_types.map(|m| m as usize),
+            cell_type_stratum: None,
+            effect_sign_mix: args.effect_sign_mix,
             reference_data: args.reference_data.as_deref(),
             reference_data_labels: args.reference_data_labels.as_deref(),
             region_jackknife: args.input.region_jackknife,

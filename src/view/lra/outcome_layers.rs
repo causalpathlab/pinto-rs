@@ -170,9 +170,11 @@ impl OutcomeLayers {
             _ => format!("effect Y(1) − Y(0), {by}"),
         };
         // a community table's map is its links' alone: said in the title
-        let through = r
-            .link_community
-            .map_or_else(String::new, |k| format!(", link community {k}"));
+        let through = match (&r.link_community, &r.cell_type_stratum) {
+            (Some(k), _) => format!(", link community {k}"),
+            (None, Some(s)) => format!(", {}", s.label()),
+            (None, None) => String::new(),
+        };
         let label = format!(
             "{pair} {what}{through}, τ {}",
             significant(r.threshold as f32, 3)

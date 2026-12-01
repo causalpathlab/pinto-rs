@@ -278,16 +278,24 @@ pub struct SrtLrActivityArgs {
     #[arg(
         long,
         conflicts_with = "link_community",
-        help = "Estimate on the whole tissue alone, not also through each link community",
+        help = "Estimate on the whole tissue alone, not also by link community and cell type",
         long_help = "Estimate on the whole tissue alone. By default a contact-effect run\n\
-                     whose --from run has link communities estimates on the whole tissue,\n\
-                     then through each link community in turn, as --link-community K would:\n\
-                     the contacts read once, each part's tables written and recorded as its\n\
-                     own run's, a community with fewer than --min-receivers receivers left out\n\
-                     (the log says which), all collected into\n\
-                     {out}.lra.by-link-community.parquet with a link_community column (`all`\n\
-                     for the whole tissue), as `pinto lra merge` collects them. A run on data\n\
-                     files, on a run without link communities, or with --link-community,\n\
+                     estimates on the whole tissue, then stratified by what its input has,\n\
+                     each stratum fitted on its own, its tables written and recorded as its\n\
+                     own run's, one with fewer than --min-receivers receivers left out (the\n\
+                     log says which):\n\
+                     - link communities, when its --from run has them: through each in turn,\n\
+                       as --link-community K would, collected into\n\
+                       {out}.lra.by-link-community.parquet with a link_community column\n\
+                       (`all` for the whole tissue), as `pinto lra merge` collects them;\n\
+                     - cell types, when they are named (--cell-types, or the --from run's\n\
+                       lupin round): within each receiving type (its cells the receivers,\n\
+                       their dose through every contact) and each sending -> receiving type\n\
+                       pair with a contact (the receiving type's cells touching the sending\n\
+                       type, their dose through those contacts alone), every estimator its\n\
+                       own with its SE, collected into {out}.lra.by-cell-type.parquet with\n\
+                       sender_type and receiver_type columns (`*`: any).\n\
+                     Both, side by side, when the input has both. A run with --link-community,\n\
                      --shard or --only estimates the one scope it names."
     )]
     pub marginal_only: bool,
@@ -296,9 +304,8 @@ pub struct SrtLrActivityArgs {
         long,
         value_name = "N",
         default_value_t = crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS,
-        conflicts_with = "marginal_only",
         hide = true,
-        help = "Fewest receivers of a link community to fit it",
+        help = "Fewest receivers of a link community or cell-type stratum to fit it",
         long_help = "Fewest receivers of a link community (cells with at least one link\n\
                      in it) to fit it: --link-community refuses a smaller one with a\n\
                      message, a stratified run leaves it out. Each receiver\n\
@@ -419,6 +426,11 @@ pub enum ReferenceSpecies {
 // * lra-simulate
 
 #[derive(Parser, Debug, Clone)]
+#[command(group(
+    clap::ArgGroup::new("planted_groups")
+        .args(["causal_link_communities", "causal_cell_types"])
+        .multiple(false)
+))]
 pub struct LraSimulateArgs {
     #[command(flatten)]
     pub input: LraInputArgs,
@@ -486,13 +498,12 @@ pub struct LraSimulateArgs {
 
                      field and noise share the unit variance. Each run is read on the whole
 
-                     tissue and on every community as `pinto lra --link-community` reads
-
-                     them, against the truth of its own arms, into
-
-                     {out}.lra-simulate.link-communities.parquet: power on the causal
-
-                     communities, type I error or what reaches the others elsewhere."
+                     tissue and on every community as stratified `pinto lra` reads them,\n\
+                     and on every receiver cell type too when the input names them, each\n\
+                     against the truth of its own arms, into\n\
+                     {out}.lra-simulate.link-communities.parquet (and .by-cell-type.parquet):\n\
+                     power on the causal communities, what reaches a group some of whose\n\
+                     receivers respond, type I error on those none of whose do."
     )]
     pub causal_link_communities: Option<u32>,
 
@@ -527,12 +538,48 @@ pub struct LraSimulateArgs {
         long,
         value_name = "N",
         default_value_t = crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS,
-        requires = "causal_link_communities",
+        requires = "planted_groups",
         hide = true,
-        help = "Fewest receivers of a link community to plant through or read it (with \
-                --causal-link-communities)"
+        help = "Fewest receivers of a link community or cell type to plant in or read it \
+                (with --causal-link-communities or --causal-cell-types)"
     )]
     pub min_receivers: usize,
+
+    #[arg(
+        long,
+        value_name = "M",
+        conflicts_with_all = ["plant_region", "causal_link_communities"],
+        value_parser = clap::value_parser!(u32).range(1..),
+        help = "Plant each pair's effect in 1 to M receiver cell types",
+        long_help = "Plant each pair's effect in 1 to M receiver cell types, drawn per run\n\
+                     among the named types (--cell-types, else the --from run's lupin round)\n\
+                     with --min-receivers receivers: a causal type's receivers respond to\n\
+                     their dose through every contact, its effect standardized among them.\n\
+                     Every run is read on every type within its stratum,\n\
+                     as stratified `pinto lra` fits it (its cells with a contact alone fitted),\n\
+                     and on every link community too when the --from run has them, each\n\
+                     against the truth of its own arms, into\n\
+                     {out}.lra-simulate.by-cell-type.parquet (and .link-communities.parquet):\n\
+                     power on the causal types, what reaches a group some of whose\n\
+                     receivers respond, type I error on those none of whose do."
+    )]
+    pub causal_cell_types: Option<u32>,
+
+    #[arg(
+        long,
+        value_name = "SHARE",
+        default_value_t = 0.0,
+        requires = "planted_groups",
+        help = "Share of the causal groups where the planted effect is negative",
+        long_help = "Share, in [0, 1], of the causal groups (cell types or link communities)\n\
+                     where the planted effect is negative: each draws its effect's sign per\n\
+                     run, negative with this probability, recorded in each read's `sign`.\n\
+                     This is the effect's sign per group, not the program genes' signs (their\n\
+                     weights). 0.5 plants a heterogeneous effect that shows as a sign split\n\
+                     by group. Needs --causal-cell-types or --causal-link-communities.",
+        value_parser = parse_share
+    )]
+    pub effect_sign_mix: f64,
 
     #[arg(
         long,
@@ -758,4 +805,14 @@ pub struct LraLinkCommunitiesArgs {
         help = "Fewest receivers for --link-community to fit a community (the `fitted` column)"
     )]
     pub min_receivers: usize,
+}
+
+/// A share in [0, 1].
+fn parse_share(s: &str) -> Result<f64, String> {
+    let v: f64 = s.parse().map_err(|e| format!("{s}: {e}"))?;
+    if (0.0..=1.0).contains(&v) {
+        Ok(v)
+    } else {
+        Err(format!("{s}: a share, in [0, 1]"))
+    }
 }

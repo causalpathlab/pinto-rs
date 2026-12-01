@@ -291,10 +291,30 @@ impl RunFrame {
             .map(|k| anyhow::Ok((k, link_community_of_contacts(&input, &run)?)))
             .transpose()?;
         let frame = Self::build(run, (gene_names, index), &excluded)?;
-        match community {
-            Some((k, of_pair)) => frame.in_link_community(k, &of_pair),
-            None => Ok(frame),
+        match (community, options.cell_type_stratum.as_ref()) {
+            (Some((k, of_pair)), _) => frame.in_link_community(k, &of_pair),
+            (None, Some(stratum)) => frame.in_cell_type_stratum(stratum),
+            (None, None) => Ok(frame),
         }
+    }
+
+    /// These receivers within the cell-type stratum `stratum`, as a table
+    /// of it was fitted ([`super::cell_type_strata::TypedRows::scope`]).
+    pub fn in_cell_type_stratum(
+        mut self,
+        stratum: &crate::util::metadata::CellTypeStratumNames,
+    ) -> anyhow::Result<Self> {
+        let (codes, names) = self.run.cell_type.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("{}: the run's cell types are not there", stratum.label())
+        })?;
+        let on_rows: Vec<u32> = self.cell.iter().map(|&c| codes[c]).collect();
+        let rows = super::cell_type_strata::TypedRows {
+            codes: &on_rows,
+            names,
+            contacts: &self.contacts,
+        };
+        self.community = Some(rows.scope_named(stratum)?);
+        Ok(self)
     }
 
     /// These receivers under `--link-community link_community`, each

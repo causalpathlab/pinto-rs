@@ -169,6 +169,30 @@ pub struct LraOptions {
     /// marginal run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_community: Option<i64>,
+    /// The cell-type stratum the table was fitted within, when the run
+    /// stratified by cell type; `None` for any other table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_type_stratum: Option<CellTypeStratumNames>,
+}
+
+/// A cell-type stratum by its types' names: the sending type (`*`, any)
+/// and the receiving one, as the by-cell-type table's `sender_type` and
+/// `receiver_type` name it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct CellTypeStratumNames {
+    pub sender_type: String,
+    pub receiver_type: String,
+}
+
+impl CellTypeStratumNames {
+    /// `cell types A -> B` (`any` for the sender `*`), as the viewer names it.
+    pub fn label(&self) -> String {
+        let sender = match self.sender_type.as_str() {
+            "*" => "any",
+            s => s,
+        };
+        format!("cell types {sender} -> {}", self.receiver_type)
+    }
 }
 
 /// A list of names as one comma-separated string, so a long one is one
@@ -222,6 +246,7 @@ impl Default for LraOptions {
             marginal_permutations: None,
             null_permutations: None,
             link_community: None,
+            cell_type_stratum: None,
         }
     }
 }

@@ -555,9 +555,13 @@ fn spatial(
     )
 }
 
-/// The co-expression log odds over the contacts inside the scope, both
-/// orientations: the Jeffreys log odds ratio of ligand detected in the sender
-/// and receptor detected in the receiver, and its SE.
+/// The co-expression log odds of the scope's receivers (`inside`) with
+/// their senders, read as their exposure is: through the contacts it is
+/// summed over ([`Tissue::exposure_contacts`]: every contact, or a link
+/// community's or cell-type stratum's own), one oriented instance per
+/// receiver and sender (every contact, both ways, over the whole tissue).
+/// The Jeffreys log odds ratio of ligand detected in the sender and
+/// receptor detected in the receiver, and its SE.
 pub fn coexpression(
     tissue: &Tissue,
     ligand_counts: &[f64],
@@ -565,19 +569,14 @@ pub fn coexpression(
     inside: &[bool],
 ) -> (f64, f64) {
     let (mut n, mut n11, mut nl, mut nr) = (0usize, 0usize, 0usize, 0usize);
-    for (i, adj) in tissue.contacts.adj.iter().enumerate() {
-        if !inside[i] {
+    for (j, adj) in tissue.exposure_contacts().adj.iter().enumerate() {
+        if !inside[j] {
             continue;
         }
-        let l = ligand_counts[i] > 0.0;
-        for &j in adj {
-            let j = j as usize;
-            if !inside[j] {
-                continue;
-            }
-            // Each contact is visited from both ends: one oriented instance
-            // per visit, sender i, receiver j.
-            let r = receptor_counts[j] > 0.0;
+        let r = receptor_counts[j] > 0.0;
+        for &i in adj {
+            // sender i, receiver j
+            let l = ligand_counts[i as usize] > 0.0;
             n += 1;
             nl += l as usize;
             nr += r as usize;
