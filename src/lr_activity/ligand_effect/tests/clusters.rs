@@ -74,49 +74,6 @@ fn jackknife_se_by_hand() {
     assert!(jackknife_se(&[1.0, f64::NAN]).is_nan());
 }
 
-/// A replicate fold started from the full fit's factor less the left-out
-/// rows reaches the fresh fit's optimum on the rows kept.
-#[test]
-fn a_downdated_start_reaches_the_fresh_optimum() {
-    use crate::lr_activity::ligand_effect::crossfit::LEFT_OUT;
-    use crate::lr_activity::ligand_effect::regression::{logistic_base, logistic_from};
-    let mut rng = SmallRng::seed_from_u64(9);
-    let n = 400;
-    let x = nalgebra::DMatrix::<f32>::from_fn(n, 4, |_, j| {
-        if j == 0 {
-            1.0
-        } else {
-            let e: f64 = StandardNormal.sample(&mut rng);
-            e as f32
-        }
-    });
-    let t: Vec<f64> = (0..n)
-        .map(|i| {
-            let eta = 0.8 * x[(i, 1)] as f64 - 0.5 * x[(i, 2)] as f64;
-            let u: f64 = StandardNormal.sample(&mut rng);
-            ((eta + u) > 0.0) as u8 as f64
-        })
-        .collect();
-    let rows: Vec<usize> = (0..n).collect();
-    let full = logistic_base(&x, 4, &[], &t, &rows, 1.0, None).unwrap();
-    let mut fold = vec![0u8; n];
-    for f in fold.iter_mut().take(60).skip(20) {
-        *f = LEFT_OUT;
-    }
-    let start = full.leaving_out(&fold, &x, 4, &[]).expect("a replicate");
-    let kept: Vec<usize> = (0..n).filter(|&i| fold[i] != LEFT_OUT).collect();
-    let from = logistic_from(&x, 4, &[], &t, 1.0, Some(&full.beta), start).unwrap();
-    let fresh = logistic_base(&x, 4, &[], &t, &kept, 1.0, None).unwrap();
-    assert!(
-        (&from.beta - &fresh.beta).amax() < 1e-6,
-        "{} vs {}",
-        from.beta,
-        fresh.beta
-    );
-    // Nothing left out: not a replicate.
-    assert!(full.leaving_out(&vec![0u8; n], &x, 4, &[]).is_none());
-}
-
 /// Worked by hand. Ten tiles with sums 4, 1, 1, 1, 1, 1, 1, 1, 1, 1:
 /// Σ s² = 16 + 9 = 25, Σ s⁴ = 256 + 9 = 265, so C_eff = 3 · 625 / 265
 /// = 7.0755 and the t reference has 6.0755 degrees of freedom, where the

@@ -1,7 +1,6 @@
 //! How many pairs run at once, from the memory each needs and what the machine
 //! has, and runs them under that bound.
 
-use super::overlap::NuisanceOpts;
 use super::tissue::Tissue;
 
 use crate::util::memory::Budget;
@@ -14,13 +13,14 @@ pub(super) fn pair_memory_budget(set: Option<usize>) -> usize {
     Budget::measured(set).bytes()
 }
 
-/// Bytes of `rows` rows of a propensity fit ([`super::regression::logistic_base`]) on
-/// `p` confounders: those and the pair's own columns.
+/// Bytes of `rows` rows of a propensity fit's columns
+/// ([`super::coordinate_descent`], f32) on `p` confounders: those and the
+/// pair's own columns.
 fn propensity_bytes(rows: usize, p: usize) -> usize {
-    rows * (p + 8) * std::mem::size_of::<super::regression::LogisticRow>()
+    rows * (p + 8) * std::mem::size_of::<f32>()
 }
 
-/// Propensities a threshold keeps for its bordered refits: the main and
+/// Propensities a threshold keeps for the refits that add columns to them: the main and
 /// each adjustment step's ([`super::fits::ThresholdFits`]).
 const PROPENSITIES_KEPT: usize = 1 + super::tissue::STEP_NAMES.len();
 
@@ -33,25 +33,23 @@ const SHARED_BASES: usize =
 /// Memory held beside the data: `vectors` receiver-length vectors, a
 /// propensity's rows ([`super::regression::logistic_base`]) for every fold,
 /// since its folds are fitted side by side, and `kept` propensities, each
-/// with its propensity vector and per fold its Hessian factor, weights and
-/// rows.
-fn held(vectors: usize, kept: usize, tissue: &Tissue, nuisance: &NuisanceOpts) -> usize {
+/// with its propensity vector and per fold its solution and rows.
+fn held(vectors: usize, kept: usize, tissue: &Tissue) -> usize {
     let (n, p, k) = (tissue.n(), tissue.design.p(), tissue.cf.k);
-    let rows = n.min(nuisance.max_propensity_rows);
-    let propensity = (n + k * (p * p + 2 * rows)) * 8;
-    n * 8 * vectors + k * propensity_bytes(rows, p) + kept * propensity
+    let propensity = (n + k * (p + n)) * 8;
+    n * 8 * vectors + k * propensity_bytes(n, p) + kept * propensity
 }
 
 /// Memory one live pair (or benchmark scenario) fitting its own
 /// propensities holds ([`held`]).
-pub(super) fn pair_memory(vectors: usize, tissue: &Tissue, nuisance: &NuisanceOpts) -> usize {
-    held(vectors, PROPENSITIES_KEPT, tissue, nuisance)
+pub(super) fn pair_memory(vectors: usize, tissue: &Tissue) -> usize {
+    held(vectors, PROPENSITIES_KEPT, tissue)
 }
 
 /// Memory one live ligand holds: its live pair, whose propensities are its
 /// ligand's shared bases, and those bases ([`held`]).
-pub(super) fn ligand_memory(vectors: usize, tissue: &Tissue, nuisance: &NuisanceOpts) -> usize {
-    held(vectors, SHARED_BASES, tissue, nuisance)
+pub(super) fn ligand_memory(vectors: usize, tissue: &Tissue) -> usize {
+    held(vectors, SHARED_BASES, tissue)
 }
 
 /// A propensity fit's rows, in bytes, that stay in a core's share of the
@@ -64,14 +62,8 @@ const FITS_IN_CACHE: usize = 4 << 20;
 /// steps ([`run_bounded`]). Fits slow each other down past that: more of them
 /// at once take longer in all. `budget` is the bytes the budget variable
 /// sets, if any ([`pair_memory_budget`]).
-pub(super) fn pair_workers(
-    per_pair: usize,
-    tissue: &Tissue,
-    nuisance: &NuisanceOpts,
-    budget: Option<usize>,
-) -> usize {
-    let rows = tissue.n().min(nuisance.max_propensity_rows);
-    let fit_bytes = propensity_bytes(rows, tissue.design.p());
+pub(super) fn pair_workers(per_pair: usize, tissue: &Tissue, budget: Option<usize>) -> usize {
+    let fit_bytes = propensity_bytes(tissue.n(), tissue.design.p());
     workers_within(
         pair_memory_budget(budget),
         per_pair,

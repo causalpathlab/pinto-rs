@@ -177,7 +177,7 @@ pub fn over_thresholds(
 
 /// The thresholds to fit: the headline first; a curve threshold equal to it is
 /// read off its fits.
-fn threshold_grid(ex: &Exposure, taus: &[(f64, f64)]) -> Vec<f64> {
+pub(super) fn threshold_grid(ex: &Exposure, taus: &[(f64, f64)]) -> Vec<f64> {
     let mut grid: Vec<f64> = vec![ex.tau];
     grid.extend(taus.iter().map(|t| t.0).filter(|&t| t != ex.tau));
     grid

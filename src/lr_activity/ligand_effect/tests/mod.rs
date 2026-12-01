@@ -1,6 +1,7 @@
 mod adjustment;
 mod averaging;
 mod baselines;
+mod batched_propensity;
 mod benchmark;
 mod cell_type_strata;
 mod clusters;

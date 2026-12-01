@@ -32,13 +32,8 @@
 //! the full Grams less the tile's ([`super::crossfit::Design::leaving_out`]),
 //! and each fold's logistic propensity starts from the full fit's solution,
 //! which differs from the replicate's by one tile's worth of data, so its
-//! Newton steps converge in a few. This is the approximate leave-out of
-//! Giordano, Stephenson, Liu, Jordan & Broderick (2019, "A Swiss army
-//! infinitesimal jackknife", AISTATS, PMLR 89:1139) and Rad & Maleki (2020,
-//! "A scalable estimate of the out-of-sample prediction error via
-//! approximate leave-one-out cross-validation", J R Stat Soc B 82:965),
-//! one Newton step from the full solution, iterated to the replicate's
-//! optimum: the problem is strictly convex, so the start changes the steps,
+//! coordinate-descent cycles ([`super::coordinate_descent`]) converge in a
+//! few: the problem is strictly convex, so the start changes the cycles,
 //! not the answer.
 
 use super::effects::{complement, ScopeEffects, Sensitivity};

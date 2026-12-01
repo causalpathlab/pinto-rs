@@ -88,6 +88,7 @@
 mod association;
 mod averaging;
 mod baselines;
+mod batched_propensity;
 pub mod cell_type_strata;
 mod confounders;
 mod contacts;
@@ -103,6 +104,7 @@ pub mod frame;
 mod genes;
 pub mod inference;
 mod jackknife;
+mod ligand_propensities;
 #[cfg(feature = "view")]
 pub mod link_cell_types;
 pub mod link_community_scope;

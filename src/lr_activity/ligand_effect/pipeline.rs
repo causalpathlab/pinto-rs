@@ -5,6 +5,7 @@ use super::effects::Sensitivity;
 use super::estimate::{estimate_pair_shared, PairData};
 use super::fits::LigandShare;
 use super::genes::GeneStore;
+use super::ligand_propensities::ligand_shares;
 use super::memory::{ligand_memory, pair_memory, pair_workers, run_bounded};
 use super::null_draws::NullRow;
 use super::options::EffectOpts;
@@ -226,10 +227,7 @@ fn effect_opts(seed: u64, region_jackknife: RegionJackknife, abf_prior_scale: f6
         seed,
         competences: &options::COMPETENCE_GRID,
         curve: true,
-        nuisance: NuisanceOpts {
-            seed,
-            ..NuisanceOpts::default()
-        },
+        nuisance: NuisanceOpts::default(),
         min_arm: k.min_arm,
         min_ess: k.min_ess,
         fit_thin: false,
@@ -361,18 +359,20 @@ pub(super) fn record(
 }
 
 /// How many ligands to estimate at once, each its pairs one after another.
-/// A live pair holds a few dozen receiver-length vectors and its propensity
-/// design, and its ligand the shared base propensities, which bounds how many
-/// run at once ([`super::memory::pair_workers`]). Beside the pair's own
-/// vectors, a threshold's fits ([`super::fits::ThresholdFits`]) hold per competence
-/// threshold an effect modifier and a pair column, and own ligand, niche and
-/// the main and three step propensities.
+/// A live pair holds a few dozen receiver-length vectors, and its ligand the
+/// propensities fitted beforehand ([`super::ligand_propensities`]), which
+/// bounds how many run at once ([`super::memory::pair_workers`]): a pair's
+/// passes over the rows are memory-bound, and more of them at once slow
+/// each other down. Beside the pair's own vectors, a threshold's fits
+/// ([`super::fits::ThresholdFits`]) hold per competence threshold an effect
+/// modifier and a pair column, and own ligand, niche and the main and three
+/// step propensities.
 fn ligands_at_once(prep: &Prepared, ligands: usize) -> usize {
     let (tissue, eopts) = (&prep.tissue, &prep.eopts);
     let nc = eopts.competences.len();
     let threshold_fits = 2 * nc + 2 + 1 + 3;
-    let per_ligand = ligand_memory(34 + threshold_fits, tissue, &eopts.nuisance);
-    pair_workers(per_ligand, tissue, &eopts.nuisance, prep.memory_budget).min(ligands)
+    let per_ligand = ligand_memory(34 + threshold_fits, tissue);
+    pair_workers(per_ligand, tissue, prep.memory_budget).min(ligands)
 }
 
 /// The pairs grouped by ligand (its genes, so a complex is one ligand), each
@@ -402,9 +402,16 @@ fn estimate_one(
     })
 }
 
-/// Each pair's rows, in pair order. The pairs of one ligand run one after
-/// another on one worker and share its base propensities
-/// ([`LigandShare`]); ligands run side by side.
+/// Each pair's rows, in pair order. The ligands go in chunks of
+/// [`LIGANDS_TOGETHER`]: every propensity a chunk's pairs will read is
+/// fitted first, all ligands together ([`super::ligand_propensities`]), then
+/// the pairs run, one ligand's after another on one worker, ligands side by
+/// side.
+/// Ligands whose propensities are fitted in one batched solve, before their
+/// pairs run: enough for large matrix products, few enough that their
+/// fitted probabilities (one receiver-length vector per threshold) stay small.
+const LIGANDS_TOGETHER: usize = 48;
+
 fn estimate_pairs(prep: &Prepared) -> Vec<Vec<rows::EffectRow>> {
     let pb = Progress::new(prep.pairs.len(), "ligand-receptor pairs");
     // Largest first, so a ligand with many pairs does not start last and
@@ -416,18 +423,28 @@ fn estimate_pairs(prep: &Prepared) -> Vec<Vec<rows::EffectRow>> {
         info!(target: LOG_TARGET, "Estimating up to {concurrent} ligands at a time");
     }
     let t_pairs = std::time::Instant::now();
-    let mut by_pair = run_bounded(&groups, concurrent, |group: &Vec<usize>| {
-        let share = LigandShare::default();
-        group
-            .iter()
-            .map(|&k| {
-                let p = &prep.pairs[k];
-                let out = estimate_one(prep, p, &prep.ligand_counts(p), &share, Sensitivity::ALL);
-                pb.inc();
-                (k, out)
-            })
-            .collect()
-    });
+    let mut by_pair = Vec::with_capacity(prep.pairs.len());
+    for chunk in groups.chunks(LIGANDS_TOGETHER) {
+        let chunk: Vec<&Vec<usize>> = chunk.iter().collect();
+        let shares = ligand_shares(prep, &chunk, Sensitivity::ALL).unwrap_or_else(|e| {
+            // Each pair then fits what it reads on first use.
+            warn!(target: LOG_TARGET, "fitting the ligands' propensities together: {e}");
+            chunk.iter().map(|_| LigandShare::default()).collect()
+        });
+        let work: Vec<(&Vec<usize>, &LigandShare)> = chunk.into_iter().zip(&shares).collect();
+        by_pair.extend(run_bounded(&work, concurrent, |(group, share)| {
+            group
+                .iter()
+                .map(|&k| {
+                    let p = &prep.pairs[k];
+                    let out =
+                        estimate_one(prep, p, &prep.ligand_counts(p), share, Sensitivity::ALL);
+                    pb.inc();
+                    (k, out)
+                })
+                .collect()
+        }));
+    }
     by_pair.sort_by_key(|(k, _)| *k);
     let rows: Vec<Vec<rows::EffectRow>> = by_pair.into_iter().map(|(_, r)| r).collect();
     pb.finish();
@@ -1118,8 +1135,8 @@ impl Benchmark<'_> {
         let factors = self.reference_data.map_or(0, |r| r.copula_rank());
         // a planted link community's reads run after the whole tissue's fit
         // has let go of its buffers, each on fewer receivers: no more at once
-        let per_run = pair_memory(50 + factors, tissue, &eopts.nuisance);
-        let concurrent = pair_workers(per_run, tissue, &eopts.nuisance, prep.memory_budget);
+        let per_run = pair_memory(50 + factors, tissue);
+        let concurrent = pair_workers(per_run, tissue, prep.memory_budget);
         run_bounded(scenarios, concurrent, |&si| {
             let seed = legume_numeric::matrix::rand_util::mix_seed(
                 self.seed,
