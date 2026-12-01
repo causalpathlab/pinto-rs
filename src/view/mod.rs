@@ -649,7 +649,11 @@ fn summarize(args: &ViewArgs) -> anyhow::Result<()> {
     let t_comm = t.elapsed();
     print_communities(&comm, t_comm);
     if let Some(path) = args.deviation.as_deref() {
-        deviation::print_summary(&deviation::OnMap::open(path, &geom)?, args.donor.as_deref())?;
+        deviation::print_summary(
+            &deviation::OnMap::open(path, &geom)?,
+            args.donor.as_deref(),
+            args.rank_by,
+        )?;
     }
     if let Some(n) = args.markers {
         let rates = run.load_feature_rates(level)?;

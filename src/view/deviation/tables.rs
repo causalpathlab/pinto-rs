@@ -47,6 +47,8 @@ pub struct CellPairs {
     pub mean_matched_distance: Vec<f32>,
     /// Distance to the nearest of them.
     pub nearest_matched_distance: Vec<f32>,
+    /// How many sections each donor's pairs are in.
+    pub sections_of_donor: Vec<usize>,
 }
 
 impl CellPairs {
@@ -133,32 +135,24 @@ fn read_record(path: &str) -> anyhow::Result<Option<Record>> {
     }
 }
 
-/// A gene table as read: a row per (gene, donor[, left-out section]), its
-/// numeric columns row-major.
+/// The gene table as read: a row per (gene, donor), its numeric columns
+/// row-major.
 struct GeneTable {
     gene: Vec<Box<str>>,
     donor: Vec<Box<str>>,
-    left_out_section: Option<Vec<Box<str>>>,
     columns: Vec<Box<str>>,
     values: Vec<f64>,
 }
 
 impl GeneTable {
-    fn read(path: &str, refits: bool) -> anyhow::Result<Self> {
+    fn read(path: &str) -> anyhow::Result<Self> {
         let numbers = ParquetReader::new(path, Some(0), None, None)?;
-        let wanted: &[&str] = if refits {
-            &["donor", "left_out_section"]
-        } else {
-            &["donor"]
-        };
-        let mut strings = read_parquet_string_columns_by_name(path, wanted)?.into_iter();
-        let donor = strings.next().unwrap_or_default();
-        let left_out_section = strings.next();
+        let donor = read_parquet_string_columns_by_name(path, &["donor"])?
+            .into_iter()
+            .next()
+            .unwrap_or_default();
         anyhow::ensure!(
-            donor.len() == numbers.row_names.len()
-                && left_out_section
-                    .as_ref()
-                    .is_none_or(|s| s.len() == donor.len()),
+            donor.len() == numbers.row_names.len(),
             "{path}: {} donors for {} rows",
             donor.len(),
             numbers.row_names.len()
@@ -166,7 +160,6 @@ impl GeneTable {
         Ok(Self {
             gene: numbers.row_names,
             donor,
-            left_out_section,
             columns: numbers.column_names,
             values: numbers.row_major_data,
         })
@@ -187,7 +180,7 @@ impl DonorDeviation {
         }
         let stage1_run = read_record(&record)?.and_then(|r| r.stage1_run);
 
-        let full = GeneTable::read(&genes, false)?;
+        let full = GeneTable::read(&genes)?;
         anyhow::ensure!(
             full.columns.first().map(AsRef::as_ref) == Some("intercept"),
             "{genes}: no intercept column"
@@ -236,7 +229,7 @@ impl DonorDeviation {
     }
 
     /// The jackknife refits, read once; none when the table is not there
-    /// or cannot be read (the log says why), so no gain fades.
+    /// or cannot be read (the log says why), so every z is NaN.
     fn refits(&self) -> &Refits {
         self.refits.get_or_init(|| {
             if !Path::new(&self.refits_path).is_file() {
@@ -249,33 +242,47 @@ impl DonorDeviation {
         })
     }
 
-    /// The jackknife refits, each placed by (gene, donor, section).
+    /// The jackknife refits, each placed by (gene, donor, section): read
+    /// column-wise, a record batch at a time, its names borrowed (a refit
+    /// table holds genes × donors × sections rows).
     fn read_refits(&self) -> anyhow::Result<Refits> {
-        let path = &self.refits_path;
-        let t = GeneTable::read(path, true)?;
-        anyhow::ensure!(
-            t.columns == self.columns,
-            "its coefficients are not those of the full fits"
-        );
-        let left_out = t.left_out_section.unwrap_or_default();
+        use crate::util::parquet_io::{label_column, numeric, read_named_columns};
+        let mut names = vec!["gene", "donor", "left_out_section"];
+        names.extend(self.columns.iter().map(|c| &**c));
+        let columns = read_named_columns(Path::new(&self.refits_path), &names)?;
+        let batches = columns[0].len();
+        // the sections first, so the refits can be placed
         let (mut section_names, mut section_index) = (Vec::new(), HashMap::new());
-        let at: Vec<usize> = left_out
-            .iter()
-            .map(|s| intern(&mut section_names, &mut section_index, s))
-            .collect();
+        let mut section_of_row = Vec::new();
+        for b in 0..batches {
+            let sections = label_column(&columns[2][b..=b])?;
+            for i in 0..sections.len() {
+                let s = intern(&mut section_names, &mut section_index, sections.get(i));
+                section_of_row.push(s as u32);
+            }
+        }
         let (w, d_n, s_n) = (self.width, self.donors.len(), section_names.len());
         let mut values = vec![0f32; self.genes.len() * d_n * s_n * w];
-        for (r, ((gene, donor), &s)) in t.gene.iter().zip(&t.donor).zip(&at).enumerate() {
-            let (Some(&g), Some(&d)) = (self.gene_index.get(gene), self.donor_index.get(donor))
-            else {
-                anyhow::bail!("({gene}, {donor}) is not among the full fits");
-            };
-            let row = ((g * d_n + d) * s_n + s) * w;
-            for (c, &v) in values[row..row + w]
-                .iter_mut()
-                .zip(&t.values[r * w..(r + 1) * w])
-            {
-                *c = v as f32;
+        let mut row = 0;
+        for b in 0..batches {
+            let (genes, donors) = (
+                label_column(&columns[0][b..=b])?,
+                label_column(&columns[1][b..=b])?,
+            );
+            let coefficients = (3..names.len())
+                .map(|k| numeric(&columns[k][b..=b], |x| x as f32))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            for i in 0..genes.len() {
+                let (gene, donor) = (genes.get(i), donors.get(i));
+                let (Some(&g), Some(&d)) = (self.gene_index.get(gene), self.donor_index.get(donor))
+                else {
+                    anyhow::bail!("({gene}, {donor}) is not among the full fits");
+                };
+                let at = ((g * d_n + d) * s_n + section_of_row[row] as usize) * w;
+                for (k, c) in coefficients.iter().enumerate() {
+                    values[at + k] = c[i];
+                }
+                row += 1;
             }
         }
         Ok(Refits {
@@ -305,6 +312,15 @@ impl DonorDeviation {
         self.refits().sections >= 2
     }
 
+    /// The donors whose pairs are in one section alone, with no others:
+    /// leaving out that section leaves such a donor no pairs.
+    pub fn donors_in_one_section(&self) -> Vec<&str> {
+        (0..self.donors.len())
+            .filter(|&d| self.pairs.sections_of_donor[d] == 1)
+            .map(|d| &*self.donors[d])
+            .collect()
+    }
+
     pub fn width(&self) -> usize {
         self.width
     }
@@ -327,10 +343,17 @@ impl DonorDeviation {
     }
 
     /// Donor `d`'s deviation for `gene` at `x`: its log gain and jackknife
-    /// z, the standard error over the section refits ([`jackknife_se`]).
+    /// z, the standard error over the section refits
+    /// ([`crate::util::common::jackknife_se`]); NaN without refits.
     pub fn gain(&self, gene: usize, d: usize, x: &[f32]) -> Gain {
         let log_gain = self.log_gain(gene, d, x);
         let Refits { sections, values } = self.refits();
+        if *sections < 2 {
+            return Gain {
+                log_gain,
+                z: f32::NAN,
+            };
+        }
         let w = self.width;
         let row = (gene * self.donors.len() + d) * sections * w;
         let replicates: Vec<f64> = values[row..row + sections * w]
@@ -383,10 +406,14 @@ fn read_pairs(
         .iter()
         .map(|a| column(a))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let [right, donor_names, community_names_of_pair] = <[Vec<Box<str>>; 3]>::try_from(
-        read_parquet_string_columns_by_name(path, &["right_cell", "donor", "community"])?,
-    )
-    .map_err(|_| anyhow::anyhow!("{path}: no right_cell, donor or community column"))?;
+    let [right, donor_names, community_names_of_pair, section_names] =
+        <[Vec<Box<str>>; 4]>::try_from(read_parquet_string_columns_by_name(
+            path,
+            &["right_cell", "donor", "community", "section"],
+        )?)
+        .map_err(|_| {
+            anyhow::anyhow!("{path}: no right_cell, donor, community or section column")
+        })?;
     let (n, cols) = (table.row_names.len(), table.column_names.len());
     let mut donor = Vec::with_capacity(n);
     let mut coordinates = Vec::with_capacity(n * width);
@@ -402,6 +429,14 @@ fn read_pairs(
         coordinates.extend(at_axis.iter().map(|&j| row[j] as f32));
         mean_matched_distance.push(row[at_distance[0]] as f32);
         nearest_matched_distance.push(row[at_distance[1]] as f32);
+    }
+    // each donor's sections
+    let mut seen: std::collections::HashSet<(u32, &str)> = Default::default();
+    let mut sections_of_donor = vec![0usize; donor_index.len()];
+    for (&d, s) in donor.iter().zip(&section_names) {
+        if seen.insert((d, s)) {
+            sections_of_donor[d as usize] += 1;
+        }
     }
     // a community numbered k is C{k}, as the map names it
     let (mut community_names, mut community_index) = (Vec::new(), HashMap::new());
@@ -426,5 +461,6 @@ fn read_pairs(
         width,
         mean_matched_distance,
         nearest_matched_distance,
+        sections_of_donor,
     })
 }

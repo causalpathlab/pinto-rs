@@ -93,6 +93,8 @@ pub(super) struct Open {
     /// Stage 2 (`pinto apply donor-deviation`), read on the first `view_map`
     /// that names it.
     deviation: Option<Box<super::deviation::OnMap>>,
+    /// What orders stage 2's ranked genes in the reply.
+    rank_by: super::deviation::RankBy,
 }
 
 impl Handler for Tools {
@@ -172,6 +174,8 @@ pub(super) struct MapArgs {
     deviation: Option<String>,
     /// What of stage 2 colours the cells (`--deviation-layer`).
     deviation_layer: Option<String>,
+    /// What orders stage 2's ranked genes in the reply: log-gain or z.
+    rank_by: Option<String>,
     /// The donor whose deviation a gain draws at every pair's state; "" for
     /// each pair's own.
     donor: Option<String>,
@@ -236,6 +240,7 @@ impl Open {
             lra: None,
             pair_drawn: false,
             deviation: None,
+            rank_by: Default::default(),
         })
     }
 

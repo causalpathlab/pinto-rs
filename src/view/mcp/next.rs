@@ -148,6 +148,11 @@ impl Open {
             clip,
             gene,
             deviation: opened,
+            rank_by: a
+                .rank_by
+                .as_deref()
+                .map(|r| value_enum(r, "rank_by"))
+                .transpose()?,
             window: self.window(a)?,
         })
     }
@@ -165,6 +170,9 @@ impl Open {
         (self.source, self.clip) = (n.source, n.clip);
         if let Some(gene) = n.gene {
             self.gene = gene;
+        }
+        if let Some(by) = n.rank_by {
+            self.rank_by = by;
         }
         if let Some(on) = n.deviation {
             self.deviation = Some(on);
@@ -192,5 +200,7 @@ pub(super) struct Next {
     gene: Option<Option<GeneMap>>,
     /// Stage 2 newly opened for the gene map, kept with it.
     deviation: Option<Box<crate::view::deviation::OnMap>>,
+    /// What orders stage 2's ranked genes from now on, when another.
+    rank_by: Option<crate::view::deviation::RankBy>,
     window: Rect,
 }
