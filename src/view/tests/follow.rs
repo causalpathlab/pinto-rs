@@ -15,6 +15,7 @@ fn the_view_followed_is_view_maps_settings() {
         layer: "C3".into(),
         focus: vec!["K3".into()],
         gene: Some("ENSG01_CD74".into()),
+        deviation: None,
         source: crate::view::gene::Source::Expected,
         clip: 95.,
         edges: true,

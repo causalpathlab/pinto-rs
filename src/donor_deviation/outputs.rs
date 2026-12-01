@@ -42,13 +42,17 @@ use legume_numeric::matrix::parquet::{write_named_table, Column};
 /// table, its jackknife replicates and the pair table.
 pub(crate) fn output_paths(out: &str) -> [String; 4] {
     [
-        "donor_deviation.json",
-        "donor_gene_deviation.parquet",
-        "donor_gene_deviation_without_section.parquet",
-        "donor_pair_states.parquet",
+        RECORD_SUFFIX,
+        ".donor_gene_deviation.parquet",
+        ".donor_gene_deviation_without_section.parquet",
+        ".donor_pair_states.parquet",
     ]
-    .map(|end| format!("{out}.{end}"))
+    .map(|end| format!("{out}{end}"))
 }
+
+/// What stage 2's settings record is named by, after its prefix: the file
+/// `pinto view` opens stage 2 by.
+pub(crate) const RECORD_SUFFIX: &str = ".donor_deviation.json";
 
 /// `state_axis_1`, `state_axis_2`, ...: the names of the state axes, shared
 /// by the gene table's coefficients and the pair table's coordinates.

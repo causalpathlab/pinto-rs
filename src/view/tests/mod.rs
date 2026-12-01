@@ -1,5 +1,6 @@
 mod color;
 mod data;
+pub(super) mod deviation;
 mod draft;
 mod fixture;
 mod follow;

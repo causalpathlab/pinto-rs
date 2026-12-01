@@ -236,7 +236,7 @@ impl LraToolArgs {
             return false;
         }
         let records = self.input().run().ok().flatten().is_some_and(|run| {
-            PintoMetadata::read(Path::new(&run)).is_ok_and(|m| m.outputs.link_community.is_some())
+            PintoMetadata::read(Path::new(&run)).is_ok_and(|m| m.link_community().is_some())
         });
         crate::lr_activity::stratifies_by_default(records, one_scope)
     }

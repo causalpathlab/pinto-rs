@@ -90,8 +90,12 @@ pub(super) fn write_still(args: &ViewArgs) -> anyhow::Result<()> {
         point: args.point_size,
         look: args.look(),
     };
-    let gene = match args.gene.as_deref() {
-        Some(feature) => {
+    let gene = match (super::deviation::asked(args), args.gene.as_deref()) {
+        (Some(pick), _) => {
+            let on = super::deviation::OnMap::open(&pick.path, &base.geom)?;
+            Some(on.map(&pick, args.clip, &base.grid, base.geom.n())?)
+        }
+        (None, Some(feature)) => {
             let source = if args.expected {
                 Source::Expected
             } else {
@@ -103,7 +107,7 @@ pub(super) fn write_still(args: &ViewArgs) -> anyhow::Result<()> {
             }
             Some(g)
         }
-        None => None,
+        (None, None) => None,
     };
 
     let t = Instant::now();
@@ -476,6 +480,18 @@ impl Still<'_> {
             if let Some(t) = &p.type_pair {
                 flag("--type-pair", Some(t.clone()));
             }
+            return args;
+        }
+        if let Some((g, pick)) = self.gene.and_then(|g| g.stage2().map(|p| (g, p))) {
+            flag("--deviation", Some(pick.path.clone()));
+            flag("--deviation-layer", Some(pick.layer.name()));
+            if let Some(gene) = &pick.gene {
+                flag("--gene", Some(gene.to_string()));
+            }
+            if let Some(donor) = &pick.donor {
+                flag("--donor", Some(donor.to_string()));
+            }
+            flag("--clip", Some(g.clip.to_string()));
             return args;
         }
         if let Some(g) = self.gene {

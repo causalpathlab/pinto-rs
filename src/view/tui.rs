@@ -11,6 +11,7 @@
 mod actions;
 mod annotate;
 mod browse;
+mod deviation;
 mod draw;
 mod follow;
 mod gallery;
@@ -97,6 +98,9 @@ pub fn run(
     let mut app = App::new(&base, level, args, (gfx, px), session);
     app.shift_enter = session.keyboard_enhanced();
     app.open_rounds(args.round.as_deref().map(PathBuf::from));
+    if let Some(path) = args.deviation.as_deref() {
+        app.open_deviation(path);
+    }
     app.follower = follow.map(follow::Follower::open).transpose()?;
     // From `pinto lra`: its tables, in the pairs layer (as `I` opens it).
     if args.pair_list {
@@ -229,6 +233,8 @@ struct App<'a> {
     markers: Vec<(Box<str>, String, f32)>,
     /// A feature drawn instead of communities, and which source to prefer.
     gene: Option<GeneMap>,
+    /// Stage 2 (`--deviation`), read when named.
+    deviation: Option<Box<super::deviation::OnMap>>,
     source: Source,
     /// Percentile the gene ramp tops out at.
     clip: f32,
@@ -367,6 +373,7 @@ impl<'a> App<'a> {
             shown: None,
             markers: Vec::new(),
             gene: None,
+            deviation: None,
             source: Source::Observed,
             clip: args.clip,
             picked: None,

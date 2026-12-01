@@ -67,6 +67,8 @@ pub struct GeneMap {
     pub label: Option<Box<str>>,
     /// How its values are scaled and coloured ([`GeneMap::on_scale`]).
     pub scale: Scale,
+    /// The stage-2 layer it draws, when it is one ([`super::deviation`]).
+    pub deviation: Option<super::deviation::Pick>,
 }
 
 /// How a feature map's values are scaled and coloured.
@@ -158,6 +160,7 @@ impl GeneMap {
             pyramid,
             label: None,
             scale,
+            deviation: None,
         }
     }
 
@@ -190,6 +193,17 @@ impl GeneMap {
         } else {
             "0".into()
         }
+    }
+
+    /// The run's own feature drawn: `None` when the map is a stage-2 layer,
+    /// whose `feature` names no expression of the run.
+    pub fn expression_feature(&self) -> Option<&str> {
+        self.deviation.is_none().then_some(&*self.feature)
+    }
+
+    /// The stage-2 layer drawn, when the map is one.
+    pub fn stage2(&self) -> Option<&super::deviation::Pick> {
+        self.deviation.as_ref()
     }
 
     /// The same map, its ramp titled `label`.

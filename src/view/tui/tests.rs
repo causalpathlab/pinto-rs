@@ -491,3 +491,51 @@ fn a_switches_the_grids_zoom_keys_to_every_batch_and_back() {
     assert!(app.grid_key(a));
     assert!(!app.grid.all);
 }
+
+/// Stage 2 on screen: `--deviation` draws its positive gain, `d` steps the
+/// layers and back to the groups, `n` the ranked genes' gains, `y` the
+/// donor a gain is drawn in.
+#[test]
+fn d_n_and_y_step_stage_2_s_layers_genes_and_donors() {
+    use super::super::deviation::DeviationLayer;
+    use super::super::tests::lra::lra_run;
+    let dir = tempfile::tempdir().unwrap();
+    let (prefix, _) = lra_run(dir.path());
+    let stage2 = super::super::tests::deviation::write_stage2_on(dir.path(), "d_", 10, false);
+    let args = super::super::tests::view_args(&prefix, &["--deviation", &stage2]);
+    let base = Base::load(&prefix, "auto", Theme::Dark).unwrap();
+    let level = base.level(0, false).unwrap();
+    let session = legume_tui::Session::plain(&crate::tui::TOOL);
+    let gfx = (Gfx::Cells(Glyphs::HalfBlocks, None), (8., 16.));
+    let mut app = App::new(&base, level, &args, gfx, &session);
+    app.open_deviation(&stage2);
+    let key = |c: KeyCode| KeyEvent::new(c, KeyModifiers::NONE);
+    let pick = |app: &App| app.gene.as_ref().and_then(|g| g.deviation.clone());
+
+    assert_eq!(pick(&app).unwrap().layer, DeviationLayer::PositiveGain);
+    app.key(key(KeyCode::Char('d')), None);
+    let p = pick(&app).unwrap();
+    assert_eq!(p.layer, DeviationLayer::Gain);
+    // the gene ranked first: G0, 1 in D0
+    assert_eq!(p.gene.as_deref(), Some("G0"));
+    assert!(app.status.contains("#1 of 2"), "{}", app.status);
+    app.key(key(KeyCode::Char('n')), None);
+    assert_eq!(pick(&app).unwrap().gene.as_deref(), Some("G1"));
+    app.key(key(KeyCode::Char('y')), None);
+    assert_eq!(pick(&app).unwrap().donor.as_deref(), Some("D0"));
+    app.key(key(KeyCode::Char('y')), None);
+    app.key(key(KeyCode::Char('y')), None);
+    assert_eq!(
+        pick(&app).unwrap().donor,
+        None,
+        "after the last, each pair's own"
+    );
+    // p redraws the gain at the other clip, still stage 2
+    app.key(key(KeyCode::Char('p')), None);
+    assert_eq!(pick(&app).unwrap().gene.as_deref(), Some("G1"));
+    // D back past the first layer: the groups
+    for _ in 0..3 {
+        app.key(key(KeyCode::Char('D')), None);
+    }
+    assert!(app.gene.is_none(), "{:?}", pick(&app));
+}

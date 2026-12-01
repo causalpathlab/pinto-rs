@@ -81,11 +81,8 @@ pub fn read_stage1_cell_pairs(run: &Run) -> anyhow::Result<Stage1CellPairs> {
         );
     }
 
-    let community_path = recorded_run_file(
-        run,
-        outputs.link_community.as_deref(),
-        "link_community.parquet",
-    )?;
+    let community_path =
+        recorded_run_file(run, run.meta.link_community(), "link_community.parquet")?;
     let community_cells = read_named_columns(
         std::path::Path::new(&community_path),
         &["left_cell", "right_cell"],

@@ -21,7 +21,9 @@ use serde_json::{json, Value};
 use specs::specs;
 use std::path::Path;
 
+mod deviation;
 mod lra;
+mod next;
 mod specs;
 
 #[cfg(test)]
@@ -88,6 +90,9 @@ pub(super) struct Open {
     pub(super) lra: Option<LraView>,
     /// Whether the map draws the lra pair selected, in place of the groups.
     pair_drawn: bool,
+    /// Stage 2 (`pinto apply donor-deviation`), read on the first `view_map`
+    /// that names it.
+    deviation: Option<Box<super::deviation::OnMap>>,
 }
 
 impl Handler for Tools {
@@ -101,7 +106,7 @@ impl Handler for Tools {
             // One run in memory at a time: a failed open leaves none.
             self.open = None;
             cx.progress(&format!("loading {}", a.prefix));
-            let open = Open::new(&a.prefix, a.level.as_deref())?;
+            let open = Open::open_any(&a.prefix, a.level.as_deref())?;
             let summary = open.summary();
             self.open = Some(open);
             self.publish(cx);
@@ -163,6 +168,13 @@ pub(super) struct MapArgs {
     /// Also the drawn lra pair's links by cell type as a heatmap; this call
     /// only.
     type_heatmap: bool,
+    /// Stage 2 to draw: its prefix or `.donor_deviation.json`; "" for none.
+    deviation: Option<String>,
+    /// What of stage 2 colours the cells (`--deviation-layer`).
+    deviation_layer: Option<String>,
+    /// The donor whose deviation a gain draws at every pair's state; "" for
+    /// each pair's own.
+    donor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -223,6 +235,7 @@ impl Open {
             drawn: None,
             lra: None,
             pair_drawn: false,
+            deviation: None,
         })
     }
 
@@ -283,6 +296,7 @@ impl Open {
                 .map(|f| shown_path(Path::new(&**f)))
                 .collect::<Vec<_>>(),
             "rounds": rounds,
+            "deviation": self.deviation_state(),
         })
     }
 
@@ -315,7 +329,8 @@ impl Open {
             || a.show.is_some()
             || a.layer.is_some()
             || a.focus.is_some()
-            || a.gene.is_some();
+            || a.gene.is_some()
+            || a.asks_deviation();
         // The curve is checked before anything changes: it goes with the
         // pair's map, never with groups drawn instead.
         anyhow::ensure!(
@@ -380,160 +395,6 @@ impl Open {
             out.insert(at, Content::Png(heat.small_png()?));
         }
         Ok(out)
-    }
-
-    /// The view `a` asks for, made in full before any of it is kept: what
-    /// it loads is cached, but a call that fails leaves the view as it was.
-    fn next(&mut self, a: &MapArgs) -> anyhow::Result<Next> {
-        let mut show = a
-            .show
-            .as_deref()
-            .map(|s| value_enum(s, "show"))
-            .transpose()?;
-        let mut round = None;
-        if let Some(path) = &a.round {
-            let path = Path::new(path);
-            if !self
-                .round
-                .as_ref()
-                .is_some_and(|r| lupin::same_file(&r.path, path))
-            {
-                round = Some(self.base.round(path)?);
-            }
-            // A round given is a round to look at.
-            show = show.or(Some(Show::Clusters));
-        }
-        let mut at = self.at;
-        if let Some(tag) = &a.level {
-            at = self.base.run.level_index(Some(tag))?;
-            show = show.or(Some(Show::Communities));
-        }
-        let show = show.unwrap_or(self.show);
-        if show != Show::Communities && round.is_none() && self.round.is_none() {
-            let newest = self.base.rounds();
-            let path = newest.first().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "show {}: no lupin round of this run; give round",
-                    super::value_name(&show)
-                )
-            })?;
-            round = Some(self.base.round(path)?);
-        }
-        if self.levels[at].is_none() {
-            self.levels[at] = Some(self.base.level(at, false)?);
-        }
-        let regrouped = drawn(show, at, round.as_ref().or(self.round.as_ref()))
-            != drawn(self.show, self.at, self.round.as_ref());
-
-        let level = super::shown_mut(
-            &mut self.levels,
-            round.as_mut().or(self.round.as_mut()),
-            show,
-            at,
-        );
-        let edges = a.edges.unwrap_or(self.edges);
-        if edges {
-            self.base.load_edges(level)?;
-        }
-        let edges_shown = match &a.edges_shown {
-            Some(s) => value_enum(s, "edges_shown")?,
-            None => self.edges_shown,
-        };
-        let look = next_look(self.look, a)?;
-        let comm = &level.comm;
-        let mut layer = if regrouped {
-            self.layer.fit(comm)
-        } else {
-            self.layer
-        };
-        if let Some(asked) = &a.layer {
-            layer = asked.parse()?;
-            layer.check(comm)?;
-        }
-        let focus = match &a.focus {
-            Some(ids) => {
-                let ids = ids
-                    .iter()
-                    .map(group_id)
-                    .collect::<anyhow::Result<Vec<_>>>()?;
-                super::parse_focus(&ids, comm, level.grouping)?
-            }
-            None if regrouped => vec![false; comm.k],
-            None => self.focus.clone(),
-        };
-        let point = match a.point_size {
-            Some(p) => super::check_point_size(p).map_err(anyhow::Error::msg)?,
-            None => self.point,
-        };
-        let source = match &a.source {
-            Some(s) => value_enum(s, "source")?,
-            None => self.source,
-        };
-        let clip = match a.clip {
-            Some(c) => super::check_clip(c).map_err(anyhow::Error::msg)?,
-            None => self.clip,
-        };
-
-        let feature = match a.gene.as_deref() {
-            Some("") => None,
-            Some(feature) => Some(feature),
-            // A layer asked for is drawn in place of the gene, as `1`–`4` do.
-            None if a.layer.is_some() => None,
-            None => self.gene.as_ref().map(|g| &*g.feature),
-        };
-        // A map made is kept unless its source or clip changed, or it is
-        // the model's expected level of a grouping no longer shown.
-        let kept = feature.is_some_and(|f| {
-            self.gene.as_ref().is_some_and(|g| {
-                (*g.feature == *f || markers::symbol(&g.feature) == f)
-                    && (g.source, g.clip) == (source, clip)
-                    && !(regrouped && g.source == Source::Expected)
-            })
-        });
-        let gene = match feature {
-            _ if kept => None,
-            Some(f) => Some(Some(self.base.gene(level, f, source, clip)?)),
-            None => Some(None),
-        };
-
-        let theme = a
-            .theme
-            .as_deref()
-            .map(|t| value_enum(t, "theme"))
-            .transpose()?;
-        Ok(Next {
-            at,
-            show,
-            round,
-            theme,
-            layer,
-            focus,
-            edges,
-            edges_shown,
-            look,
-            point,
-            source,
-            clip,
-            gene,
-            window: self.window(a)?,
-        })
-    }
-
-    fn commit(&mut self, n: Next) {
-        (self.at, self.show) = (n.at, n.show);
-        if let Some(round) = n.round {
-            self.round = Some(round);
-        }
-        if let Some(theme) = n.theme {
-            super::repalette(&self.base, theme, &mut self.levels, self.round.as_mut());
-        }
-        (self.layer, self.focus, self.point) = (n.layer, n.focus, n.point);
-        (self.edges, self.edges_shown, self.look) = (n.edges, n.edges_shown, n.look);
-        (self.source, self.clip) = (n.source, n.clip);
-        if let Some(gene) = n.gene {
-            self.gene = gene;
-        }
-        self.window = n.window;
     }
 
     /// The window asked for: a box, the whole tissue, a batch, or the one
@@ -629,7 +490,12 @@ impl Open {
                 .iter()
                 .map(|&c| super::focus_name(comm, c).into())
                 .collect(),
-            gene: self.gene.as_ref().map(|g| g.feature.to_string()),
+            gene: self
+                .gene
+                .as_ref()
+                .and_then(GeneMap::expression_feature)
+                .map(String::from),
+            deviation: self.deviation_shown().cloned(),
             source: self.source,
             clip: self.clip,
             edges: self.edges,
@@ -654,11 +520,15 @@ impl Open {
             })
         };
         let legend = match (&self.gene, self.layer) {
-            (Some(g), _) => {
-                let mut legend = ramp(g.title(), Layer::Gene);
-                legend["top"] = g.top_label().into();
-                legend
-            }
+            // the map's own ramp: diverging from `−top` when signed
+            (Some(g), _) => json!({
+                "ramp": g.title(),
+                "low": hex(g.ramp(theme).at(0.)),
+                "middle": g.scale.signed().then(|| hex(g.ramp(theme).at(0.5))),
+                "high": hex(g.ramp(theme).at(1.)),
+                "bottom": g.bottom_label(),
+                "top": g.top_label(),
+            }),
             (None, Layer::Argmax | Layer::Soft) => json!({"groups": self.groups()}),
             (None, layer) => ramp(layer.legend_title(), layer),
         };
@@ -713,9 +583,10 @@ impl Open {
             "k": comm.k,
             "layer": self.layer.to_string(),
             "focus": focus,
-            "gene": self.gene.as_ref().map(|g| json!({
+            "gene": self.gene.as_ref().filter(|g| g.expression_feature().is_some()).map(|g| json!({
                 "feature": g.feature, "source": g.source.name(), "clip": g.clip,
             })),
+            "deviation": self.deviation_state(),
             "edges": self.edges,
             "edges_shown": super::value_name(&self.edges_shown),
             "links": self.links_shown(vp),
@@ -936,26 +807,6 @@ fn next_look(mut look: FigureLook, a: &MapArgs) -> anyhow::Result<FigureLook> {
         look.point_alpha = super::args::check_point_alpha(x).map_err(anyhow::Error::msg)?;
     }
     Ok(look)
-}
-
-/// What a `view_map` call changes the view to.
-struct Next {
-    at: usize,
-    show: Show,
-    /// A round newly read, shown from now on.
-    round: Option<Round>,
-    theme: Option<Theme>,
-    layer: Layer,
-    focus: Vec<bool>,
-    edges: bool,
-    edges_shown: EdgesShown,
-    look: FigureLook,
-    point: f32,
-    source: Source,
-    clip: f32,
-    /// The gene map from now on, when it is another.
-    gene: Option<Option<GeneMap>>,
-    window: Rect,
 }
 
 /// What the map draws, as told apart from what else it could: what is

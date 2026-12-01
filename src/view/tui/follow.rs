@@ -239,10 +239,20 @@ impl App<'_> {
     fn follow_gene(&mut self, view: &Followed) {
         let tuned = (view.source, view.clip) != (self.source, self.clip);
         (self.source, self.clip) = (view.source, view.clip);
-        match &view.gene {
-            None => self.gene = None,
-            Some(feature) => {
-                if tuned || self.gene.as_ref().is_none_or(|g| *g.feature != **feature) {
+        let shown = self.gene.as_ref().and_then(|g| g.deviation.as_ref());
+        match (&view.deviation, &view.gene) {
+            (Some(pick), _) => {
+                if tuned || shown != Some(pick) {
+                    self.show_deviation(pick.clone());
+                }
+            }
+            (None, None) => self.gene = None,
+            (None, Some(feature)) => {
+                let other = self
+                    .gene
+                    .as_ref()
+                    .is_none_or(|g| g.expression_feature() != Some(&**feature));
+                if tuned || other {
                     self.show_gene(feature);
                 }
             }
