@@ -501,7 +501,7 @@ pub struct LraSimulateArgs {
                      tissue and on every community as stratified `pinto lra` reads them,\n\
                      and on every receiver cell type too when the input names them, each\n\
                      against the truth of its own arms, into\n\
-                     {out}.lra-simulate.link-communities.parquet (and .by-cell-type.parquet):\n\
+                     {out}.lra-simulate.by-stratum.parquet (a row per run and stratum):\n\
                      power on the causal communities, what reaches a group some of whose\n\
                      receivers respond, type I error on those none of whose do. A group is\n\
                      causal for a run when the effect was planted in it, at least one of its\n\
@@ -563,7 +563,7 @@ pub struct LraSimulateArgs {
                      as stratified `pinto lra` fits it (its cells with a contact alone fitted),\n\
                      and on every link community too when the --from run has them, each\n\
                      against the truth of its own arms, into\n\
-                     {out}.lra-simulate.by-cell-type.parquet (and .link-communities.parquet):\n\
+                     {out}.lra-simulate.by-stratum.parquet (a row per run and stratum):\n\
                      power on the causal types, what reaches a group some of whose\n\
                      receivers respond, type I error on those none of whose do. A group is\n\
                      causal for a run when the effect was planted in it, at least one of its\n\

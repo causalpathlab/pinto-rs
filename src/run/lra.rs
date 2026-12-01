@@ -1447,7 +1447,6 @@ fn simulate_reply(command: Option<&[String]>, made: &[PathBuf]) -> anyhow::Resul
             share(k as f64 / n as f64)
         }
     };
-    let mut read_any = false;
     let strata = output::strata_table_beside(&table).map(PathBuf::from);
     let strata = strata.filter(|path| path.exists());
     for (kind, path) in strata.iter().flat_map(|p| {
@@ -1455,7 +1454,9 @@ fn simulate_reply(command: Option<&[String]>, made: &[PathBuf]) -> anyhow::Resul
     }) {
         // a table an older pinto wrote is passed over, said so
         let rates = match output::read_group_rates(&path.to_string_lossy(), kind) {
-            Ok(rates) => rates,
+            Ok(rates) if !rates.is_empty() => rates,
+            // no stratum of this kind: nothing planted or read in groups
+            Ok(_) => continue,
             Err(e) => {
                 log::warn!("{e:#}");
                 continue;
@@ -1474,13 +1475,8 @@ fn simulate_reply(command: Option<&[String]>, made: &[PathBuf]) -> anyhow::Resul
             })
             .collect();
         reply[format!("by_{}", kind.column())] = json!(rates);
-        read_any = true;
     }
-    let written: Vec<String> = made
-        .iter()
-        .chain(strata.iter().filter(|_| read_any))
-        .map(|p| shown_path(p))
-        .collect();
+    let written: Vec<String> = made.iter().chain(&strata).map(|p| shown_path(p)).collect();
     reply["written"] = json!(written);
     Ok(vec![Content::Json(reply)])
 }

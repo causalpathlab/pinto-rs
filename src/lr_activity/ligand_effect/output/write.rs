@@ -386,7 +386,8 @@ impl CarriesEffect for StratumRow<'_> {
 /// one row per run and stratum, the whole tissue first, then each link
 /// community, then each receiving cell type (by its name in `names`). A row
 /// is the row regular stratified `lra` writes for the stratum (its p-values
-/// and local fdrs over the call's pairs in that stratum), keyed as regular
+/// and local fdrs over the pairs of one scenario in that stratum, as one
+/// `lra` run fills them), keyed as regular
 /// `lra`'s long tables are (`link_community`, `all` when the stratum is not
 /// one; `sender_type` and `receiver_type`, `*` for any), with the run's
 /// columns before it (`run`, numbering the runs as the simulation table's
@@ -434,11 +435,16 @@ pub fn write_sim_strata(
             });
         }
     }
-    // p-values and local fdrs per stratum, over the call's pairs, as a
-    // stratified `lra` run fills its stratum's table
-    let mut by_stratum: std::collections::BTreeMap<[String; 3], Vec<usize>> = Default::default();
+    // p-values and local fdrs per stratum and scenario, over its pairs: what
+    // one stratified `lra` run fills its stratum's table with
+    let scenario = |r: &StratumRow<'_>| serde_json::to_string(&r.sim.scenario).unwrap_or_default();
+    let mut by_stratum: std::collections::BTreeMap<([String; 3], String), Vec<usize>> =
+        Default::default();
     for (i, r) in reads.iter().enumerate() {
-        by_stratum.entry(r.keys.clone()).or_default().push(i);
+        by_stratum
+            .entry((r.keys.clone(), scenario(r)))
+            .or_default()
+            .push(i);
     }
     for idx in by_stratum.values() {
         let mut effects: Vec<EffectRow> = idx.iter().map(|&i| reads[i].effect.clone()).collect();
