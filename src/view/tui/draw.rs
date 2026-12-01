@@ -236,10 +236,22 @@ impl App<'_> {
                 ),
             ),
             match &self.gene {
-                Some(g) => row(
-                    "gene",
-                    format!("{}  o: {}", markers::symbol(&g.feature), g.source.name()),
-                ),
+                Some(g) => match &g.deviation {
+                    Some(p) => row(
+                        "stage 2",
+                        match (&p.gene, &p.donor) {
+                            (Some(gene), Some(d)) => {
+                                format!("{} {gene} as {d}  d n y", p.layer.name())
+                            }
+                            (Some(gene), None) => format!("{} {gene}  d n y", p.layer.name()),
+                            _ => format!("{}  d n", p.layer.name()),
+                        },
+                    ),
+                    None => row(
+                        "gene",
+                        format!("{}  o: {}", markers::symbol(&g.feature), g.source.name()),
+                    ),
+                },
                 None => row("layer", format!("{}  1-4", self.layer)),
             },
             row(
@@ -451,7 +463,10 @@ impl App<'_> {
                 None,
             ),
         ];
-        let drawn = self.gene.as_ref().map(|g| g.feature.as_ref());
+        let drawn = self
+            .gene
+            .as_ref()
+            .and_then(super::super::gene::GeneMap::expression_feature);
         out.extend(
             self.markers
                 .iter()
@@ -624,8 +639,8 @@ fn help_lines(full: bool, relabel: bool, shift_enter: bool) -> Vec<Line<'static>
             " right/ctrl-click   add to shown",
             " Esc back (chart, gene, focus)  x focus",
             " click marker / g G  map a gene",
-            " o  observed / model-expected",
-            " p  gene ramp top: p99 / p95",
+            " o observed/expected  p top p99/p95",
+            " stage 2: d D layer  n N gene  y donor",
             " c/C  communities / types / clusters",
             " , .  prev/next lupin round",
             if shift_enter {

@@ -458,7 +458,8 @@ impl App<'_> {
         let drawn = self
             .gene
             .as_ref()
-            .map(|g| markers::symbol(&g.feature).to_string());
+            .and_then(super::super::gene::GeneMap::expression_feature)
+            .map(|f| markers::symbol(f).to_string());
         let missing = self.base.theme().dimmed();
         let mut rows = Vec::new();
         for (r, (feature, symbol, _)) in heat.genes.iter().enumerate().take(room) {

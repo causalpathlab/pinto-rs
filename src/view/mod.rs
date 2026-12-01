@@ -9,6 +9,7 @@ mod args;
 mod color;
 mod curve;
 pub(crate) mod data;
+mod deviation;
 mod draft;
 mod gene;
 mod heatmap;
@@ -78,6 +79,9 @@ struct Followed {
     layer: String,
     focus: Vec<Box<str>>,
     gene: Option<String>,
+    /// The stage-2 layer drawn in place of the groups ([`deviation`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deviation: Option<deviation::Pick>,
     source: Source,
     clip: f32,
     edges: bool,
@@ -125,6 +129,14 @@ pub fn run_view(args: &ViewArgs) -> anyhow::Result<()> {
         };
         return layout::write_layout(&table, method, out);
     }
+    // Stage 2's record as the run: the stage-1 run it names, with it.
+    let from_record = deviation::opened_from_record(args)?;
+    let args = from_record.as_ref().unwrap_or(args);
+    anyhow::ensure!(
+        args.deviation.is_some() || (args.deviation_layer.is_none() && args.donor.is_none()),
+        "--deviation-layer and --donor draw stage 2: give --deviation, or its \
+         .donor_deviation.json as the run"
+    );
     // A summary or a still prints and exits; the rest is on screen.
     let still = args.png.is_some() || args.pdf.is_some() || args.pair_outcomes.is_some();
     if args.summary || still {
@@ -636,6 +648,9 @@ fn summarize(args: &ViewArgs) -> anyhow::Result<()> {
     let comm = run.load_communities(&geom, level)?;
     let t_comm = t.elapsed();
     print_communities(&comm, t_comm);
+    if let Some(path) = args.deviation.as_deref() {
+        deviation::print_summary(&deviation::OnMap::open(path, &geom)?, args.donor.as_deref())?;
+    }
     if let Some(n) = args.markers {
         let rates = run.load_feature_rates(level)?;
         println!("markers  (fold over the other communities)");

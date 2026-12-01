@@ -746,7 +746,7 @@ fn stratifies(args: &SrtLrActivityArgs, input: &LraInput) -> bool {
     let records = input
         .run
         .as_ref()
-        .is_some_and(|run| run.meta.outputs.link_community.is_some());
+        .is_some_and(|run| run.meta.link_community().is_some());
     crate::lr_activity::stratifies_by_default(records, one_scope(args))
 }
 
@@ -836,7 +836,7 @@ pub fn fit_lra_simulate(args: &LraSimulateArgs) -> anyhow::Result<()> {
     let records = input
         .run
         .as_ref()
-        .is_some_and(|run| run.meta.outputs.link_community.is_some());
+        .is_some_and(|run| run.meta.link_community().is_some());
     let read_too = args.causal_cell_types.is_some() && records;
     let link_community_of_pair = match (args.causal_link_communities, read_too) {
         (Some(_), _) => Some(crate::lr_activity::input::link_community_of_contacts(

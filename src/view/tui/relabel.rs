@@ -313,7 +313,13 @@ impl App<'_> {
     /// `n`: it is dropped from the type that lists it (the working type
     /// when that one does). Either moves on to the next gene.
     fn mark(&mut self, add: bool) {
-        let Some(feature) = self.gene.as_ref().map(|g| g.feature.clone()) else {
+        // a stage-2 layer is no gene to mark
+        let Some(feature) = self
+            .gene
+            .as_ref()
+            .and_then(super::super::gene::GeneMap::expression_feature)
+            .map(Box::<str>::from)
+        else {
             self.status = "choose a gene first: ↑ ↓ or a click".into();
             return;
         };
@@ -374,7 +380,13 @@ impl App<'_> {
 
     /// Space: take back the mark on the gene on the map, and move on.
     fn clear_mark(&mut self) {
-        let Some(feature) = self.gene.as_ref().map(|g| g.feature.clone()) else {
+        // a stage-2 layer is no gene to mark
+        let Some(feature) = self
+            .gene
+            .as_ref()
+            .and_then(super::super::gene::GeneMap::expression_feature)
+            .map(Box::<str>::from)
+        else {
             self.status = "choose a gene first: ↑ ↓ or a click".into();
             return;
         };
@@ -724,7 +736,10 @@ impl App<'_> {
                 None,
             ));
         }
-        let drawn = self.gene.as_ref().map(|g| g.feature.as_ref());
+        let drawn = self
+            .gene
+            .as_ref()
+            .and_then(super::super::gene::GeneMap::expression_feature);
         for (i, (feature, symbol, fold)) in self.markers.iter().take(marker_rows).enumerate() {
             let on = drawn
                 .is_some_and(|d| d == feature.as_ref() || markers::symbol(d) == symbol.as_str());

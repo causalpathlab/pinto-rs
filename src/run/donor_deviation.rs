@@ -106,7 +106,8 @@ pub(super) fn donor_deviation(
     let then = format!(
         "read {settings} (the settings and donors); the per (gene, donor) deviations are \
          {genes}, their section jackknife {without_section}, and each pair's state \
-         {pair_states}"
+         {pair_states}; view_open {settings} draws it on the stage-1 run's map (view_map \
+         deviation_layer, gene, donor)"
     );
     Ok(vec![Content::Json(launch(
         cx,

@@ -703,7 +703,14 @@ impl App<'_> {
         writeln!(notes, "level    {}", self.base.run.levels[level.index].tag).ok();
         writeln!(notes, "layer    {}", style.layer).ok();
         if let Some(g) = &self.gene {
-            writeln!(notes, "gene     {}, ramp 0..{}", g.title(), g.top_label()).ok();
+            writeln!(
+                notes,
+                "gene     {}, ramp {}..{}",
+                g.title(),
+                g.bottom_label(),
+                g.top_label()
+            )
+            .ok();
         }
         if let (true, Some((l, _))) = (self.structure, &self.grid.structure) {
             let tag = &self.levels[*l].as_ref().expect("loaded").comm.tag;

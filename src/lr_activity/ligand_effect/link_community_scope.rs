@@ -353,10 +353,7 @@ pub fn list_link_communities(
 /// manifest records: what `pinto lra link-communities` lists.
 pub fn recorded_link_community_sizes(from: &str) -> anyhow::Result<Vec<LinkCommunitySize>> {
     let run = crate::util::metadata::Run::open(from)?;
-    let path = run.required_recorded_output(
-        run.meta.outputs.link_community.as_deref(),
-        "link_community.parquet",
-    )?;
+    let path = run.required_recorded_output(run.meta.link_community(), "link_community.parquet")?;
     let (pairs, communities, _) = crate::util::parquet_io::read_link_community(&path)?;
     Ok(community_sizes(&pairs, &communities))
 }

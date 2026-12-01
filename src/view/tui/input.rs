@@ -39,7 +39,10 @@ impl App<'_> {
     /// move of the person's own.
     fn view_key(&self) -> impl PartialEq {
         let round = self.round.as_ref().map(|r| r.path.clone());
-        let gene = self.gene.as_ref().map(|g| (g.feature.clone(), g.clip));
+        let gene = self
+            .gene
+            .as_ref()
+            .map(|g| (g.feature.clone(), g.clip, g.deviation.clone()));
         let cam = (self.cam.cx, self.cam.cy, self.cam.scale);
         let groups = (self.cur, self.show, round, self.focus.clone());
         (
@@ -140,6 +143,11 @@ impl App<'_> {
             KeyCode::Char('x') => self.clear_focus(),
             KeyCode::Char('g') => self.step_gene(1),
             KeyCode::Char('G') => self.step_gene(-1),
+            KeyCode::Char('d') => self.step_deviation_layer(1),
+            KeyCode::Char('D') => self.step_deviation_layer(-1),
+            KeyCode::Char('n') => self.step_deviation_gene(1),
+            KeyCode::Char('N') => self.step_deviation_gene(-1),
+            KeyCode::Char('y') => self.step_deviation_donor(),
             KeyCode::Char('o') => self.toggle_source(),
             KeyCode::Char('p') => self.toggle_clip(),
             KeyCode::Char('?') => self.help = !self.help,

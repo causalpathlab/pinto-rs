@@ -647,6 +647,21 @@ impl PintoMetadata {
         Ok(meta)
     }
 
+    /// The run's link communities (its cell pairs' clustering): the table
+    /// its outputs record, else its final level's, where a run with levels
+    /// (dsvd) records it.
+    pub fn link_community(&self) -> Option<&str> {
+        self.outputs.link_community.as_deref().or_else(|| {
+            self.levels
+                .as_deref()?
+                .iter()
+                .rev()
+                .find(|l| l.tag == "final")?
+                .link_community
+                .as_deref()
+        })
+    }
+
     /// The run's levels. Manifests from before `levels` name one
     /// propensity table; that is the only level, `final`.
     pub fn level_list(&self) -> Vec<LevelInfo> {

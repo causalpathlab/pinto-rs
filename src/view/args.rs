@@ -455,6 +455,54 @@ pub struct ViewArgs {
     )]
     pub type_heatmap: bool,
 
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with = "pair",
+        value_hint = clap::ValueHint::FilePath,
+        help_heading = "Donor deviation (pinto apply donor-deviation)",
+        help = "Stage 2 of this run: its -o prefix or its .donor_deviation.json",
+        long_help = "Stage 2 of this run (`pinto apply donor-deviation`): its -o prefix or\n\
+                     its {prefix}.donor_deviation.json. Colours cells by --deviation-layer;\n\
+                     a cell takes the mean of the cell pairs it is an end of. The run's\n\
+                     prefix may itself be the .donor_deviation.json: the stage-1 run it\n\
+                     names is opened with it. With --summary, lists the genes ranked by\n\
+                     their largest jackknife |z| over each donor's state in each stage-1\n\
+                     community."
+    )]
+    pub deviation: Option<Box<str>>,
+
+    #[arg(
+        long,
+        value_enum,
+        help_heading = "Donor deviation (pinto apply donor-deviation)",
+        help = "What of stage 2 colours cells [default: gain with --gene, else positive-gain]",
+        long_help = "What of stage 2 colours cells, each cell the mean of its pairs:\n\
+                     \x20 donor-share               stage 1: the share of the pair's community\n\
+                     \x20                           held by the pair's own donor\n\
+                     \x20 positive-gain             the pair's log gains summed over the genes\n\
+                     \x20                           where positive, against its matched\n\
+                     \x20                           other-donor pairs\n\
+                     \x20 gain                      --gene's log gain (diverging), faded toward 0\n\
+                     \x20                           where its section-jackknife |z| is under 2\n\
+                     \x20 matched-distance          mean distance to the matched other-donor\n\
+                     \x20                           pairs: large where no other donor has the state\n\
+                     \x20 nearest-matched-distance  distance to the nearest of them\n\
+                     Default: gain with --gene, else positive-gain."
+    )]
+    pub deviation_layer: Option<super::deviation::DeviationLayer>,
+
+    #[arg(
+        long,
+        value_name = "DONOR",
+        help_heading = "Donor deviation (pinto apply donor-deviation)",
+        help = "With --gene: this donor's deviation drawn at every pair's state",
+        long_help = "With --gene and --deviation: this donor's deviation drawn at every\n\
+                     pair's state (\"if this were donor D\"), not each pair's own donor's;\n\
+                     with --summary, the genes ranked over this donor's states alone."
+    )]
+    pub donor: Option<Box<str>>,
+
     #[command(flatten)]
     pub session: legume_tui::cli::SessionArgs,
 }

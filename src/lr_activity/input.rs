@@ -595,10 +595,7 @@ pub fn link_community_of_contacts(
         .run
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("--link-community needs --from"))?;
-    let path = run.required_recorded_output(
-        run.meta.outputs.link_community.as_deref(),
-        "link_community.parquet",
-    )?;
+    let path = run.required_recorded_output(run.meta.link_community(), "link_community.parquet")?;
     let columns = read_named_columns(&path, &["left_cell", "right_cell", "community"])?;
     let (left_cell, right_cell) = (labels(&columns[0])?, labels(&columns[1])?);
     let community_of_row = ints(&columns[2])?;

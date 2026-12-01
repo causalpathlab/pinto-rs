@@ -35,7 +35,12 @@ impl App<'_> {
         let Some((feature, ..)) = self.markers.get(i).cloned() else {
             return;
         };
-        if self.gene.as_ref().is_some_and(|g| g.feature == feature) {
+        if self
+            .gene
+            .as_ref()
+            .and_then(super::super::gene::GeneMap::expression_feature)
+            == Some(&*feature)
+        {
             self.gene = None;
             self.need_map = true;
         } else {
@@ -66,11 +71,15 @@ impl App<'_> {
             self.status = "select a community first".into();
             return;
         }
-        let at = self.gene.as_ref().and_then(|g| {
-            self.markers
-                .iter()
-                .position(|(feature, ..)| *feature == g.feature)
-        });
+        let at = self
+            .gene
+            .as_ref()
+            .and_then(super::super::gene::GeneMap::expression_feature)
+            .and_then(|g| {
+                self.markers
+                    .iter()
+                    .position(|(feature, ..)| **feature == *g)
+            });
         let next = match at {
             Some(i) => (i as isize + by).rem_euclid(n),
             None if by > 0 => 0,
@@ -96,6 +105,10 @@ impl App<'_> {
 
     /// Draw the shown gene again after its source or clip changed.
     fn refresh_gene(&mut self) {
+        if let Some(pick) = self.gene.as_ref().and_then(|g| g.deviation.clone()) {
+            self.show_deviation(pick);
+            return;
+        }
         if let Some(feature) = self.gene.as_ref().map(|g| g.feature.clone()) {
             self.show_gene(&feature);
         }
@@ -365,7 +378,14 @@ impl App<'_> {
             writeln!(out, "focus    {}", ids(comm, &focused, " ")).ok();
         }
         if let Some(g) = &self.gene {
-            writeln!(out, "gene     {}, ramp 0..{}", g.title(), g.top_label()).ok();
+            writeln!(
+                out,
+                "gene     {}, ramp {}..{}",
+                g.title(),
+                g.bottom_label(),
+                g.top_label()
+            )
+            .ok();
         }
 
         writeln!(out, "\nlegend").ok();

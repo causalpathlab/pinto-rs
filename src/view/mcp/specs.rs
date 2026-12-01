@@ -19,7 +19,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             json!({
                 "type": "object",
                 "properties": {
-                    "prefix": {"type": "string", "description": "Output prefix of the run (the -o it was fit with) or its .pinto.json"},
+                    "prefix": {"type": "string", "description": "Output prefix of the run (the -o it was fit with) or its .pinto.json; or stage 2's {out}.donor_deviation.json (pinto apply donor-deviation), which opens the stage-1 run it names with stage 2 drawn"},
                     "level": {"type": "string", "description": "Level tag to show (L1, L2, …, final) [default: the last]"},
                 },
                 "required": ["prefix"],
@@ -62,6 +62,9 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     "width": {"type": "integer", "minimum": 1, "maximum": MAX_SIDE, "description": "Image width in pixels, this call only [default: 1024]"},
                     "curve": {"type": "boolean", "description": "Also return the selected lra pair's threshold-response curve (view_lra pair) as a second image, as the terminal draws it under the map; this call only"},
                     "type_heatmap": {"type": "boolean", "description": "Also return the drawn lra pair's links by cell type as a heatmap image: a row per receiver type, a column per sender type, shaded by the share of responders' exposure (view_lra map.cell_types holds the numbers); this call only"},
+                    "deviation": {"type": "string", "description": "Stage 2 of this run (pinto apply donor-deviation): its -o prefix or its .donor_deviation.json; colours each cell by the mean of the cell pairs it is an end of. \"\" shows the groups again"},
+                    "deviation_layer": {"enum": ["donor-share", "positive-gain", "gain", "matched-distance", "nearest-matched-distance"], "description": "What of stage 2 colours cells: donor-share (stage 1: the share of the pair's community held by its donor), positive-gain (log gains summed over the genes where positive, against matched other-donor pairs), gain (gene's log gain, faded where its section-jackknife |z| < 2), matched-distance (mean distance to the matched other-donor pairs), nearest-matched-distance [default: gain with gene, else positive-gain]"},
+                    "donor": {"type": "string", "description": "With a gene's gain: this donor's deviation at every pair's state (\"if this were donor D\"); \"\" for each pair's own"},
                 },
                 "additionalProperties": false,
             }),
