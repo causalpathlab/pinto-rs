@@ -61,6 +61,7 @@ rayon = "1.10.0"
 tempfile = "3.2"
 rand = "0.10.1"
 rand_distr = "0.6"
+matrixmultiply = "0.3"
 nalgebra = "0.34"
 nalgebra-sparse = "0.11"
 

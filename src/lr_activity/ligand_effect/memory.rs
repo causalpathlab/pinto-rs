@@ -1,7 +1,6 @@
 //! How many pairs run at once, from the memory each needs and what the machine
 //! has, and runs them under that bound.
 
-use super::overlap::NuisanceOpts;
 use super::tissue::Tissue;
 
 use crate::util::memory::Budget;
@@ -14,81 +13,66 @@ pub(super) fn pair_memory_budget(set: Option<usize>) -> usize {
     Budget::measured(set).bytes()
 }
 
-/// Bytes of `rows` rows of a propensity fit ([`super::regression::logistic_base`]) on
-/// `p` confounders: those and the pair's own columns.
-fn propensity_bytes(rows: usize, p: usize) -> usize {
-    rows * (p + 8) * std::mem::size_of::<super::regression::LogisticRow>()
-}
-
-/// Propensities a threshold keeps for its bordered refits: the main and
-/// each adjustment step's ([`super::fits::ThresholdFits`]).
+/// Propensities a pair (or benchmark scenario) fitting its own keeps: the
+/// main one and each adjustment step's ([`super::fits::ThresholdFits`]),
+/// each a receiver-length vector.
 const PROPENSITIES_KEPT: usize = 1 + super::tissue::STEP_NAMES.len();
 
-/// Base propensities a ligand's share keeps ([`super::fits::LigandShare`]):
-/// the main fit at each threshold of the grid (τ = 0, the curve quantiles and
-/// the headline) and each adjustment step's at the headline.
+/// Propensities a ligand's share keeps ([`super::fits::LigandShare`]): one
+/// at each threshold of the grid (τ = 0, the curve quantiles and the
+/// headline) and each adjustment step's at the headline, each a
+/// receiver-length vector.
 const SHARED_BASES: usize =
     2 + super::options::CURVE_QUANTILES.len() + super::tissue::STEP_NAMES.len();
 
-/// Memory held beside the data: `vectors` receiver-length vectors, a
-/// propensity's rows ([`super::regression::logistic_base`]) for every fold,
-/// since its folds are fitted side by side, and `kept` propensities, each
-/// with its propensity vector and per fold its Hessian factor, weights and
-/// rows.
-fn held(vectors: usize, kept: usize, tissue: &Tissue, nuisance: &NuisanceOpts) -> usize {
-    let (n, p, k) = (tissue.n(), tissue.design.p(), tissue.cf.k);
-    let rows = n.min(nuisance.max_propensity_rows);
-    let propensity = (n + k * (p * p + 2 * rows)) * 8;
-    n * 8 * vectors + k * propensity_bytes(rows, p) + kept * propensity
+/// Memory held beside the data: `vectors` receiver-length vectors and `kept`
+/// propensities, each one too.
+fn held(vectors: usize, kept: usize, tissue: &Tissue) -> usize {
+    tissue.n() * 8 * (vectors + kept)
 }
 
 /// Memory one live pair (or benchmark scenario) fitting its own
 /// propensities holds ([`held`]).
-pub(super) fn pair_memory(vectors: usize, tissue: &Tissue, nuisance: &NuisanceOpts) -> usize {
-    held(vectors, PROPENSITIES_KEPT, tissue, nuisance)
+pub(super) fn pair_memory(vectors: usize, tissue: &Tissue) -> usize {
+    held(vectors, PROPENSITIES_KEPT, tissue)
 }
 
-/// Memory one live ligand holds: its live pair, whose propensities are its
-/// ligand's shared bases, and those bases ([`held`]).
-pub(super) fn ligand_memory(vectors: usize, tissue: &Tissue, nuisance: &NuisanceOpts) -> usize {
-    held(vectors, SHARED_BASES, tissue, nuisance)
+/// Memory one live ligand holds: its live pair, and its share's
+/// propensities ([`held`]).
+pub(super) fn ligand_memory(vectors: usize, tissue: &Tissue) -> usize {
+    held(vectors, SHARED_BASES, tissue)
 }
 
-/// A propensity fit's rows, in bytes, that stay in a core's share of the
-/// cache; past this, fits side by side compete for memory.
-const FITS_IN_CACHE: usize = 4 << 20;
+/// The design's bytes that stay in a core's share of the cache: every pass
+/// over a pair's rows streams the design (f32), and past this, pairs side by
+/// side compete for memory.
+const DESIGN_IN_CACHE: usize = 4 << 20;
 
 /// Pairs (or benchmark scenarios) to run at once, each holding `per_pair`
-/// bytes: what the memory budget allows, and on a tissue whose fits outgrow
-/// the cache a quarter of the threads, the rest serving each pair's parallel
-/// steps ([`run_bounded`]). Fits slow each other down past that: more of them
-/// at once take longer in all. `budget` is the bytes the budget variable
-/// sets, if any ([`pair_memory_budget`]).
-pub(super) fn pair_workers(
-    per_pair: usize,
-    tissue: &Tissue,
-    nuisance: &NuisanceOpts,
-    budget: Option<usize>,
-) -> usize {
-    let rows = tissue.n().min(nuisance.max_propensity_rows);
-    let fit_bytes = propensity_bytes(rows, tissue.design.p());
+/// bytes: what the memory budget allows, and on a tissue whose design
+/// outgrows the cache a quarter of the threads, the rest serving each pair's
+/// parallel steps ([`run_bounded`]). Passes slow each other down past that:
+/// more of them at once take longer in all. `budget` is the bytes the budget
+/// variable sets, if any ([`pair_memory_budget`]).
+pub(super) fn pair_workers(per_pair: usize, tissue: &Tissue, budget: Option<usize>) -> usize {
+    let design_bytes = tissue.n() * tissue.design.p() * std::mem::size_of::<f32>();
     workers_within(
         pair_memory_budget(budget),
         per_pair,
         rayon::current_num_threads(),
-        fit_bytes,
+        design_bytes,
     )
 }
 
 /// [`pair_workers`] on a `budget` of bytes and `threads`, each pair holding
-/// `per_pair` bytes and fitting propensities of `fit_bytes`: at least one.
+/// `per_pair` bytes and streaming a design of `design_bytes`: at least one.
 pub(super) fn workers_within(
     budget: usize,
     per_pair: usize,
     threads: usize,
-    fit_bytes: usize,
+    design_bytes: usize,
 ) -> usize {
-    let by_cache = if fit_bytes < FITS_IN_CACHE {
+    let by_cache = if design_bytes < DESIGN_IN_CACHE {
         threads
     } else {
         (threads / 4).max(1)

@@ -4,16 +4,12 @@ use super::crossfit::{CrossFit, DesignView};
 use super::dose::Exposure;
 use super::inference::Estimate;
 use super::options::EffectOpts;
-use super::overlap::{
-    overlap_terms_with, propensity, propensity_bordered, FoldStarts, OverlapTerms, PairInputs,
-    Propensity,
-};
+use super::overlap::{overlap_terms_with, propensity, OverlapTerms, PairInputs, Propensity};
 use super::regression::standardize;
 use super::response::Response;
 use super::timing;
 use super::tissue::Tissue;
 use crate::util::common::HashMap;
-use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 /// The rows an effect is estimated on: the tissue's receivers, with the rows
@@ -57,7 +53,7 @@ impl<'a> Rows<'a> {
         }
     }
 
-    /// The same rows, the propensities bordered from `share`'s base fits.
+    /// The same rows, the propensities taken from the ligand's `share`.
     pub fn shared(self, share: &'a LigandShare) -> Self {
         Self {
             share: Some(share),
@@ -121,6 +117,12 @@ impl Reads {
             .is_some_and(|c| arms_open(pooled, &x.t, c, opts));
         Self { competent }
     }
+
+    /// Whether the fits serving the competent subsets run: they serve one,
+    /// or [`super::options::EffectOpts::fit_thin`] runs them anyway.
+    pub(super) fn runs(self, fit_thin: bool) -> bool {
+        self.competent || fit_thin
+    }
 }
 
 /// One threshold's exposure side as its fits read it, built once and shared by
@@ -129,9 +131,8 @@ impl Reads {
 /// (standardized: own ligand, niche, every competence indicator), which fits
 /// serve a subset ([`Reads`]), and the cross-fitted propensities
 /// ([`propensity`]) of the main fit and, with [`ThresholdFits::with_steps`],
-/// of each adjustment step. These read no response-side column, so one serves every
-/// program weighting and the no-spill fit; a fit that adds
-/// spillover and bleed borders it ([`fit_main`]).
+/// of each adjustment step: the ligand's, which serve every program
+/// weighting and the no-spill fit ([`fit_main`]).
 pub struct ThresholdFits<'a> {
     pub exposure: &'a Exposure,
     /// Competence at each threshold, per row.
@@ -144,12 +145,12 @@ pub struct ThresholdFits<'a> {
     /// (own ligand, niche), standardized: what a shared base carries.
     ligand_cols: Vec<Vec<f64>>,
     /// The receptor's pair columns (every competence indicator),
-    /// standardized: what a pair borders a shared base with.
+    /// standardized: outcome-model columns.
     receptor_cols: Vec<Vec<f64>>,
-    main: Option<PairPropensity>,
+    main: Option<Arc<Propensity>>,
     /// Each adjustment step's propensity, when asked for and the competent
     /// effect is read.
-    steps: Option<Vec<PairPropensity>>,
+    steps: Option<Vec<Arc<Propensity>>>,
 }
 
 /// A base fit's key: its exposure threshold (as bits) and its adjustment
@@ -157,21 +158,12 @@ pub struct ThresholdFits<'a> {
 type BaseKey = (u64, Option<usize>);
 
 /// One ligand's propensities on the design and its own columns (own ligand,
-/// niche), per exposure threshold and adjustment step, fitted by the first
-/// pair that asks and shared by every later pair of the ligand.
+/// niche), per exposure threshold and adjustment step: the propensity of
+/// every pair of the ligand, which reads the ligand's exposure side alone.
+/// They are fitted together with the other ligands' of the stratum before
+/// the pairs run ([`LigandShare::insert`], [`super::batched_propensity`]),
+/// and a threshold none asked for is fitted on first use.
 ///
-/// The exposure, own ligand and niche depend on the ligand alone, so of a
-/// pair's propensity columns only the competence indicators belong to the
-/// receptor. A pair borders the shared fit with them
-/// ([`propensity_bordered`]), which reaches the optimum the pair's own fit
-/// on every column reaches, for a fraction of its cost.
-///
-/// A main base starts cold, and a step's from its main base, so a base, and
-/// every pair bordered on it, is the same whichever of the ligand's pairs
-/// asked first: a pair estimated alone (`--only`) gets what it gets in a full
-/// run. (Starting a curve threshold's base from the headline's was tried and
-/// is slower: the share exposed moves with the threshold, so zero is the
-/// nearer start.)
 ///
 /// Valid for one ligand on one set of rows (design and folds) and one
 /// [`EffectOpts`]: a share is made per ligand and dropped with it. A
@@ -193,8 +185,16 @@ impl LigandShare {
         self.fitted.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Give the share its propensity at threshold `tau` of `step`, fitted
+    /// beforehand.
+    pub fn insert(&self, tau: f64, step: Option<usize>, p: Propensity) {
+        let mut fits = self.fits.lock().expect("a share is not poisoned");
+        fits.insert((tau.to_bits(), step), Arc::new(p));
+    }
+
     /// The base propensity at threshold `tau` of `step` (the main fit when
-    /// `None`), fitted by `fit` from its warm start on first use.
+    /// `None`), fitted by `fit` on first use when the ligand's pre-fit did
+    /// not cover it.
     fn base(
         &self,
         tau: f64,
@@ -205,6 +205,7 @@ impl LigandShare {
         if let Some(p) = fits.get(&(tau.to_bits(), step)) {
             return Ok(p.clone());
         }
+        super::timing::first_use();
         let p = Arc::new(fit()?);
         #[cfg(test)]
         self.fitted
@@ -214,68 +215,29 @@ impl LigandShare {
     }
 }
 
-/// A pair's cross-fitted propensity: fitted on every pair column, or its
-/// ligand's shared base, which the pair borders with its receptor columns
-/// where a propensity is read.
-enum PairPropensity {
-    Own(Propensity),
-    Shared(Arc<Propensity>),
-}
-
-impl PairPropensity {
-    /// The propensity on the pair's `ligand` and `receptor` columns and
-    /// `added` after them, bordered from the fit this one holds.
-    fn on<'p>(
-        &'p self,
-        design: DesignView<'_>,
-        cf: &CrossFit,
-        t: &[bool],
-        (ligand, receptor): (&[&[f64]], &[&[f64]]),
-        added: &[&[f64]],
-    ) -> anyhow::Result<Cow<'p, [f64]>> {
-        Ok(match self {
-            Self::Own(p) if added.is_empty() => Cow::Borrowed(p.e.as_slice()),
-            Self::Own(p) => {
-                let extra: Vec<&[f64]> = ligand.iter().chain(receptor).copied().collect();
-                Cow::Owned(propensity_bordered(design, cf, t, &extra, added, p)?)
-            }
-            Self::Shared(base) => {
-                let more: Vec<&[f64]> = receptor.iter().chain(added).copied().collect();
-                Cow::Owned(propensity_bordered(design, cf, t, ligand, &more, base)?)
-            }
-        })
-    }
-}
-
-/// The pair's propensity on `design` and its `ligand` and `receptor`
-/// columns: its ligand's shared base at `tau` when there is a `share`, else
-/// fitted on every column from `starts`.
+/// The pair's propensity on `design`: its ligand's, on the design and the
+/// `ligand` columns, from the `share` at `tau` when there is one, else fitted
+/// here.
 fn pair_propensity(
     design: DesignView<'_>,
     cf: &CrossFit,
     t: &[bool],
-    (ligand, receptor): (&[&[f64]], &[&[f64]]),
+    ligand: &[&[f64]],
     opts: &EffectOpts,
-    starts: &mut FoldStarts,
     share: Option<(&LigandShare, f64, Option<usize>)>,
-) -> anyhow::Result<PairPropensity> {
-    let fit =
-        |cols: &[&[f64]], s: &mut FoldStarts| propensity(design, cf, t, cols, &opts.nuisance, s);
-    let Some((share, tau, step)) = share else {
-        let extra: Vec<&[f64]> = ligand.iter().chain(receptor).copied().collect();
-        return Ok(PairPropensity::Own(fit(&extra, starts)?));
-    };
-    let base = match step {
-        // Its solutions are what the adjustment steps nest in.
-        None => {
-            let base = share.base(tau, None, || fit(ligand, &mut FoldStarts::default()))?;
-            *starts = base.starts();
-            base
-        }
-        // From the main base cut down to the step's design (`starts`).
-        Some(_) => share.base(tau, step, || fit(ligand, starts))?,
-    };
-    Ok(PairPropensity::Shared(base))
+) -> anyhow::Result<Arc<Propensity>> {
+    let fit = || propensity(design, cf, t, ligand, &opts.nuisance);
+    match share {
+        Some((share, tau, step)) => share.base(tau, step, fit),
+        None => Ok(Arc::new(fit()?)),
+    }
+}
+
+/// A ligand's own propensity columns at `exposure`: own ligand and niche,
+/// standardized. What its share's propensities are fitted on
+/// ([`super::ligand_propensities`]), and what a pair reads them with.
+pub(super) fn ligand_cols(exposure: &Exposure) -> Vec<Vec<f64>> {
+    vec![standardize(&exposure.own), standardize(&exposure.niche)]
 }
 
 /// Columns as slices.
@@ -288,20 +250,16 @@ pub(super) fn indicator(v: &[bool]) -> Vec<f64> {
 }
 
 impl<'a> ThresholdFits<'a> {
-    /// The columns and the main fit's propensity on `rows`, bordered from
-    /// the ligand's shared base fits when `rows` carries a share.
+    /// The columns and the main fit's propensity on `rows`: the ligand's,
+    /// from its share when `rows` carries one.
     pub fn new(
         rows: Rows<'a>,
         exposure: &'a Exposure,
         levels: &'a [Vec<bool>],
         opts: &EffectOpts,
-        starts: &mut FoldStarts,
     ) -> anyhow::Result<Self> {
         let mut modifiers: Vec<Vec<f64>> = levels.iter().map(|c| indicator(c)).collect();
-        let ligand_cols = [&exposure.own, &exposure.niche]
-            .into_iter()
-            .map(|c| standardize(c))
-            .collect();
+        let ligand_cols = ligand_cols(exposure);
         let receptor_cols = modifiers.iter().map(|c| standardize(c)).collect();
         // each receiver type's own effect beside competence's
         modifiers.extend(rows.type_modifiers.iter().cloned());
@@ -321,9 +279,8 @@ impl<'a> ThresholdFits<'a> {
                 rows.design.view(),
                 rows.cf,
                 &exposure.t,
-                (&slices(&fits.ligand_cols), &slices(&fits.receptor_cols)),
+                &slices(&fits.ligand_cols),
                 opts,
-                starts,
                 rows.share.map(|s| (s, exposure.tau, None)),
             )?;
             fits.main = Some(main);
@@ -331,21 +288,17 @@ impl<'a> ThresholdFits<'a> {
         Ok(fits)
     }
 
-    /// Also, when `steps`, each adjustment step's propensity, started from
-    /// the main fit's solutions `main`: what [`super::effects::effects_on`]
-    /// needs.
+    /// Also, when `steps`, each adjustment step's propensity: what
+    /// [`super::effects::effects_on`] needs.
     pub fn with_steps(
         mut self,
         rows: Rows<'_>,
         steps: bool,
         opts: &EffectOpts,
-        main: &FoldStarts,
     ) -> anyhow::Result<Self> {
         let x = self.exposure;
         self.steps = if steps && self.runs_competent() {
-            let (ligand, receptor) = (slices(&self.ligand_cols), slices(&self.receptor_cols));
-            // A step starts from the main fit, the model it nests in.
-            let p = rows.design.p();
+            let ligand = slices(&self.ligand_cols);
             let share = rows.share;
             Some(timing::time(timing::STEPS, || {
                 rows.steps
@@ -353,10 +306,8 @@ impl<'a> ThresholdFits<'a> {
                     .enumerate()
                     .map(|(k, s)| {
                         let view = s.design.view(rows.design);
-                        let mut start = main.nested(p, s.design.p());
                         let share = share.map(|sh| (sh, x.tau, Some(k)));
-                        let cols = (ligand.as_slice(), receptor.as_slice());
-                        pair_propensity(view, rows.cf, &x.t, cols, opts, &mut start, share)
+                        pair_propensity(view, rows.cf, &x.t, &ligand, opts, share)
                     })
                     .collect::<anyhow::Result<Vec<_>>>()
             })?)
@@ -368,16 +319,16 @@ impl<'a> ThresholdFits<'a> {
 
     /// Whether the fits serving the competent subsets run.
     pub(super) fn runs_competent(&self) -> bool {
-        self.reads.competent || self.force
+        self.reads.runs(self.force)
     }
 
     /// The main fit's propensity, or adjustment step `step`'s when given;
     /// an error when it was not fitted: a step's before
     /// [`ThresholdFits::with_steps`], or a fit skipped as hopeless.
-    fn propensity(&self, step: Option<usize>) -> anyhow::Result<&PairPropensity> {
+    fn propensity(&self, step: Option<usize>) -> anyhow::Result<&Propensity> {
         let e = match step {
-            Some(s) => self.steps.as_ref().and_then(|v| v.get(s)),
-            None => self.main.as_ref(),
+            Some(s) => self.steps.as_ref().and_then(|v| v.get(s)).map(|p| &**p),
+            None => self.main.as_deref(),
         };
         e.ok_or_else(|| anyhow::anyhow!("the propensity (step {step:?}) is not fitted"))
     }
@@ -388,19 +339,15 @@ impl<'a> ThresholdFits<'a> {
 /// or adjustment step `step`'s; an error when that one is not fitted.
 ///
 /// The thresholds give nested indicators `C_c`. One outcome model carries
-/// every `C_c` and every `T · C_c`, and one propensity model every `C_c`;
-/// The competent effect at threshold `c` is then the subset estimate over the receivers
+/// every `C_c` and every `T · C_c`. The competent effect at threshold `c` is then the subset estimate over the receivers
 /// competent at `c`. Each single-threshold model is nested in this one, so
 /// each `m_t` stays correctly specified wherever its own was; what changes
 /// is one fit instead of one per competence threshold.
 ///
-/// The pair columns: own ligand, niche, every competence indicator, in both
-/// models; and spillover and bleed (not under
-/// [`Fit::NoSpill`]), in both models too, so the estimator is doubly robust
-/// in them as well. Read off the response, they would tie the propensity to
-/// one program, so it is not refitted: the threshold's shared
-/// exposure-side fit is bordered with these two columns
-/// ([`propensity_bordered`]).
+/// The propensity is the ligand's, on the design, own ligand and niche
+/// ([`LigandShare`]). The outcome model carries those and the pair's own
+/// columns: every competence indicator, and spillover and bleed (not under
+/// [`Fit::NoSpill`]), read off the response.
 pub fn fit_main(
     design: DesignView<'_>,
     cf: &CrossFit,
@@ -414,15 +361,12 @@ pub fn fit_main(
     let t = &x.t;
     let (ligand, receptor) = (slices(&fits.ligand_cols), slices(&fits.receptor_cols));
     let modifiers = slices(&fits.modifiers);
-    // Spillover and bleed in both models, so the propensity of this
-    // response balances them.
+    // Spillover and bleed in the outcome model.
     let added: Vec<&[f64]> = match kind {
         Fit::NoSpill => Vec::new(),
         Fit::Main | Fit::Jackknifed => vec![&r.spill, &r.bleed],
     };
-    let e = fits
-        .propensity(step)?
-        .on(design, cf, t, (&ligand, &receptor), &added)?;
+    let e = &fits.propensity(step)?.e;
     let extra: Vec<&[f64]> = ligand.into_iter().chain(receptor).chain(added).collect();
     let inputs = PairInputs {
         t,
@@ -431,5 +375,5 @@ pub fn fit_main(
         modifiers: &modifiers,
     };
     let influence = kind == Fit::Jackknifed;
-    overlap_terms_with(design, cf, &inputs, &e, &opts.nuisance, influence)
+    overlap_terms_with(design, cf, &inputs, e, &opts.nuisance, influence)
 }

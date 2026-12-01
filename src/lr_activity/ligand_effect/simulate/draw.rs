@@ -18,7 +18,6 @@ use crate::lr_activity::ligand_effect::fits::Rows;
 use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::jackknife::{jackknife, scope_tiles, Jackknife, PairFit};
 use crate::lr_activity::ligand_effect::options::EffectOpts;
-use crate::lr_activity::ligand_effect::overlap::FoldStarts;
 use crate::lr_activity::ligand_effect::response::{expected_bleed, Response};
 use crate::lr_activity::ligand_effect::thresholds::{
     over_thresholds, thresholds, ThresholdAverage,

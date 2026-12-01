@@ -51,7 +51,7 @@ use super::dose::{receiver_doses, Exposure};
 use super::estimate::competence_levels;
 use super::fits::{fit_main, Fit, Rows, ThresholdFits};
 use super::frame::table_threshold;
-use super::overlap::{subset_estimate, FoldStarts};
+use super::overlap::subset_estimate;
 use super::pipeline::prepare;
 use super::response::Response;
 use super::{RunInputs, Settings};
@@ -190,13 +190,7 @@ pub fn receiver_outcomes(
     let ex = built.at(table_threshold(&doses, threshold));
     let levels = competence_levels(tissue, &rec, opts);
     let r = &Response::build(tissue, &plain);
-    let fits = ThresholdFits::new(
-        Rows::cells(tissue),
-        &ex,
-        &levels,
-        opts,
-        &mut FoldStarts::default(),
-    )?;
+    let fits = ThresholdFits::new(Rows::cells(tissue), &ex, &levels, opts)?;
     anyhow::ensure!(
         fits.runs_competent(),
         "{}:{} at τ {}: the competent receivers leave an arm too thin to fit, \

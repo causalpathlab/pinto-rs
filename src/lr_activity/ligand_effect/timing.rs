@@ -27,14 +27,21 @@ pub const JACKKNIFE: usize = 6;
 static NS: [AtomicU64; STAGES.len()] = [const { AtomicU64::new(0) }; STAGES.len()];
 static ALL_SKIPPED: AtomicU64 = AtomicU64::new(0);
 static PROPENSITY_FITS: AtomicU64 = AtomicU64::new(0);
-static HESSIANS: AtomicU64 = AtomicU64::new(0);
+static BOUND_STEPS: AtomicU64 = AtomicU64::new(0);
 static UNCONVERGED: AtomicU64 = AtomicU64::new(0);
+static FIRST_USE: AtomicU64 = AtomicU64::new(0);
 
-/// One logistic fit that computed `hessians` Hessians; `converged`
-/// false when it stopped at the step guard, not at the optimum.
-pub fn newton(hessians: usize, converged: bool) {
+/// One ligand propensity a pair asked for that its ligand's pre-fit did not
+/// cover ([`super::ligand_propensities`]), fitted on first use.
+pub fn first_use() {
+    FIRST_USE.fetch_add(1, Ordering::Relaxed);
+}
+
+/// One propensity fold fit that took `steps` bound steps; `converged` false
+/// when it stopped at the step guard, not at convergence.
+pub fn logistic(steps: usize, converged: bool) {
     PROPENSITY_FITS.fetch_add(1, Ordering::Relaxed);
-    HESSIANS.fetch_add(hessians as u64, Ordering::Relaxed);
+    BOUND_STEPS.fetch_add(steps as u64, Ordering::Relaxed);
     if !converged {
         UNCONVERGED.fetch_add(1, Ordering::Relaxed);
     }
@@ -67,11 +74,12 @@ pub fn summary() -> String {
     let fits = PROPENSITY_FITS.load(Ordering::Relaxed);
     format!(
         "{}; {} pairs with every fit skipped (thin \
-         arms); {} propensity fold fits, {:.1} Hessians each, {} not converged",
+         arms); {} propensity fold fits, {:.1} bound steps each, {} not converged; {} ligand propensities fitted on first use",
         stages.join(", "),
         ALL_SKIPPED.load(Ordering::Relaxed),
         fits,
-        HESSIANS.load(Ordering::Relaxed) as f64 / fits.max(1) as f64,
-        UNCONVERGED.load(Ordering::Relaxed)
+        BOUND_STEPS.load(Ordering::Relaxed) as f64 / fits.max(1) as f64,
+        UNCONVERGED.load(Ordering::Relaxed),
+        FIRST_USE.load(Ordering::Relaxed)
     )
 }

@@ -41,30 +41,24 @@
 //! a linear ridge for `m`, both on a shared confounder matrix. Double
 //! robustness means either one being right is enough for consistency;
 //! plainness is what lets one Gram matrix per fold serve every
-//! ligand-receptor pair. A fit whose confounders read off the response
-//! borders the shared exposure-side propensity ([`propensity`]) with those
-//! columns rather than refitting it ([`logistic_bordered`]).
+//! ligand-receptor pair. The propensity reads the ligand's exposure side alone
+//! (design, own ligand, niche), so one fit serves every pair of a ligand, and
+//! a stratum's ligands are fitted together ([`super::batched_propensity`]);
+//! the pair's receptor and response columns enter the outcome model.
 
+use super::batched_propensity::{fit_tasks, Task};
 use super::crossfit::{gather_rows, CrossFit, DesignView, DEFAULT_RIDGE, ROW_BLOCK};
 use super::fits::indicator;
 use super::inference::{clustered_sd, Estimate};
-use super::regression::{
-    fold_products, logistic_base, logistic_bordered, logistic_from, ridge_bordered, sigmoid,
-    subsample, LogisticBase,
-};
+use super::regression::{fold_products, ridge_bordered};
 use nalgebra::DVector;
 use rayon::prelude::*;
-use std::sync::Arc;
 
 /// Options for the nuisance fits.
 #[derive(Clone, Copy, Debug)]
 pub struct NuisanceOpts {
+    /// The ridge penalty of both nuisance models.
     pub ridge: f64,
-    /// Rows used to fit each fold's propensity model; the rest are only
-    /// predicted. The logistic fit is the one nuisance whose Gram cannot be
-    /// shared across pairs, so it is the one that is subsampled.
-    pub max_propensity_rows: usize,
-    pub seed: u64,
     /// Also predict every row held out by any fold with every fold's
     /// outcome model, averaged ([`RowPredictions::pooled_m0`]): what the
     /// viewer draws per receiver. Off in lra's own fits.
@@ -76,8 +70,6 @@ impl Default for NuisanceOpts {
     fn default() -> Self {
         Self {
             ridge: DEFAULT_RIDGE,
-            max_propensity_rows: 20_000,
-            seed: 42,
             #[cfg(feature = "view")]
             pooled_predictions: false,
         }
@@ -197,174 +189,33 @@ fn linear_predictor(
     }
 }
 
-/// Each fold's last solution of one propensity model, where the same fold
-/// of the next threshold starts: its training tiles are the same, so the solution
-/// is close. Another fold's is not a good start: the folds differ in space,
-/// and Newton takes more steps from it than from the marginal log-odds. The
-/// problem is strictly convex, so a start changes the steps, not the optimum.
-///
-#[derive(Clone, Default)]
-pub struct FoldStarts(Vec<Option<FoldStart>>);
-
-/// One fold's start: a solution, or the whole fit it came from, which a
-/// jackknife replicate of the same folds (rows left out,
-/// [`super::crossfit::LEFT_OUT`]) starts from: its Newton factor less those
-/// rows ([`LogisticBase::leaving_out`]), rather than a fresh Hessian.
-#[derive(Clone)]
-enum FoldStart {
-    Beta(nalgebra::DVector<f64>),
-    Fit(Arc<LogisticBase>),
-}
-
-impl FoldStart {
-    fn beta(&self) -> &nalgebra::DVector<f64> {
-        match self {
-            Self::Beta(b) => b,
-            Self::Fit(f) => &f.beta,
-        }
-    }
-}
-
-impl FoldStarts {
-    /// These solutions, of a model on the first `p` design columns and pair
-    /// columns after them, cut down to a nested model on the first `nested`
-    /// design columns and the same pair columns. The fits do not carry over:
-    /// they are of another design.
-    pub fn nested(&self, p: usize, nested: usize) -> Self {
-        Self(
-            self.0
-                .iter()
-                .map(|b| {
-                    b.as_ref().map(|b| {
-                        let s = b.beta().as_slice();
-                        FoldStart::Beta(nalgebra::DVector::from_iterator(
-                            nested + s.len() - p,
-                            s[..nested].iter().chain(&s[p..]).copied(),
-                        ))
-                    })
-                })
-                .collect(),
-        )
-    }
-}
-
 /// The cross-fitted propensity `e` of each row: a logistic ridge of `t` on
-/// the design and `extra` (standardized, [`super::regression::standardize`]), fitted per fold
-/// on the other folds' rows, each from its entry in `starts`, which it
-/// updates.
+/// the design and `extra` (standardized, [`super::regression::standardize`]),
+/// fitted per fold on the other folds' rows ([`super::batched_propensity`],
+/// a batch of one). Every fit starts from the marginal log-odds: its
+/// tolerance is a propensity's, so a warm start would leave the fit nearer
+/// the start than another path to the same model would, and a fit's
+/// propensity would depend on what was fitted before it.
 pub fn propensity(
     design: DesignView<'_>,
     cf: &CrossFit,
     t: &[bool],
     extra: &[&[f64]],
     opts: &NuisanceOpts,
-    starts: &mut FoldStarts,
 ) -> anyhow::Result<Propensity> {
-    use super::timing;
-    let n = design.x.nrows();
-    anyhow::ensure!(t.len() == n, "row count mismatch");
-    let tf = indicator(t);
-    let p = design.p;
-    starts.0.resize(cf.k, None);
-    // Folds are independent: fit them side by side on this worker's pool.
-    let folds: Vec<Option<Arc<LogisticBase>>> = (0..cf.k)
-        .into_par_iter()
-        .map(|k| {
-            let (train, test) = (&cf.train[k], &cf.test[k]);
-            if test.is_empty() {
-                return Ok(None);
-            }
-            anyhow::ensure!(!train.is_empty(), "fold {k} leaves no training rows");
-            let start = starts.0[k].as_ref().map(FoldStart::beta);
-            // A jackknife replicate: the full fit's rows less the ones left
-            // out, from its factor less theirs.
-            let replicate = match &starts.0[k] {
-                Some(FoldStart::Fit(b)) => b.leaving_out(&cf.fold, design.x, p, extra),
-                _ => None,
-            };
-            timing::time(timing::LOGISTIC, || match replicate {
-                Some(rep) => logistic_from(design.x, p, extra, &tf, opts.ridge, start, rep),
-                None => {
-                    let rows = subsample(train, opts.max_propensity_rows, opts.seed ^ k as u64);
-                    logistic_base(design.x, p, extra, &tf, &rows, opts.ridge, start)
-                }
-            })
-            .map(|b| Some(Arc::new(b)))
-        })
-        .collect::<anyhow::Result<_>>()?;
-    let mut e = vec![0.0; n];
-    for (k, base) in folds.iter().enumerate() {
-        let Some(base) = base else { continue };
-        linear_predictor(
-            design,
-            &cf.test[k],
-            base.beta.as_slice(),
-            extra,
-            |i, eta| e[i] = sigmoid(eta),
-        );
-        starts.0[k] = Some(FoldStart::Fit(Arc::clone(base)));
-    }
-    Ok(Propensity { e, folds })
+    let task = Task {
+        t,
+        cols: extra.to_vec(),
+    };
+    let mut fitted = super::timing::time(super::timing::LOGISTIC, || {
+        fit_tasks(design, cf, std::slice::from_ref(&task), opts.ridge, None)
+    })?;
+    Ok(fitted.pop().expect("one task, one fit"))
 }
 
-/// A cross-fitted propensity ([`propensity`]) with each fold's fit, from
-/// which a propensity with further columns starts ([`propensity_bordered`]).
+/// A cross-fitted propensity: each row's probability.
 pub struct Propensity {
     pub e: Vec<f64>,
-    folds: Vec<Option<Arc<LogisticBase>>>,
-}
-
-impl Propensity {
-    /// Each fold's solution, as the warm start of a fit that nests in or
-    /// follows this one.
-    pub fn starts(&self) -> FoldStarts {
-        FoldStarts(
-            self.folds
-                .iter()
-                .map(|f| f.as_ref().map(|f| FoldStart::Fit(Arc::clone(f))))
-                .collect(),
-        )
-    }
-}
-
-/// The cross-fitted propensity on the design, `extra` and `added`, each fold
-/// fitted from `base`'s fit of the same fold on the design and `extra`
-/// ([`logistic_bordered`]): the optimum [`propensity`] would reach on all
-/// the columns, at a fraction of the cost.
-pub fn propensity_bordered(
-    design: DesignView<'_>,
-    cf: &CrossFit,
-    t: &[bool],
-    extra: &[&[f64]],
-    added: &[&[f64]],
-    base: &Propensity,
-) -> anyhow::Result<Vec<f64>> {
-    use super::timing;
-    let n = design.x.nrows();
-    anyhow::ensure!(t.len() == n, "row count mismatch");
-    anyhow::ensure!(base.folds.len() == cf.k, "base propensity has other folds");
-    let tf = indicator(t);
-    let mut all: Vec<&[f64]> = extra.to_vec();
-    all.extend_from_slice(added);
-    let betas: Vec<Option<DVector<f64>>> = base
-        .folds
-        .par_iter()
-        .map(|fold| {
-            let Some(fold) = fold else { return Ok(None) };
-            timing::time(timing::LOGISTIC, || {
-                logistic_bordered(design.x, design.p, extra, added, &tf, fold)
-            })
-            .map(|(beta, _)| Some(beta))
-        })
-        .collect::<anyhow::Result<_>>()?;
-    let mut e = vec![0.0; n];
-    for (k, beta) in betas.iter().enumerate() {
-        let Some(beta) = beta else { continue };
-        linear_predictor(design, &cf.test[k], beta.as_slice(), &all, |i, eta| {
-            e[i] = sigmoid(eta)
-        });
-    }
-    Ok(e)
 }
 
 /// The per-row estimator pieces with the cross-fitted propensity `e` given

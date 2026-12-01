@@ -40,13 +40,7 @@ pub(super) fn read_rows(
         jackknife: Some(&tiles),
         ..rows
     };
-    let mut avg = over_thresholds(
-        jack_rows,
-        fit,
-        &taus,
-        Sensitivity::STEPS,
-        FoldStarts::default(),
-    )?;
+    let mut avg = over_thresholds(jack_rows, fit, &taus, Sensitivity::STEPS)?;
     if let Some(j) = avg.jackknife.first().copied() {
         j.apply(&mut avg.scopes[0], true);
     }

@@ -30,21 +30,12 @@
 //!
 //! A replicate's fits are exact, but cheap: the outcome ridge is solved on
 //! the full Grams less the tile's ([`super::crossfit::Design::leaving_out`]),
-//! and each fold's logistic propensity starts from the full fit's solution,
-//! which differs from the replicate's by one tile's worth of data, so its
-//! Newton steps converge in a few. This is the approximate leave-out of
-//! Giordano, Stephenson, Liu, Jordan & Broderick (2019, "A Swiss army
-//! infinitesimal jackknife", AISTATS, PMLR 89:1139) and Rad & Maleki (2020,
-//! "A scalable estimate of the out-of-sample prediction error via
-//! approximate leave-one-out cross-validation", J R Stat Soc B 82:965),
-//! one Newton step from the full solution, iterated to the replicate's
-//! optimum: the problem is strictly convex, so the start changes the steps,
-//! not the answer.
+//! and each fold's logistic propensity is fitted afresh on the rows kept, as
+//! every propensity is ([`super::batched_propensity`]).
 
 use super::effects::{complement, ScopeEffects, Sensitivity};
 use super::fits::Rows;
 use super::inference::Estimate;
-use super::overlap::FoldStarts;
 use super::thresholds::over_thresholds;
 pub use super::thresholds::PairFit;
 use super::tissue::Tissue;
@@ -107,8 +98,7 @@ pub fn jackknife(
     fit: &PairFit<'_>,
 ) -> anyhow::Result<Jackknife> {
     let pooled = &rows.scope_rows[0];
-    let headline =
-        |r: Rows<'_>, init: FoldStarts| over_thresholds(r, fit, &[], Sensitivity::NONE, init);
+    let headline = |r: Rows<'_>| over_thresholds(r, fit, &[], Sensitivity::NONE);
     let tiles = tiles_of(tissue, rows, inside);
     if tiles.len() < 2 {
         return Ok(Jackknife::NONE);
@@ -118,16 +108,13 @@ pub fn jackknife(
     let (full, competent, versus_rest) = match fit.opts.region_jackknife {
         RegionJackknife::Refit => {
             let sr = vec![pooled.clone(), inside.to_vec()];
-            let full_fit = headline(
-                Rows {
-                    steps: &[],
-                    scope_rows: &sr,
-                    share: None,
-                    jackknife: None,
-                    ..rows
-                },
-                FoldStarts::default(),
-            )?;
+            let full_fit = headline(Rows {
+                steps: &[],
+                scope_rows: &sr,
+                share: None,
+                jackknife: None,
+                ..rows
+            })?;
             let full = full_fit.scopes[1];
             if !full.competent.theta.is_finite() {
                 return Ok(Jackknife::NONE);
@@ -148,7 +135,7 @@ pub fn jackknife(
                         jackknife: None,
                         type_modifiers: rows.type_modifiers,
                     };
-                    headline(r, full_fit.starts.clone()).map(|a| {
+                    headline(r).map(|a| {
                         let e = a.scopes[1];
                         (e.competent.theta, e.versus_rest.theta)
                     })
@@ -171,16 +158,13 @@ pub fn jackknife(
                 sr.push(complement(inside, out));
                 sr.push(complement(&rest, out));
             }
-            let all = headline(
-                Rows {
-                    steps: &[],
-                    scope_rows: &sr,
-                    share: None,
-                    jackknife: None,
-                    ..rows
-                },
-                FoldStarts::default(),
-            )?;
+            let all = headline(Rows {
+                steps: &[],
+                scope_rows: &sr,
+                share: None,
+                jackknife: None,
+                ..rows
+            })?;
             let full = all.scopes[1];
             if !full.competent.theta.is_finite() {
                 return Ok(Jackknife::NONE);
