@@ -109,13 +109,16 @@ pub struct GroupRead {
 /// What a group read measures, by where the planted effect truly went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupRole {
-    /// The effect was planted in it: its rejections are power.
+    /// Planted in it, reached, and identifiable ([`GroupRead::causal`]): its
+    /// rejections are power.
     Causal,
     /// Not planted in it, but some of its receivers respond (a cell type
     /// overlapping a causal community, or a community sharing receivers
     /// with a causal one): its rejections are what reaches it.
     Reached,
-    /// None of its receivers respond: its rejections are type I errors.
+    /// None of its receivers respond, planted in it or not: its rejections
+    /// are type I errors. (A group planted in and reached whose effect is not
+    /// identifiable reads as reached.)
     Untouched,
 }
 
@@ -186,10 +189,15 @@ impl GroupKind {
 }
 
 impl GroupRead {
-    /// Whether the effect was planted in it: it has the planted effect's
-    /// sign.
+    /// Whether the group is causal for the run: the effect was planted in it
+    /// (it has the planted effect's sign), at least one of its competent
+    /// receivers truly responds (`reached_share` > 0), and the effect is
+    /// identifiable there: its `truth`, the realized effect contrasted between
+    /// the arms the estimator sees in the group, is defined and nonzero, so an
+    /// unbiased estimator centres away from zero. A group planted in but not
+    /// so reads as reached or untouched ([`GroupRole`]).
     pub fn causal(&self) -> bool {
-        self.sign != 0.0
+        self.sign != 0.0 && self.reached_share > 0.0 && self.truth.is_finite() && self.truth != 0.0
     }
 
     pub fn role(&self) -> GroupRole {
