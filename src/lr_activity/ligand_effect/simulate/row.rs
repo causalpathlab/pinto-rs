@@ -159,9 +159,22 @@ pub enum GroupKind {
 impl GroupKind {
     pub const ALL: [Self; 2] = [Self::CellType, Self::LinkCommunity];
 
-    /// Its column in the table of stratum reads.
+    /// Its key column in the table of stratum reads, and what that column
+    /// reads on a stratum not of this kind (the whole tissue, or the other
+    /// kind): the keys regular stratified lra's long tables use.
+    pub fn stratum_column(self) -> (&'static str, &'static str) {
+        match self {
+            Self::CellType => ("receiver_type", super::super::cell_type_strata::ANY_TYPE),
+            Self::LinkCommunity => (
+                "link_community",
+                super::super::output::collect::MARGINAL_LINK_COMMUNITY,
+            ),
+        }
+    }
+
+    /// Its name in the run_lra_simulate reply (`by_cell_type`, ...).
     #[cfg(feature = "view")]
-    pub fn column(self) -> &'static str {
+    pub fn reply_key(self) -> &'static str {
         match self {
             Self::CellType => "cell_type",
             Self::LinkCommunity => "link_community",

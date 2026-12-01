@@ -153,7 +153,7 @@ pub fn comparison(rows: &[SimRow], planted: Option<&str>) -> String {
 
 /// A scenario in words, without its replicate: the summary's grouping key.
 /// A planted region goes by its name, `planted`, when the run gives it.
-fn describe(
+pub(super) fn describe(
     s: &crate::lr_activity::ligand_effect::simulate::Scenario,
     planted: Option<&str>,
 ) -> String {

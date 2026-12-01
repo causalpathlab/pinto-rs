@@ -175,9 +175,13 @@ fn the_by_stratum_table_counts_each_types_runs() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("t").to_string_lossy().into_owned();
     let names = SimCellTypes::names(Some(&c));
-    let kind = GroupKind::CellType;
     let path = write_sim_strata(&out, (&rows, None), &names).unwrap();
-    let rates = read_group_rates(&path, kind).unwrap();
+    let rates = read_group_rates(&path)
+        .unwrap()
+        .into_iter()
+        .find(|(kind, _)| *kind == GroupKind::CellType)
+        .map(|(_, rates)| rates)
+        .unwrap_or_default();
     let runs = |r: usize| rates.iter().map(|g| g.runs[r]).sum::<usize>();
     // a read without an estimate (no competent receiver) is left out
     let estimable = rows

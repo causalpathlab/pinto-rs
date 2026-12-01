@@ -6,7 +6,6 @@ use super::fields::{confounding, field_sha256, SimShared};
 use super::reference_data::{CountDistributions, ReferenceProgramGenes};
 use super::row::{GroupRead, RegionRead, SimRow};
 use super::scenario::{Scenario, MAX_EFFECT_COEF};
-use crate::lr_activity::ligand_effect::association::marginal_correlation;
 use crate::lr_activity::ligand_effect::averaging::abf_weights;
 use crate::lr_activity::ligand_effect::baselines::{baselines, Baselines};
 use crate::lr_activity::ligand_effect::contacts::Contacts;
@@ -780,9 +779,6 @@ pub fn simulate(
             e,
         ),
     };
-    let comp_rows: Vec<u32> = (0..n as u32).filter(|&i| comp[i as usize]).collect();
-    let log_dose: Vec<f64> = exposure.dose.iter().map(|d| d.ln_1p()).collect();
-    let marginal_cor = marginal_correlation(&response.y, &log_dose, &comp_rows, rows.cf);
     Ok(SimRow {
         ligand: base.ligand.into(),
         receptor: base.receptor.into(),
@@ -790,7 +786,7 @@ pub fn simulate(
         truth,
         truth_exposed,
         estimate: e.competent,
-        marginal_cor,
+        marginal_cor: whole.row.marginal_cor,
         unadj: e.unadj,
         ipw: e.ipw,
         outcome: e.outcome,

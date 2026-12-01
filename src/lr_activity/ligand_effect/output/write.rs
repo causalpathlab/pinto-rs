@@ -364,9 +364,9 @@ struct StratumRow<'r> {
     run: usize,
     sim: &'r SimRow,
     read: &'r GroupRead,
-    /// The stratum on each axis: `link_community`, `sender_type`,
-    /// `receiver_type`, as regular stratified `lra`'s long tables name them.
-    keys: [String; 3],
+    /// The stratum: its `link_community` and `receiver_type`, as regular
+    /// stratified `lra`'s long tables key them (`sender_type` is any).
+    keys: [String; 2],
     planted: Option<bool>,
     /// The read's row with its p-values and local fdr filled.
     effect: EffectRow,
@@ -407,53 +407,55 @@ pub fn write_sim_strata(
             .find(|(c, _)| *c == code)
             .map_or_else(|| code.to_string(), |(_, n)| n.clone())
     };
-    let any = || "*".to_string();
-    let all = || crate::lr_activity::ligand_effect::tissue::ALL_SECTIONS.to_string();
-    let mut reads: Vec<StratumRow<'_>> = Vec::new();
+    use crate::lr_activity::ligand_effect::simulate::GroupKind;
+    let any = || GroupKind::CellType.stratum_column().1.to_string();
+    let all = || GroupKind::LinkCommunity.stratum_column().1.to_string();
+    // each run's reads, keyed by stratum
+    let mut keyed: Vec<(usize, &SimRow, &GroupRead, [String; 2])> = Vec::new();
     for (run, sim) in rows.iter().enumerate() {
-        let planted = planted.map(|p| p[run]);
-        let keyed = std::iter::once((&sim.whole, [all(), any(), any()]))
-            .chain(
-                sim.link_communities
-                    .iter()
-                    .map(|g| (g, [g.group.to_string(), any(), any()])),
-            )
-            .chain(
-                sim.cell_types
-                    .iter()
-                    .map(|g| (g, [all(), any(), name(g.group)])),
-            );
-        for (read, keys) in keyed {
-            reads.push(StratumRow {
+        keyed.push((run, sim, &sim.whole, [all(), any()]));
+        for g in &sim.link_communities {
+            keyed.push((run, sim, g, [g.group.to_string(), any()]));
+        }
+        for g in &sim.cell_types {
+            keyed.push((run, sim, g, [all(), name(g.group)]));
+        }
+    }
+    // p-values and local fdrs per stratum and scenario replicate, over its
+    // pairs: what one stratified `lra` run fills its stratum's table with
+    let mut families: std::collections::BTreeMap<(&[String; 2], String, usize), Vec<usize>> =
+        Default::default();
+    for (i, (_, sim, _, keys)) in keyed.iter().enumerate() {
+        let scenario = super::compare::describe(&sim.scenario, None);
+        families
+            .entry((keys, scenario, sim.scenario.rep))
+            .or_default()
+            .push(i);
+    }
+    let mut effects: Vec<Option<EffectRow>> = vec![None; keyed.len()];
+    for idx in families.values() {
+        let mut family: Vec<EffectRow> = idx.iter().map(|&i| keyed[i].2.row.clone()).collect();
+        report(&mut family, INTERNALS.min_arm);
+        for (&i, e) in idx.iter().zip(family) {
+            effects[i] = Some(e);
+        }
+    }
+    let reads: Vec<StratumRow<'_>> = keyed
+        .into_iter()
+        .zip(effects)
+        .map(|((run, sim, read, keys), effect)| {
+            let effect = effect.expect("every read is in a family");
+            StratumRow {
                 run,
                 sim,
                 read,
                 keys,
-                planted,
-                effect: read.row.clone(),
-                moments: Moments::of(&read.row.effects.competent),
-            });
-        }
-    }
-    // p-values and local fdrs per stratum and scenario, over its pairs: what
-    // one stratified `lra` run fills its stratum's table with
-    let scenario = |r: &StratumRow<'_>| serde_json::to_string(&r.sim.scenario).unwrap_or_default();
-    let mut by_stratum: std::collections::BTreeMap<([String; 3], String), Vec<usize>> =
-        Default::default();
-    for (i, r) in reads.iter().enumerate() {
-        by_stratum
-            .entry((r.keys.clone(), scenario(r)))
-            .or_default()
-            .push(i);
-    }
-    for idx in by_stratum.values() {
-        let mut effects: Vec<EffectRow> = idx.iter().map(|&i| reads[i].effect.clone()).collect();
-        report(&mut effects, INTERNALS.min_arm);
-        for (&i, e) in idx.iter().zip(effects) {
-            reads[i].moments = Moments::of(&e.effects.competent);
-            reads[i].effect = e;
-        }
-    }
+                planted: planted.map(|p| p[run]),
+                moments: Moments::of(&effect.effects.competent),
+                effect,
+            }
+        })
+        .collect();
     let path = super::lra_simulate_by_stratum_path(out);
     let mut c = Columns::new(&reads);
     c.i("run", |x| x.run)
@@ -463,8 +465,10 @@ pub fn write_sim_strata(
         c.i("planted", |x| usize::from(x.planted == Some(true)));
     }
     c.text("link_community", |x| x.keys[0].clone())
-        .text("sender_type", |x| x.keys[1].clone())
-        .text("receiver_type", |x| x.keys[2].clone())
+        .text("sender_type", |_| {
+            GroupKind::CellType.stratum_column().1.to_string()
+        })
+        .text("receiver_type", |x| x.keys[1].clone())
         .i("causal", |x| usize::from(x.read.causal()))
         .text("role", |x| x.read.role().name().to_string())
         .f("reached_share", |x| x.read.reached_share)

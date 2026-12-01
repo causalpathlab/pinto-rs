@@ -100,10 +100,19 @@ pub fn fit_reference_data(
 /// A file that is not text (a parquet labels table) is refused here, by
 /// name, rather than read as empty.
 fn check_text_labels(path: &str) -> anyhow::Result<()> {
-    let bytes = std::fs::read(path).map_err(|e| anyhow::anyhow!("labels {path}: {e}"))?;
-    let first = std::str::from_utf8(&bytes)
-        .ok()
-        .and_then(|t| t.lines().find(|l| !l.trim().is_empty()));
+    use std::io::Read;
+    // the head of the file is enough to tell text from binary
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(1 << 16).read_to_end(&mut head))
+        .map_err(|e| anyhow::anyhow!("labels {path}: {e}"))?;
+    let text = match std::str::from_utf8(&head) {
+        Ok(text) => text,
+        // a character cut at the head's end is still text
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&head[..e.valid_up_to()])?,
+        Err(_) => "",
+    };
+    let first = text.lines().find(|l| !l.trim().is_empty());
     anyhow::ensure!(
         first.is_some(),
         "labels {path}: not a text table. Reference-data labels are read as a cell and a \
