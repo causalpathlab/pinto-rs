@@ -125,6 +125,10 @@ pub struct TableRecord {
     /// A hash of the tissue the pairs are estimated on ([`tissue_key`]), so
     /// shards of another data set never merge.
     pub tissue: String,
+    /// Under cell-type stratification, the stratum the table was fitted
+    /// within ([`super::Settings::cell_type_stratum`]).
+    #[serde(default)]
+    pub cell_type_stratum: Option<crate::util::metadata::CellTypeStratumNames>,
 }
 
 /// SHA-256 of the cells' count, the features' names, the spatial contacts,
@@ -189,7 +193,7 @@ impl Header {
 #[derive(Serialize, Deserialize)]
 pub enum Contents {
     Lra(Box<ShardFile>),
-    Simulate(SimShardFile),
+    Simulate(Box<SimShardFile>),
 }
 
 impl Contents {
@@ -247,12 +251,23 @@ pub enum SimFinish {
         tile_width: f64,
         plant_region: Option<String>,
         reference_provenance: Option<String>,
+        /// Under `--causal-cell-types`, each read type's code and name.
+        #[serde(default)]
+        cell_types: Vec<(i64, String)>,
+        /// How the effect is planted in groups (`--causal-cell-types`,
+        /// `--effect-sign-mix`, `--min-receivers`), so shards planted
+        /// otherwise never merge.
+        #[serde(default)]
+        planted_groups: serde_json::Value,
     },
     /// One scenario (`--one`): the scored table and the sidecar, `record`
     /// the sidecar's JSON but for its pairs and table.
     One {
         plant_region: Option<String>,
         record: String,
+        /// Under `--causal-cell-types`, each read type's code and name.
+        #[serde(default)]
+        cell_types: Vec<(i64, String)>,
     },
 }
 
@@ -493,7 +508,7 @@ pub fn merge_sim(files: Vec<Contents>) -> anyhow::Result<(String, SimFinish, Vec
     let files: Vec<SimShardFile> = files
         .into_iter()
         .map(|f| match f {
-            Contents::Simulate(f) => Ok(f),
+            Contents::Simulate(f) => Ok(*f),
             Contents::Lra(_) => anyhow::bail!("a pinto lra shard among pinto lra simulate shards"),
         })
         .collect::<anyhow::Result<_>>()?;

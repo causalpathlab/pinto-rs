@@ -88,6 +88,7 @@
 mod association;
 mod averaging;
 mod baselines;
+pub mod cell_type_strata;
 mod confounders;
 mod contacts;
 mod crossfit;
@@ -228,6 +229,17 @@ pub struct Settings<'a> {
     /// link communities' links; `None` for every contact, and always for
     /// `lra`.
     pub plant_link_communities: Option<simulate::PlantLinkCommunities>,
+    /// `lra-simulate --causal-cell-types M`: each planted pair acts in 1 to
+    /// M receiver cell types, every run read on every type; `None` for no
+    /// cell type, and always for `lra`.
+    pub plant_cell_types: Option<usize>,
+    /// Under cell-type stratification, the stratum this run fits
+    /// ([`cell_type_strata`]): its tables are named by its tag and not
+    /// recorded as the run's own; `None` for every other run.
+    pub cell_type_stratum: Option<&'a crate::util::metadata::CellTypeStratumNames>,
+    /// `lra-simulate --effect-sign-mix`: the share of groups an effect is
+    /// planted in where it is negative; 0 for `lra`.
+    pub effect_sign_mix: f64,
     /// `lra simulate --reference-data` (and `--reference-data-labels`): the
     /// data set the program genes are drawn with; `None` draws them Poisson
     /// log-normal, and always for `lra`.
@@ -281,6 +293,7 @@ impl Settings<'_> {
             marginal_permutations: self.marginal,
             null_permutations: (self.null_permutations > 0).then_some(self.null_permutations),
             link_community: self.link_community,
+            cell_type_stratum: self.cell_type_stratum.cloned(),
         }
     }
 

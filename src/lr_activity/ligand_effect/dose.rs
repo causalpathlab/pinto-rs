@@ -57,6 +57,28 @@ impl Exposure {
         }
     }
 
+    /// This exposure's ligand `ligand_counts` seen through `contacts`
+    /// instead, its threshold read from the doses of the rows `inside`, as
+    /// [`Self::build_through`] makes it: the own and niche ligand, which no
+    /// contacts change, kept rather than computed again.
+    pub fn through(
+        &self,
+        tissue: &Tissue,
+        (contacts, inside): (&super::contacts::Contacts, Option<&[bool]>),
+        ligand_counts: &[f64],
+        opts: &EffectOpts,
+    ) -> Self {
+        let (_, dose) = contact_dose(contacts, &tissue.size_factor, ligand_counts);
+        let tau = choose_threshold(&receiver_doses(&dose, inside), opts);
+        Self {
+            tau,
+            t: exposed(&dose, tau),
+            own: self.own.clone(),
+            niche: self.niche.clone(),
+            dose,
+        }
+    }
+
     /// The exposure at the threshold an average leaned on, else the headline's.
     pub fn leaned_on(&self, abf: AbfSummary) -> Vec<bool> {
         if abf.top_tau.is_finite() && abf.top_tau != self.tau {

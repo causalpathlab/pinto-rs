@@ -93,7 +93,8 @@ pub fn clear_single_outputs(out: &str) -> anyhow::Result<()> {
     let earlier = [
         output::lra_simulate_sidecar_path(out),
         output::lra_simulate_path(out),
-        output::lra_simulate_link_communities_path(out),
+        output::lra_simulate_groups_path(out, simulate::GroupKind::LinkCommunity),
+        output::lra_simulate_groups_path(out, simulate::GroupKind::CellType),
     ];
     for path in &earlier {
         crate::util::staging::remove_file_if_present(path)
@@ -147,6 +148,7 @@ pub fn run_simulate_one(
     };
     let region = planted_region(tissue, a.plant_region)?;
     let communities = super::sim_communities(inp, &prep)?;
+    let cell_types = super::sim_cell_types(inp, &prep)?;
     let scen = Scenario {
         region,
         ..one.scenario
@@ -253,6 +255,8 @@ pub fn run_simulate_one(
             field: Some(&field),
             reference_data: reference_data.as_ref(),
             communities: communities.as_ref(),
+            cell_types: cell_types.as_ref(),
+            effect_sign_mix: a.effect_sign_mix,
         };
         let s = if l.planted {
             scen
@@ -308,6 +312,10 @@ pub fn run_simulate_one(
                 .map(|k| k.view.community.link_community)
                 .collect::<Vec<i64>>()
         }),
+        "plant_cell_types": super::planted_groups(a)["plant_cell_types"],
+        "cell_types": cell_types.as_ref().map(|c| simulate::SimCellTypes::names(Some(c))),
+        // recorded only when asked, so an earlier call's sidecar still matches
+        "effect_sign_mix": (a.effect_sign_mix > 0.0).then_some(a.effect_sign_mix),
         "reference_data": reference_data.as_ref().map(|r| r.provenance()),
         "planted": n1,
         "null": n0,
@@ -330,6 +338,7 @@ pub fn run_simulate_one(
     let finish = shard::SimFinish::One {
         plant_region: a.plant_region.map(str::to_string),
         record: serde_json::to_string(&record)?,
+        cell_types: simulate::SimCellTypes::names(cell_types.as_ref()),
     };
     if let Some(s) = shard {
         let described: Vec<String> = labelled
@@ -351,7 +360,7 @@ pub fn run_simulate_one(
 /// `record` with the pairs and the table filled in.
 pub(super) fn finish_one(
     out: &str,
-    plant_region: Option<&str>,
+    (plant_region, cell_types): (Option<&str>, &[(i64, String)]),
     record: &str,
     runs: Vec<shard::SimRun>,
 ) -> anyhow::Result<()> {
@@ -385,9 +394,14 @@ pub(super) fn finish_one(
         rows.push(r);
     }
     output::write_sim_scored(&table, &rows, plant_region, &planted)?;
-    let reads = output::lra_simulate_link_communities_path(out);
-    if output::write_sim_link_communities(&reads, &rows, Some(&planted))? {
-        record["link_communities_table"] = crate::lr_activity::recorded(Path::new(&reads)).into();
+    for (kind, key) in [
+        (simulate::GroupKind::LinkCommunity, "link_communities_table"),
+        (simulate::GroupKind::CellType, "cell_types_table"),
+    ] {
+        let reads = (&rows[..], Some(&planted[..]));
+        if let Some(path) = output::write_sim_group_reads(out, kind, reads, cell_types)? {
+            record[key] = crate::lr_activity::recorded(Path::new(&path)).into();
+        }
     }
     let (n1, n0) = (record["planted"].clone(), record["null"].clone());
     record["pairs"] = pairs.into();

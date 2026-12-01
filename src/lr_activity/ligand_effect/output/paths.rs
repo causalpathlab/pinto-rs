@@ -50,9 +50,47 @@ pub fn lra_simulate_path(out: &str) -> String {
 }
 
 /// `{out}.lra-simulate.link-communities.parquet`, each run's reads on its
-/// link communities under `--causal-link-communities`.
+/// link communities under an effect planted in groups.
 pub fn lra_simulate_link_communities_path(out: &str) -> String {
     format!("{out}.lra-simulate.link-communities.parquet")
+}
+
+/// `{out}.lra-simulate.by-cell-type.parquet`, each run's reads on every
+/// receiver cell type under an effect planted in groups.
+pub fn lra_simulate_by_cell_type_path(out: &str) -> String {
+    format!("{out}.lra-simulate.by-cell-type.parquet")
+}
+
+/// `{out}`'s table of every run's reads on groups of `kind`.
+pub fn lra_simulate_groups_path(
+    out: &str,
+    kind: crate::lr_activity::ligand_effect::simulate::GroupKind,
+) -> String {
+    use crate::lr_activity::ligand_effect::simulate::GroupKind;
+    match kind {
+        GroupKind::CellType => lra_simulate_by_cell_type_path(out),
+        GroupKind::LinkCommunity => lra_simulate_link_communities_path(out),
+    }
+}
+
+/// The tables of group reads beside the simulate table `table`
+/// (`{out}.lra-simulate.parquet`), each with its kind: receiver cell types,
+/// then link communities; none for a path that is not one.
+#[cfg(feature = "view")]
+pub fn group_tables_beside(
+    table: &str,
+) -> Vec<(
+    crate::lr_activity::ligand_effect::simulate::GroupKind,
+    String,
+)> {
+    use crate::lr_activity::ligand_effect::simulate::GroupKind;
+    table
+        .strip_suffix(".lra-simulate.parquet")
+        .map_or_else(Vec::new, |out| {
+            GroupKind::ALL
+                .map(|kind| (kind, lra_simulate_groups_path(out, kind)))
+                .to_vec()
+        })
 }
 
 /// `{out}.lra-simulate.json`, a single-scenario call's sidecar: written last,

@@ -298,6 +298,45 @@ pub struct LraView {
     together_drawn: Option<(TogetherKey, Together)>,
     /// How the pairs' links are read by cell type.
     pub look: TypeLook,
+    /// The run's `lra simulate` check by group, when it planted in link
+    /// communities or cell types ([`power_by_group`]); empty otherwise.
+    pub power_by_group: Vec<GroupPower>,
+}
+
+/// One kind of group's `lra simulate` check: each group's runs and
+/// rejections by role at each effect size.
+pub type GroupPower = (
+    crate::lr_activity::ligand_effect::simulate::GroupKind,
+    Vec<crate::lr_activity::ligand_effect::output::GroupRates>,
+);
+
+/// The run's recorded `lra simulate` check (its manifest's
+/// `outputs.lra.simulate`) by group: each kind's table of group reads
+/// beside it (receiver cell types, link communities) that exists, read
+/// into each group's power, reach and type I error at each effect size;
+/// empty without one.
+pub fn power_by_group(
+    manifest: &std::path::Path,
+    meta: &crate::util::metadata::PintoMetadata,
+) -> Vec<GroupPower> {
+    use crate::lr_activity::ligand_effect::output::{group_tables_beside, read_group_rates};
+    let Some(table) = meta
+        .outputs
+        .lra
+        .simulate
+        .as_deref()
+        .and_then(|table| crate::util::metadata::resolve_beside(manifest, table))
+    else {
+        return Vec::new();
+    };
+    group_tables_beside(&table.to_string_lossy())
+        .into_iter()
+        .filter(|(_, path)| std::path::Path::new(path).exists())
+        .filter_map(|(kind, path)| {
+            let rates = read_group_rates(&path, kind).ok()?;
+            (!rates.is_empty()).then_some((kind, rates))
+        })
+        .collect()
 }
 
 impl LraView {
@@ -320,6 +359,7 @@ impl LraView {
             look: TypeLook::default(),
             together: false,
             together_drawn: None,
+            power_by_group: Vec::new(),
         };
         let first = v.stage(Which::At(0))?;
         v.commit(first);

@@ -146,9 +146,17 @@ pub struct SimShared<'a> {
     /// The reference data the program genes are drawn with
     /// ([`super::reference_data`]); `None` draws them Poisson log-normal.
     pub reference_data: Option<&'a super::reference_data::ReferenceProgramGenes>,
-    /// The planted link community and the one read beside it
-    /// ([`super::communities`]); `None` plants through every contact.
+    /// The link communities every run is read on, and planted through under
+    /// `--causal-link-communities` ([`super::communities`]); `None` reads
+    /// none.
     pub communities: Option<&'a super::communities::SimCommunities>,
+    /// The receiver cell types an effect can be planted in and every run is
+    /// read on ([`super::communities::SimCellTypes`]); `None` reads none.
+    pub cell_types: Option<&'a super::communities::SimCellTypes>,
+    /// `--effect-sign-mix`: the share of causal groups (link communities or
+    /// cell types) where the planted effect is negative
+    /// ([`super::communities::group_signs`]).
+    pub effect_sign_mix: f64,
 }
 
 /// The hex sha256 of a hidden field's values, little-endian f64 bytes: the

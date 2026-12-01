@@ -39,7 +39,16 @@ impl LraInputArgs {
         let data_files: Vec<Box<str>> = match (&run, self.data_files.is_empty()) {
             (_, false) => self.data_files.clone(),
             (Some(r), true) => {
-                let listed = r.meta.data_files.clone().unwrap_or_default();
+                // a run fitted on feature modules lists their summed counts
+                // as its data: lra reads the genes they were summed from
+                let listed = r
+                    .meta
+                    .feature_modules
+                    .as_ref()
+                    .filter(|m| m.module_level())
+                    .and_then(|m| m.feature_data_files.clone())
+                    .or_else(|| r.meta.data_files.clone())
+                    .unwrap_or_default();
                 anyhow::ensure!(
                     !listed.is_empty(),
                     "{} lists no data_files; pass the data files on the command line",

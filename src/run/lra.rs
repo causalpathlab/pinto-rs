@@ -126,8 +126,8 @@ lra_tool_args!(LraToolArgs {
     /// community ([`LraToolArgs::stratifies`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub marginal_only: bool,
-    /// `--min-receivers`: the fewest receivers a link community needs to
-    /// be fitted (with `link_community`, or in a stratified run).
+    /// `--min-receivers`: the fewest receivers a link community or
+    /// cell-type stratum needs to be fitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_receivers: Option<usize>,
 } {
@@ -217,6 +217,16 @@ impl LraToolArgs {
     /// on the whole tissue, decided as it decides it
     /// ([`crate::lr_activity::stratifies_by_default`]) from the run's
     /// manifest alone.
+    /// Whether the call fits every pair on the whole tissue: a contact-effect
+    /// run without `link_community`, `shard` or `only`, whose by-cell-type
+    /// table is its own or none.
+    fn full_run(&self, method: LraMethod) -> bool {
+        method == LraMethod::ContactEffect
+            && self.link_community.is_none()
+            && self.shard.is_none()
+            && self.only.is_empty()
+    }
+
     fn stratifies(&self, method: LraMethod) -> bool {
         let one_scope = self.marginal_only
             || self.link_community.is_some()
@@ -314,6 +324,14 @@ lra_tool_args!(LraSimulateToolArgs {
     pub planted_link_share: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_receivers: Option<usize>,
+    /// `--causal-cell-types`: each planted pair's effect in a few receiver
+    /// cell types, every run read on every type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub causal_cell_types: Option<u32>,
+    /// `--effect-sign-mix`: the share of groups an effect is planted in
+    /// where it is negative.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect_sign_mix: Option<f64>,
     /// `--reference-data` and `--reference-data-labels`: the data set the
     /// program genes are drawn with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -419,6 +437,11 @@ impl LraSimulateToolArgs {
                 }),
                 self.min_receivers.unwrap_or(crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS),
             ),
+            "plant_cell_types": self.causal_cell_types.map(|max_causal| json!({
+                "max_causal": max_causal,
+                "min_receivers": self.min_receivers.unwrap_or(crate::lr_activity::ligand_effect::link_community_scope::MIN_RECEIVERS),
+            })),
+            "effect_sign_mix": self.effect_sign_mix.filter(|&s| s > 0.0),
             "assignment": crate::util::cli::value_name(&self.pair_assignment()?),
         });
         let differs: Vec<&str> = [
@@ -427,6 +450,8 @@ impl LraSimulateToolArgs {
             "seed",
             "plant_region",
             "plant_link_communities",
+            "plant_cell_types",
+            "effect_sign_mix",
             "assignment",
         ]
         .into_iter()
@@ -711,6 +736,12 @@ pub(super) fn lra_simulate_argv(
     if let Some(n) = a.min_receivers {
         argv.push(flag_value("--min-receivers", n));
     }
+    if let Some(m) = a.causal_cell_types {
+        argv.push(flag_value("--causal-cell-types", m));
+    }
+    if let Some(s) = a.effect_sign_mix.filter(|&s| s > 0.0) {
+        argv.push(flag_value("--effect-sign-mix", s));
+    }
     // the labels go in whether or not the data does, so the command's own
     // check refuses labels with no data
     if let Some(r) = &a.reference_data {
@@ -935,7 +966,7 @@ pub(super) fn lra(cli: &clap::Command, a: LraToolArgs, cx: &Call) -> anyhow::Res
                 cx,
                 &always,
                 || made_as_asked(&a, method, &manifest, &made),
-                |checked| lra_reply(&a, method, checked.then_some(&argv[..]), run, &made),
+                |checked| lra_reply(&a, method, checked.then_some(&argv[..]), run, (&o, &made)),
             ) {
                 return reply;
             }
@@ -967,7 +998,7 @@ pub(super) fn lra(cli: &clap::Command, a: LraToolArgs, cx: &Call) -> anyhow::Res
     if let Some(s) = shard {
         return Ok(shard_reply(s, &argv, &out, &made, a.link_community));
     }
-    lra_reply(&a, method, Some(&argv), run, &made)
+    lra_reply(&a, method, Some(&argv), run, (&out, &made))
 }
 
 /// The `run_lra_merge` call putting together the `N` shards of `shard`'s
@@ -1041,7 +1072,7 @@ fn lra_reply(
     method: LraMethod,
     command: Option<&[String]>,
     run: Option<&str>,
-    made: &[PathBuf],
+    (out, made): (&str, &[PathBuf]),
 ) -> anyhow::Result<Vec<Content>> {
     // a stratified run leaves out the communities too small to fit
     let left_out = |p: &PathBuf| {
@@ -1050,9 +1081,15 @@ fn lra_reply(
             .is_some()
             && !made_already(p)
     };
+    // a stratified run estimates within the cell types when the input names
+    // them, which only the run itself knows: its long table, when written
+    // (a full run removes an older run's)
+    let by_cell_type =
+        PathBuf::from(crate::lr_activity::ligand_effect::cell_type_strata::by_cell_type_path(out));
     let written: Vec<String> = made
         .iter()
         .filter(|p| !left_out(p))
+        .chain(Some(&by_cell_type).filter(|p| a.full_run(method) && made_already(p)))
         .map(|p| shown_path(p))
         .collect();
     let mut reply = if method == LraMethod::ContactEffect {
@@ -1393,13 +1430,57 @@ fn sim_shard_reply(shard: Shard, argv: &[String], out: &str, made: &[PathBuf]) -
 /// The reply to a finished `pinto lra simulate`: the comparison table, and
 /// the command that made it when known.
 fn simulate_reply(command: Option<&[String]>, made: &[PathBuf]) -> anyhow::Result<Vec<Content>> {
+    use crate::lr_activity::ligand_effect::simulate::GroupRole;
     let table = made[0].to_string_lossy();
     let runs = read_sim_runs(&table)?;
     let mut reply = comparison_summary(&runs, read_planted_region(&table).as_deref());
     if let Some(argv) = command {
         reply["command"] = script::pinto_line(argv).into();
     }
-    let written: Vec<String> = made.iter().map(|p| shown_path(p)).collect();
+    // under an effect planted in groups, each group's power, reach and type
+    // I error per effect size, for each kind read (cell types, link
+    // communities)
+    let rate = |k: usize, n: usize| {
+        if n == 0 {
+            Value::Null
+        } else {
+            share(k as f64 / n as f64)
+        }
+    };
+    let mut by_group = Vec::new();
+    for (kind, path) in output::group_tables_beside(&table) {
+        let path = PathBuf::from(path);
+        if !path.exists() {
+            continue;
+        }
+        // a table an older pinto wrote is passed over, said so
+        let rates = match output::read_group_rates(&path.to_string_lossy(), kind) {
+            Ok(rates) => rates,
+            Err(e) => {
+                log::warn!("{e:#}");
+                continue;
+            }
+        };
+        let rates: Vec<Value> = rates
+            .into_iter()
+            .map(|g| {
+                let mut v = json!({"effect_pve": g.effect_pve, kind.column(): &*g.group});
+                for (r, role) in GroupRole::ALL.iter().enumerate() {
+                    v[format!("{}_runs", role.name())] = g.runs[r].into();
+                    v[role.rate().replace(' ', "_").to_lowercase()] =
+                        rate(g.rejected[r], g.runs[r]);
+                }
+                v
+            })
+            .collect();
+        reply[format!("by_{}", kind.column())] = json!(rates);
+        by_group.push(path);
+    }
+    let written: Vec<String> = made
+        .iter()
+        .chain(&by_group)
+        .map(|p| shown_path(p))
+        .collect();
     reply["written"] = json!(written);
     Ok(vec![Content::Json(reply)])
 }

@@ -146,6 +146,7 @@ pub fn jackknife(
                         scope_rows: &sr,
                         share: None,
                         jackknife: None,
+                        type_modifiers: rows.type_modifiers,
                     };
                     headline(r, full_fit.starts.clone()).map(|a| {
                         let e = a.scopes[1];

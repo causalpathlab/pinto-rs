@@ -989,7 +989,10 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
              run with link communities, it also estimates through each link community (as \
              link_community K would, those with fewer than min_receivers left out), each \
              community's tables beside, all collected into {out}.lra.by-link-community.parquet \
-             with a link_community column (all for the whole tissue); marginal_only, \
+             with a link_community column (all for the whole tissue); and, when the input \
+             names cell types, within each receiving cell type and each sending -> receiving \
+             type pair, collected into {out}.lra.by-cell-type.parquet with sender_type and \
+             receiver_type columns (* for any). marginal_only, \
              link_community, shard or only estimate the one scope they name. With shard I/N, only \
              shard I of the pairs to {out}.lra.shard-I-of-N.cbor (no table, nothing in the \
              manifest), each shard its own job, then run_lra_merge writes the tables; with cluster_shards N, \
@@ -1060,6 +1063,8 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
                     "read_link_communities": sim("read_link_communities", json!({"type": "integer", "minimum": 1})),
                     "planted_link_share": sim("planted_link_share", json!({"type": "number", "exclusiveMinimum": 0, "maximum": 1})),
                     "min_receivers": sim("min_receivers", json!({"type": "integer", "minimum": 1})),
+                    "causal_cell_types": sim("causal_cell_types", json!({"type": "integer", "minimum": 1})),
+                    "effect_sign_mix": sim("effect_sign_mix", json!({"type": "number", "minimum": 0, "maximum": 1})),
                     "reference_data": long_flag_arg(sim_cmd, "reference_data", json!({"type": "string"})),
                     "reference_data_labels": sim("reference_data_labels", json!({"type": "string"})),
                     "one": sim("one", json!({"type": "boolean"})),

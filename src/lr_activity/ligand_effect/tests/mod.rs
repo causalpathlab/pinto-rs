@@ -2,6 +2,7 @@ mod adjustment;
 mod averaging;
 mod baselines;
 mod benchmark;
+mod cell_type_strata;
 mod clusters;
 mod combining;
 mod covariates;
@@ -13,6 +14,7 @@ mod null_draws;
 mod only;
 mod overlap;
 mod pairs;
+mod planted_cell_type;
 mod planted_community;
 #[cfg(feature = "view")]
 mod potential_outcomes;
@@ -72,6 +74,8 @@ pub(super) fn run_sim(
         field: None,
         reference_data: None,
         communities: None,
+        cell_types: None,
+        effect_sign_mix: 0.0,
     };
     super::simulate::simulate(tissue, base, &shared, scen, opts, seed)
 }

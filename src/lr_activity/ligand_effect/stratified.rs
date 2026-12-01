@@ -14,12 +14,13 @@
 //! with a `link_community` column (`all` for the whole tissue's rows), as
 //! `pinto lra merge` collects them.
 
+use super::cell_type_strata::{run_cell_type_strata, ByCellType};
 use super::link_community_scope::{
     community_inputs, community_scope, community_sizes, table_and_thresholds_paths,
-    CommunityNotFitted,
+    CommunityNotFitted, CommunityScope,
 };
 use super::output::collect::collect_link_community_tables;
-use super::pipeline::{prepare, run_prepared};
+use super::pipeline::{prepare, run_prepared, Prepared};
 use super::receivers::receiver_rows;
 use super::{RunInputs, Settings};
 use log::info;
@@ -39,23 +40,60 @@ pub struct Stratified {
 /// as its own run would fit it, collected into one table. The receivers are
 /// prepared once: each community's tissue is the whole tissue's under it
 /// ([`super::tissue::Tissue::enter_community`]).
+#[cfg(test)]
 pub fn run_stratified(inp: &RunInputs<'_>) -> anyhow::Result<Stratified> {
+    run_strata(inp, true, false).map(|(s, _)| s.expect("stratified by link community"))
+}
+
+/// The whole tissue, then every link community (`link_communities`, as
+/// [`run_stratified`]) and every cell-type stratum (`cell_types`,
+/// [`super::cell_type_strata`]), the receivers prepared once for them all.
+pub fn run_strata(
+    inp: &RunInputs<'_>,
+    link_communities: bool,
+    cell_types: bool,
+) -> anyhow::Result<(Option<Stratified>, Option<ByCellType>)> {
     let a = &inp.settings;
     anyhow::ensure!(
         a.link_community.is_none() && a.shard.is_none() && a.only.is_empty(),
-        "a stratified run fits every pair on the whole tissue and every link \
-         community: give it without --link-community, --shard or --only"
+        "a stratified run fits every pair on the whole tissue and every stratum: give it \
+         without --link-community, --shard or --only"
     );
-    let community_of_pair = inp.link_community_of_pair.ok_or_else(|| {
-        anyhow::anyhow!(
-            "a stratified run: the contacts carry no link communities \
-             (it needs a --from run with a link_community table)"
-        )
-    })?;
-    info!("Stratified by link community: the whole tissue first");
+    let community_of_pair = match link_communities {
+        true => Some(inp.link_community_of_pair.ok_or_else(|| {
+            anyhow::anyhow!(
+                "a stratified run: the contacts carry no link communities \
+                 (it needs a --from run with a link_community table)"
+            )
+        })?),
+        false => None,
+    };
+    info!("Stratified: the whole tissue first");
     let mut prep = prepare(inp)?;
     run_prepared(inp, &prep)?;
-    let mut tables = vec![table_and_thresholds_paths(a.out, a.only, None).0];
+    let whole = table_and_thresholds_paths(a.out, a.only, None).0;
+    let by_link = match community_of_pair {
+        Some(of_pair) => Some(link_community_strata(inp, &mut prep, of_pair, &whole)?),
+        None => None,
+    };
+    let by_type = match cell_types {
+        true => run_cell_type_strata(inp, &mut prep, &whole)?,
+        false => None,
+    };
+    Ok((by_link, by_type))
+}
+
+/// Every link community of `inp`'s contacts (each pair's in
+/// `community_of_pair`) fitted in turn on `prep`, collected with the whole
+/// tissue's table `whole`.
+fn link_community_strata(
+    inp: &RunInputs<'_>,
+    prep: &mut Prepared,
+    community_of_pair: &[i64],
+    whole: &str,
+) -> anyhow::Result<Stratified> {
+    let a = &inp.settings;
+    let mut tables = vec![whole.to_string()];
     let (mut fitted, mut skipped) = (Vec::new(), Vec::new());
     let (_, row_of) = receiver_rows(inp.coords, inp.pairs);
     let n_rows = prep.tissue.n();
@@ -63,43 +101,25 @@ pub fn run_stratified(inp: &RunInputs<'_>) -> anyhow::Result<Stratified> {
     for (n, size) in sizes.iter().enumerate() {
         let k = size.link_community;
         let inputs = community_inputs(inp.pairs, community_of_pair, k, a.min_receivers)?;
-        let entered = community_scope(&inputs, &row_of, n_rows)
-            .and_then(|scope| prep.tissue.enter_community(scope));
-        let whole = match entered {
-            Ok(whole) => whole,
-            Err(e) => match e.downcast_ref::<CommunityNotFitted>() {
-                Some(why) => {
-                    info!("Link community {k}: left out, {why}");
-                    skipped.push((k, why.to_string()));
-                    continue;
-                }
-                None => return Err(e.context(format!("link community {k}"))),
-            },
+        let scope = community_scope(&inputs, &row_of, n_rows);
+        let settings = Settings {
+            link_community: Some(k),
+            ..a.clone()
         };
-        info!(
-            "Link community {k} ({} of {}): {} links, {} receivers",
-            n + 1,
-            sizes.len(),
-            size.links,
-            prep.tissue
-                .community
-                .as_ref()
-                .map_or(0, |c| c.receiver_rows.len())
-        );
-        let community = RunInputs {
-            settings: Settings {
-                link_community: Some(k),
-                // the co-expression baselines describe the whole tissue
-                marginal: None,
-                ..a.clone()
-            },
-            ..*inp
-        };
-        let ran = run_prepared(&community, &prep);
-        prep.tissue.leave_community(whole);
-        ran.map_err(|e| e.context(format!("link community {k}")))?;
-        tables.push(table_and_thresholds_paths(a.out, a.only, Some(k)).0);
-        fitted.push(k);
+        let place = format!("{} of {}, {} links", n + 1, sizes.len(), size.links);
+        match fit_stratum(
+            inp,
+            prep,
+            scope,
+            settings,
+            (&format!("Link community {k}"), &place),
+        )? {
+            Some(why) => skipped.push((k, why)),
+            None => {
+                tables.push(table_and_thresholds_paths(a.out, a.only, Some(k)).0);
+                fitted.push(k);
+            }
+        }
     }
     let ran = Stratified {
         table: collect_link_community_tables(&tables, a.out)?,
@@ -108,6 +128,51 @@ pub fn run_stratified(inp: &RunInputs<'_>) -> anyhow::Result<Stratified> {
     };
     crate::util::staging::say(ran.summary());
     Ok(ran)
+}
+
+/// One stratum of `prep`'s tissue fitted as its own run of `inp` with
+/// `settings`: its `scope` entered, every pair fitted, the whole tissue
+/// left again, logged as `label` (`place` its count and size). `Some` of why
+/// it was left out when it cannot be fitted ([`CommunityNotFitted`]); the
+/// permutation baselines describe the whole tissue, so none is fitted.
+pub(super) fn fit_stratum(
+    inp: &RunInputs<'_>,
+    prep: &mut Prepared,
+    scope: anyhow::Result<CommunityScope>,
+    settings: Settings<'_>,
+    (label, place): (&str, &str),
+) -> anyhow::Result<Option<String>> {
+    let entered = scope.and_then(|scope| prep.tissue.enter_community(scope));
+    let whole = match entered {
+        Ok(whole) => whole,
+        Err(e) => {
+            return match e.downcast_ref::<CommunityNotFitted>() {
+                Some(why) => {
+                    info!("{label}: left out, {why}");
+                    Ok(Some(why.to_string()))
+                }
+                None => Err(e.context(label.to_string())),
+            }
+        }
+    };
+    info!(
+        "{label} ({place}): {} receivers",
+        prep.tissue
+            .community
+            .as_ref()
+            .map_or(0, |c| c.receiver_rows.len())
+    );
+    let stratum = RunInputs {
+        settings: Settings {
+            marginal: None,
+            ..settings
+        },
+        ..*inp
+    };
+    let ran = run_prepared(&stratum, prep);
+    prep.tissue.leave_community(whole);
+    ran.map_err(|e| e.context(label.to_string()))?;
+    Ok(None)
 }
 
 impl Stratified {

@@ -529,6 +529,7 @@ fn table_record(a: &Settings<'_>, prep: &Prepared, marginal: Option<&Marginal>) 
         reference_record: prep.reference_record.clone(),
         n_all: prep.n_all,
         tissue: prep.tissue_key.clone(),
+        cell_type_stratum: a.cell_type_stratum.cloned(),
     }
 }
 
@@ -557,7 +558,7 @@ fn record_tables(
     let options = record.options.clone();
     let (table, thresholds) = (recorded(path), recorded(thresholds_path));
     let (celltype, null) = (celltype.map(recorded), null.map(recorded));
-    if only.is_empty() && options.link_community.is_none() {
+    if only.is_empty() && options.link_community.is_none() && options.cell_type_stratum.is_none() {
         let reference = record
             .reference_record
             .as_deref()
@@ -606,9 +607,15 @@ fn write_tables(
     null: Option<&[NullRow]>,
 ) -> anyhow::Result<(String, String)> {
     let link_community = record.options.link_community;
-    let (path, thresholds_path) =
-        super::link_community_scope::table_and_thresholds_paths(out, only, link_community);
-    let q_scope = super::link_community_scope::q_scope(only, n_pairs, record.n_all, link_community);
+    let stratum = record.cell_type_stratum.as_ref();
+    let (path, thresholds_path) = match stratum {
+        Some(s) => super::cell_type_strata::table_and_thresholds_paths(out, &s.tag()),
+        None => super::link_community_scope::table_and_thresholds_paths(out, only, link_community),
+    };
+    let q_scope = match stratum {
+        Some(s) => format!("co-expression lfdr fitted within {}", s.label()),
+        None => super::link_community_scope::q_scope(only, n_pairs, record.n_all, link_community),
+    };
     output::write_effects(&path, rows, &q_scope, celltype.is_some())?;
     output::write_thresholds(&thresholds_path, rows)?;
     // an older run's curve table beside the table no longer matches it
@@ -776,7 +783,10 @@ fn finish(
         celltype.as_deref(),
         null.as_deref(),
     )?;
-    print_run_summary(&record.manifest, only, &rows, &path, &q_scope);
+    // a cell-type stratum ends in the run's by-cell-type summary
+    if record.cell_type_stratum.is_none() {
+        print_run_summary(&record.manifest, only, &rows, &path, &q_scope);
+    }
     Ok(path)
 }
 
@@ -966,6 +976,9 @@ struct Benchmark<'a> {
     reference_data: Option<&'a simulate::reference_data::ReferenceProgramGenes>,
     /// `--causal-link-communities` ([`sim_communities`]).
     communities: Option<&'a simulate::SimCommunities>,
+    /// `--causal-cell-types` ([`sim_cell_types`]) and `--effect-sign-mix`.
+    cell_types: Option<&'a simulate::SimCellTypes>,
+    effect_sign_mix: f64,
 }
 
 /// `--reference-data` fitted over the program genes of the pairs `order`, each
@@ -1096,6 +1109,8 @@ impl Benchmark<'_> {
             field: None,
             reference_data: self.reference_data,
             communities: self.communities,
+            cell_types: self.cell_types,
+            effect_sign_mix: self.effect_sign_mix,
         };
         // Scenarios are independent: run as many at once as the memory
         // budget allows (each holds about a pair's worth of vectors).
@@ -1126,45 +1141,132 @@ impl Benchmark<'_> {
     }
 }
 
-/// `--causal-link-communities`: every link community the call can plant
-/// through and read, on the tissue ([`simulate::plant_link_communities`]),
-/// shared by every run of the call; `None` without it.
+/// The link communities a call reads every run on, as stratified `lra`
+/// fits each ([`simulate::plant_link_communities`]), shared by every run of
+/// the call: under `--causal-link-communities` also what it plants through
+/// (an error without the run's link communities), under
+/// `--causal-cell-types` read alone when the run has them; `None` without
+/// an effect planted in groups.
 pub(super) fn sim_communities(
     inp: &RunInputs<'_>,
     prep: &Prepared,
 ) -> anyhow::Result<Option<simulate::SimCommunities>> {
     let a = &inp.settings;
-    let Some(plant) = a.plant_link_communities else {
+    let plants = a.plant_link_communities.is_some();
+    if !plants && a.plant_cell_types.is_none() {
         return Ok(None);
+    }
+    let of_pair = match inp.link_community_of_pair {
+        Some(of_pair) => of_pair,
+        None if plants => {
+            anyhow::bail!("--causal-link-communities needs the --from run's link communities")
+        }
+        None => return Ok(None),
     };
-    let of_pair = inp.link_community_of_pair.ok_or_else(|| {
-        anyhow::anyhow!("--causal-link-communities needs the --from run's link communities")
-    })?;
     let (_, row_of) = receivers::receiver_rows(inp.coords, inp.pairs);
     let c = simulate::plant_link_communities(
         &prep.tissue,
         (inp.pairs, &row_of),
         of_pair,
-        plant,
+        a.plant_link_communities,
         a.min_receivers,
         a.seed,
-    )?;
-    let carried: usize = c.communities.iter().map(|k| k.carrying.links()).sum();
-    let links: usize = c
-        .communities
-        .iter()
-        .map(|k| k.view.community.exposure_contacts.links())
-        .sum();
-    info!(
-        target: LOG_TARGET,
-        "Planting each effect through 1 to {} of {} link communities ({carried} of their \
-         {links} links carry the ligand); each run read on {}",
-        plant.max_causal,
-        c.communities.len(),
-        plant
-            .read_cap
-            .map_or_else(|| "every one".to_string(), |n| format!("the largest {n} and its causal ones"))
     );
+    let c = match c {
+        Ok(c) => c,
+        Err(e) if !plants => {
+            info!(target: LOG_TARGET, "Not reading link communities: {e:#}");
+            return Ok(None);
+        }
+        Err(e) => return Err(e.context("--causal-link-communities")),
+    };
+    if let Some(plant) = a.plant_link_communities {
+        let carried: usize = c.communities.iter().map(|k| k.carrying.links()).sum();
+        let links: usize = c
+            .communities
+            .iter()
+            .map(|k| k.view.community.exposure_contacts.links())
+            .sum();
+        info!(
+            target: LOG_TARGET,
+            "Planting each effect through 1 to {} of {} link communities ({carried} of their \
+             {links} links carry the ligand); each run read on {}",
+            plant.max_causal,
+            c.communities.len(),
+            plant.read_cap.map_or_else(
+                || "every one".to_string(),
+                |n| format!("the largest {n} and its causal ones")
+            )
+        );
+    } else {
+        info!(
+            target: LOG_TARGET,
+            "Each run also read on every one of {} link communities, as stratified lra reads them",
+            c.communities.len()
+        );
+    }
+    Ok(Some(c))
+}
+
+/// How a call plants its effect in groups, as its record and run key hold
+/// it: the causal cell types asked for with their `--min-receivers`, the
+/// link communities' settings, and `--effect-sign-mix` when not 0.
+pub(super) fn planted_groups(a: &Settings<'_>) -> serde_json::Value {
+    serde_json::json!({
+        "plant_cell_types": a.plant_cell_types.map(|max_causal| serde_json::json!({
+            "max_causal": max_causal,
+            "min_receivers": a.min_receivers,
+        })),
+        "plant_link_communities": simulate::PlantLinkCommunities::asked(a.plant_link_communities, a.min_receivers),
+        "effect_sign_mix": (a.effect_sign_mix > 0.0).then_some(a.effect_sign_mix),
+    })
+}
+
+/// The receiver cell types a call reads every run on, as stratified `lra`
+/// fits each ([`simulate::SimCellTypes`]): under `--causal-cell-types` also
+/// what it plants in (an error without named types), under
+/// `--causal-link-communities` read alone when the run names types; `None`
+/// without an effect planted in groups.
+pub(super) fn sim_cell_types(
+    inp: &RunInputs<'_>,
+    prep: &Prepared,
+) -> anyhow::Result<Option<simulate::SimCellTypes>> {
+    let a = &inp.settings;
+    let plants = a.plant_cell_types.is_some();
+    if !plants && a.plant_link_communities.is_none() {
+        return Ok(None);
+    }
+    let Some(c) = simulate::SimCellTypes::new(&prep.tissue, a.plant_cell_types, a.min_receivers)?
+    else {
+        anyhow::ensure!(
+            !plants,
+            "--causal-cell-types: no named receiver cell type with --min-receivers {} \
+             receivers and folds that each hold some (give --cell-types, or a --from run with \
+             a lupin round)",
+            a.min_receivers
+        );
+        return Ok(None);
+    };
+    let names = c
+        .types
+        .iter()
+        .map(|t| &*t.name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match a.plant_cell_types {
+        Some(max_causal) => info!(
+            target: LOG_TARGET,
+            "Planting each effect in 1 to {max_causal} of {} receiver cell types ({names}); \
+             each run read on every one, as stratified lra reads them",
+            c.types.len(),
+        ),
+        None => info!(
+            target: LOG_TARGET,
+            "Each run also read on every one of {} receiver cell types ({names}), as \
+             stratified lra reads them",
+            c.types.len(),
+        ),
+    }
     Ok(Some(c))
 }
 
@@ -1217,6 +1319,7 @@ pub(super) fn run_grid(
     };
     let region = planted_region(&prep.tissue, a.plant_region)?;
     let communities = sim_communities(inp, &prep)?;
+    let cell_types = sim_cell_types(inp, &prep)?;
     let order = benchmark_pairs(&prep, eopts, gopts.pairs, region)?;
     let confounder_gene = real_gene_confounder(&prep, &order);
     settle_real_gene(&prep.pairs, confounder_gene.as_ref(), &mut gopts);
@@ -1246,6 +1349,8 @@ pub(super) fn run_grid(
             .as_ref()
             .map(|r| serde_json::to_string_pretty(&r.provenance()))
             .transpose()?,
+        cell_types: simulate::SimCellTypes::names(cell_types.as_ref()),
+        planted_groups: planted_groups(a),
     };
     let mine: Vec<usize> = match shard {
         Some(s) => {
@@ -1268,6 +1373,8 @@ pub(super) fn run_grid(
         pb: &pb,
         reference_data: reference_data.as_ref(),
         communities: communities.as_ref(),
+        cell_types: cell_types.as_ref(),
+        effect_sign_mix: a.effect_sign_mix,
     };
     let mut runs: Vec<shard::SimRun> = Vec::new();
     for (o, &k) in order.iter().enumerate() {
@@ -1354,12 +1461,12 @@ fn write_sim_shard(
 ) -> anyhow::Result<()> {
     let run_key = shard::sim_run_key(&prep.tissue_key, &finish, described);
     let n = runs.len();
-    let file = shard::Contents::Simulate(shard::SimShardFile {
+    let file = shard::Contents::Simulate(Box::new(shard::SimShardFile {
         header: shard::Header::new(s, run_key),
         n_runs,
         finish,
         runs,
-    });
+    }));
     let path = shard::sim_path(out, s);
     shard::write(&path, &file)?;
     crate::util::staging::say(format!(
@@ -1405,24 +1512,26 @@ fn finish_sim(
         shard::SimFinish::One {
             plant_region,
             record,
-        } => single::finish_one(out, plant_region.as_deref(), record, runs),
+            cell_types,
+        } => single::finish_one(out, (plant_region.as_deref(), cell_types), record, runs),
         shard::SimFinish::Grid {
             manifest,
             abf_prior_scale,
             tile_width,
             plant_region,
             reference_provenance,
+            cell_types,
             ..
         } => {
             let rows: Vec<simulate::SimRow> = runs.into_iter().filter_map(|r| r.row).collect();
             let plant_region = plant_region.as_deref();
             let path = output::lra_simulate_path(out);
             output::write_sim(&path, &rows, plant_region)?;
-            output::write_sim_link_communities(
-                &output::lra_simulate_link_communities_path(out),
-                &rows,
-                None,
-            )?;
+            // a group table this call has no reads for is an earlier
+            // call's: removed, so it is not read as this one's
+            for kind in simulate::GroupKind::ALL {
+                output::write_sim_group_reads(out, kind, (&rows, None), cell_types)?;
+            }
             // the reference data the program genes were drawn with, beside
             // the table
             // (an earlier run's is removed when this one used none)
