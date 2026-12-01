@@ -3,9 +3,7 @@
 
 use super::fixture::synth_cells;
 use crate::view::data::Geometry;
-use crate::view::deviation::{
-    donor_community_states, rank_genes, weight, DeviationLayer, OnMap, Pick,
-};
+use crate::view::deviation::{donor_community_states, rank_genes, DeviationLayer, OnMap, Pick};
 use legume_numeric::matrix::parquet::{write_named_table, Column};
 
 fn boxed(v: &[&str]) -> Vec<Box<str>> {
@@ -86,8 +84,19 @@ pub(in crate::view) fn write_stage2_on(
     let (mut state, mut mean, mut nearest) = (vec![], vec![], vec![]);
     for _ in 0..copies {
         for &(l, r, d, k, x, m) in &pairs {
+            // D0 in two sections (p1 in S1), D1 in one
+            let section_of = |l: &str| {
+                if l.ends_with('1') && d == "D0" {
+                    "S1"
+                } else {
+                    "S0"
+                }
+            };
             let (l, r) = (format!("{cell}{}", &l[1..]), format!("{cell}{}", &r[1..]));
-            for (c, v) in cols.iter_mut().zip([&*l, &*r, d, k, "S0"]) {
+            for (c, v) in cols
+                .iter_mut()
+                .zip([&*l, &*r, d, k, section_of(l.as_str())])
+            {
                 c.push(v.into());
             }
             state.push(x);
@@ -238,58 +247,97 @@ fn each_layer_is_its_pairs_value_averaged_onto_their_cells() {
 }
 
 #[test]
-fn a_gain_fades_by_its_section_jackknife_z() {
-    assert_eq!(weight(f32::NAN), 1.0);
-    assert_eq!(weight(3.0), 1.0);
-    assert!((weight(-1.0) - 0.25).abs() < 1e-6);
-
+fn gain_z_is_the_section_jackknife_z_and_a_one_section_donor_is_said_not_hidden() {
     let dir = tempfile::tempdir().unwrap();
     let prefix = write_stage2(dir.path(), 1, true);
     let on = OnMap::open(&prefix, &geom()).unwrap();
     let s = &on.stage2;
     assert!(s.has_jackknife());
     // G0 in D0 at intercepts 1.1, 0.9, 1.0: se² = 2/3 · 0.02
-    let gain = s.gain(s.gene("G0").unwrap(), s.donor("D0").unwrap(), &[1.0, 0.0]);
     let se = (2.0f32 / 3.0 * 0.02).sqrt();
+    let gain = s.gain(s.gene("G0").unwrap(), s.donor("D0").unwrap(), &[1.0, 0.0]);
     assert!((gain.log_gain - 1.0).abs() < 1e-5);
     assert!((gain.z - 1.0 / se).abs() < 1e-2, "{gain:?}");
-    // every refit alike: an infinite z, drawn in full; a zero gain, z 0
+    // a zero gain has z 0
     let g1 = s.gain(s.gene("G1").unwrap(), s.donor("D0").unwrap(), &[1.0, 0.5]);
-    assert_eq!(g1.log_gain, 0.0);
-    assert_eq!(g1.z, 0.0);
+    assert_eq!((g1.log_gain, g1.z), (0.0, 0.0));
+    // the gain-z layer is that z per pair, the gain layer the gain as it is
+    let pick = |layer| Pick::new(&prefix, Some(layer), Some("G0"), None);
+    let z = on.pair_values(&pick(DeviationLayer::GainZ)).unwrap();
+    assert!(
+        (z[0] - 1.0 / se).abs() < 1e-2 && (z[1] - 1.0 / se).abs() < 1e-2,
+        "{z:?}"
+    );
+    assert_eq!(&z[2..], [0.0, 0.0]);
+    let raw = on.pair_values(&pick(DeviationLayer::Gain)).unwrap();
+    assert_eq!(raw, [1.0, 1.0, 0.0, 0.0]);
+    // D1's pairs are in one section: its z is computed all the same (its
+    // refits all alike: infinite), and the fact is said beside it
+    let d1 = s.gain(s.gene("G1").unwrap(), s.donor("D1").unwrap(), &[1.0, 0.5]);
+    assert!(d1.z.is_infinite(), "{d1:?}");
+    assert_eq!(s.donors_in_one_section(), ["D1"]);
+    assert_eq!(s.pairs.sections_of_donor, [2, 1]);
+    let note = crate::view::deviation::sections_note(s).unwrap();
+    assert!(
+        note.contains("1 of 2 donors") && note.contains("(D1)"),
+        "{note}"
+    );
 }
 
 #[test]
-fn genes_rank_by_their_largest_departure_over_each_donor_s_community_states() {
+fn genes_rank_by_the_score_asked_over_each_donor_s_community_states() {
+    use crate::view::deviation::RankBy;
     let dir = tempfile::tempdir().unwrap();
     let prefix = write_stage2(dir.path(), 10, false);
     let on = OnMap::open(&prefix, &geom()).unwrap();
     let s = &on.stage2;
     let states = donor_community_states(s);
     // (D0, k1) holds 20 pairs at mean state 0.5; (D1, k1) and (D1, k2) 10
-    assert_eq!(states.len(), 3);
-    let ranked = rank_genes(s, &states, None, 10);
-    let shown: Vec<(&str, &str, &str, f32)> = ranked
-        .iter()
-        .map(|r| {
-            (
-                &*s.genes[r.gene],
-                &*s.donors[r.donor],
-                &*s.pairs.community_names[r.community],
-                r.score,
-            )
-        })
-        .collect();
+    let pairs: Vec<usize> = states.iter().map(|st| st.pairs).collect();
+    assert_eq!(pairs, [20, 10, 10]);
+    let shown =
+        |ranked: &[crate::view::deviation::Ranked]| -> Vec<(String, String, String, f32, usize)> {
+            ranked
+                .iter()
+                .map(|r| {
+                    (
+                        s.genes[r.gene].to_string(),
+                        s.donors[r.donor].to_string(),
+                        s.pairs.community_names[r.community].to_string(),
+                        r.gain.log_gain,
+                        r.pairs,
+                    )
+                })
+                .collect()
+        };
+    let as_rows =
+        |v: &[(&str, &str, &str, f32, usize)]| -> Vec<(String, String, String, f32, usize)> {
+            v.iter()
+                .map(|&(g, d, k, x, n)| (g.into(), d.into(), k.into(), x, n))
+                .collect()
+        };
     // G0: 1 in D0 anywhere; G1: 1 in D1 at k2's state 0.5 (0 in D0 at 0.5)
+    let by_gain = rank_genes(s, &states, None, RankBy::LogGain, 10);
     assert_eq!(
-        shown,
-        [("G0", "D0", "k1", 1.0), ("G1", "D1", "k2", 1.0)],
-        "{shown:?}"
+        shown(&by_gain),
+        as_rows(&[("G0", "D0", "k1", 1.0, 20), ("G1", "D1", "k2", 1.0, 10)])
     );
-    // D0's states alone: G1 is 0 there and left out
-    let d0 = rank_genes(s, &states, Some(s.donor("D0").unwrap()), 10);
-    assert_eq!(d0.len(), 1);
-    assert_eq!(&*s.genes[d0[0].gene], "G0");
+    // D0's states alone: G1 is 0 there, listed last, not left out
+    let d0 = rank_genes(
+        s,
+        &states,
+        Some(s.donor("D0").unwrap()),
+        RankBy::LogGain,
+        10,
+    );
+    assert_eq!(
+        shown(&d0),
+        as_rows(&[("G0", "D0", "k1", 1.0, 20), ("G1", "D0", "k1", 0.0, 20)])
+    );
+    // without refits every z is NaN: ranked by z, the genes keep their order
+    let by_z = rank_genes(s, &states, None, RankBy::Z, 10);
+    assert_eq!(by_z.len(), 2);
+    assert!(by_z.iter().all(|r| r.gain.z.is_nan()));
 }
 
 #[test]
@@ -363,7 +411,12 @@ fn view_open_takes_stage2_s_record_and_view_map_picks_its_layers() {
     assert_eq!(summary["deviation"]["layer"], "positive-gain", "{summary}");
     assert_eq!(summary["deviation"]["donors"], json!(["D0", "D1"]));
     let ranked = summary["deviation"]["ranked_genes"].as_array().unwrap();
-    assert!(!ranked.is_empty() && ranked.iter().all(|r| r["score"].is_number()));
+    assert!(
+        !ranked.is_empty()
+            && ranked
+                .iter()
+                .all(|r| r["log_gain"].is_number() && r["pairs"].is_number())
+    );
 
     let mut map = |a: serde_json::Value| {
         let a: MapArgs = serde_json::from_value(a).unwrap();

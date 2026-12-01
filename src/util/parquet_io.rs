@@ -74,20 +74,20 @@ pub(crate) fn read_named_columns(
 /// A column's values as labels, borrowed from the Arrow arrays when they
 /// are strings (no string per value), written as [`stringify_numeric`]
 /// writes them when they are numbers.
-enum LabelColumn<'a> {
+pub(crate) enum LabelColumn<'a> {
     Borrowed(Vec<&'a str>),
     Owned(Vec<Box<str>>),
 }
 
 impl LabelColumn<'_> {
-    fn get(&self, i: usize) -> &str {
+    pub(crate) fn get(&self, i: usize) -> &str {
         match self {
             LabelColumn::Borrowed(v) => v[i],
             LabelColumn::Owned(v) => &v[i],
         }
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             LabelColumn::Borrowed(v) => v.len(),
             LabelColumn::Owned(v) => v.len(),
@@ -95,7 +95,7 @@ impl LabelColumn<'_> {
     }
 }
 
-fn label_column(chunks: &[ArrayRef]) -> anyhow::Result<LabelColumn<'_>> {
+pub(crate) fn label_column(chunks: &[ArrayRef]) -> anyhow::Result<LabelColumn<'_>> {
     let mut borrowed = Vec::new();
     for a in chunks {
         if let Some(s) = a.as_string_opt::<i32>() {
@@ -119,7 +119,7 @@ pub(crate) fn labels(chunks: &[ArrayRef]) -> anyhow::Result<Vec<Box<str>>> {
 }
 
 /// A numeric column, whichever width it was stored in, as `T`.
-fn numeric<T>(chunks: &[ArrayRef], cast: impl Fn(f64) -> T) -> anyhow::Result<Vec<T>> {
+pub(crate) fn numeric<T>(chunks: &[ArrayRef], cast: impl Fn(f64) -> T) -> anyhow::Result<Vec<T>> {
     use arrow_array::types::{Float32Type, Float64Type, Int32Type, Int64Type};
     let mut out = Vec::new();
     for a in chunks {

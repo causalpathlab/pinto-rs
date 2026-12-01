@@ -5,7 +5,7 @@
 
 use super::{value_enum, MapArgs, Open};
 use crate::mcp::shown_path;
-use crate::view::deviation::{DeviationLayer, OnMap, Pick, MIN_PAIRS_IN_COMMUNITY};
+use crate::view::deviation::{sections_note, DeviationLayer, OnMap, Pick};
 use crate::view::gene::GeneMap;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -109,14 +109,16 @@ impl Open {
         let s = &on.stage2;
         let donor = pick.donor.as_deref().and_then(|d| s.donor(d).ok());
         let ranked: Vec<Value> = on
-            .ranked(donor)
+            .ranked(donor, self.rank_by)
             .iter()
             .take(RANKED_IN_REPLY)
             .map(|r| {
                 json!({
                     "gene": s.genes[r.gene],
-                    "score": r.score,
                     "log_gain": r.gain.log_gain,
+                    "z": r.gain.z,
+                    "pairs": r.pairs,
+                    "sections": s.pairs.sections_of_donor[r.donor],
                     "donor": s.donors[r.donor],
                     "community": s.pairs.community_names[r.community],
                 })
@@ -132,11 +134,11 @@ impl Open {
             "donors": s.donors,
             "cell_pairs": s.pairs.len(),
             "ranked_genes": ranked,
-            "ranked_by": format!(
-                "{} at each donor's mean state in each stage-1 community (≥ {MIN_PAIRS_IN_COMMUNITY} pairs)",
-                if s.has_jackknife() { "largest section-jackknife |z|" } else { "largest |log gain|" }
-            ),
-            "note": "a cell is the mean of the cell pairs it is an end of; gene picks a gene's gain, donor draws that donor's deviation at every pair's state",
+            "jackknife": s.has_jackknife(),
+            "sections_note": sections_note(s),
+            "rank_by": self.rank_by.name(),
+            "ranked_by": "each gene at the donor-community state where its rank_by score is largest: its log gain, jackknife z and the pairs it stands on; rank_by log-gain or z reorders",
+            "note": "a cell is the mean of the cell pairs it is an end of; gene picks a gene's gain or gain-z, donor draws that donor's deviation at every pair's state; no value is cut or faded",
         }))
     }
 

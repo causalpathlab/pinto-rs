@@ -467,8 +467,8 @@ pub struct ViewArgs {
                      a cell takes the mean of the cell pairs it is an end of. The run's\n\
                      prefix may itself be the .donor_deviation.json: the stage-1 run it\n\
                      names is opened with it. With --summary, lists the genes ranked by\n\
-                     their largest jackknife |z| over each donor's state in each stage-1\n\
-                     community."
+                     their largest |log gain| or |z| (--rank-by) over each donor's state in\n\
+                     each stage-1 community, with both and the pairs each stands on."
     )]
     pub deviation: Option<Box<str>>,
 
@@ -483,8 +483,9 @@ pub struct ViewArgs {
                      \x20 positive-gain             the pair's log gains summed over the genes\n\
                      \x20                           where positive, against its matched\n\
                      \x20                           other-donor pairs\n\
-                     \x20 gain                      --gene's log gain (diverging), faded toward 0\n\
-                     \x20                           where its section-jackknife |z| is under 2\n\
+                     \x20 gain                      --gene's log gain (diverging)\n\
+                     \x20 gain-z                    that log gain over its section-jackknife\n\
+                     \x20                           standard error (diverging)\n\
                      \x20 matched-distance          mean distance to the matched other-donor\n\
                      \x20                           pairs: large where no other donor has the state\n\
                      \x20 nearest-matched-distance  distance to the nearest of them\n\
@@ -502,6 +503,19 @@ pub struct ViewArgs {
                      with --summary, the genes ranked over this donor's states alone."
     )]
     pub donor: Option<Box<str>>,
+
+    #[arg(
+        long,
+        value_enum,
+        default_value = "log-gain",
+        help_heading = "Donor deviation (pinto apply donor-deviation)",
+        help = "What orders stage 2's genes (--summary, n N): log-gain or z",
+        long_help = "What orders stage 2's genes, in --summary and as n N step them: the\n\
+                     largest |log gain| (log-gain) or the largest section-jackknife |z| (z)\n\
+                     over each donor's mean state in each stage-1 community. Every row\n\
+                     gives both, and the pairs it stands on."
+    )]
+    pub rank_by: super::deviation::RankBy,
 
     #[command(flatten)]
     pub session: legume_tui::cli::SessionArgs,

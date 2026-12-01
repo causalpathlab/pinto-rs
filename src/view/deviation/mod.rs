@@ -1,40 +1,41 @@
 //! Stage 2 (`pinto apply donor-deviation`) on the run's map. Stage 2 reads
 //! out cell pairs; a cell is drawn with the mean of the pairs it is an end
-//! of.
+//! of. Every layer is a continuous statistic as stage 2 wrote it or as its
+//! tables give it; nothing is cut, faded or hidden by a threshold.
 //!
 //! - **donor share** (stage 1): the share of a pair's stage-1 community
 //!   held by the pair's own donor; 1 where only one donor has the
 //!   community.
-//! - **positive gain** (stage 2): the pair's log gains summed over the
-//!   genes where they are positive, `Σ_g max(0, log_gain(g, pair))`: how
-//!   much the pair's donor raises at its state over its matched other-donor
-//!   pairs.
+//! - **positive gain**: the pair's log gains summed over the genes where
+//!   they are positive, `Σ_g max(0, log_gain(g, pair))`: how much the
+//!   pair's donor raises at its state over its matched other-donor pairs.
 //! - **gain** (`--gene`): one gene's log gain in the pair's own donor, or
 //!   in `--donor`'s at every pair's state ("if this were donor D"), on the
-//!   diverging ramp; faded toward 0 where its section-jackknife `|z|` is
-//!   under [`Z_FULL`], so only supported departures stand out.
+//!   diverging ramp.
+//! - **gain z**: that gain over its section-jackknife standard error.
 //! - **matched distance**: the mean (or nearest) distance to the pair's
 //!   matched other-donor pairs in the stage-1 embedding: large where no
 //!   other donor has the pair's state.
 //!
-//! Genes are ranked ([`rank_genes`]) by their largest `|z|` over each
-//! donor's mean state in each stage-1 community.
+//! Genes are ranked ([`ranking`]) by what the reader picks ([`RankBy`]).
 
+mod cli;
+mod ranking;
 mod tables;
 
-pub(crate) use tables::{stage1_run_of, DonorDeviation, Gain, RECORD_SUFFIX};
+pub(crate) use cli::{asked, opened_from_record, print_summary, sections_note};
+pub(crate) use ranking::{donor_community_states, rank_genes, DonorState, RankBy, Ranked};
+pub(crate) use tables::{stage1_run_of, DonorDeviation, RECORD_SUFFIX};
 
 use super::data::Geometry;
 use super::gene::{top_of, GeneMap, Scale};
 use super::index::Grid;
 use rayon::prelude::*;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
-/// `|z|` at which a gain is drawn in full; below it, it fades toward 0.
-pub const Z_FULL: f32 = 2.0;
-
-/// A donor needs this many of its pairs in a community for the community's
-/// gain to be ranked: fewer is a state the donor barely has.
-pub const MIN_PAIRS_IN_COMMUNITY: usize = 10;
+/// Genes a ranking holds.
+pub const RANKED: usize = 100;
 
 /// What of stage 2 colours the cells.
 #[derive(
@@ -46,8 +47,10 @@ pub enum DeviationLayer {
     DonorShare,
     /// Stage 2: the pair's positive log gains summed over the genes.
     PositiveGain,
-    /// Stage 2: one gene's log gain (`--gene`), faded by its jackknife z.
+    /// Stage 2: one gene's log gain (`--gene`).
     Gain,
+    /// Stage 2: that log gain over its section-jackknife standard error.
+    GainZ,
     /// The mean distance to the pair's matched other-donor pairs.
     MatchedDistance,
     /// The distance to the nearest of them.
@@ -55,24 +58,34 @@ pub enum DeviationLayer {
 }
 
 impl DeviationLayer {
-    pub const ALL: [DeviationLayer; 5] = [
+    pub const ALL: [DeviationLayer; 6] = [
         DeviationLayer::DonorShare,
         DeviationLayer::PositiveGain,
         DeviationLayer::Gain,
+        DeviationLayer::GainZ,
         DeviationLayer::MatchedDistance,
         DeviationLayer::NearestMatchedDistance,
     ];
 
-    /// What its ramp measures, `gene` and `donor` for a gain.
+    /// Whether it draws one gene (`--gene`, `--donor`).
+    pub fn of_a_gene(self) -> bool {
+        matches!(self, DeviationLayer::Gain | DeviationLayer::GainZ)
+    }
+
+    /// What its ramp measures, `gene` and `donor` for a gene's layer.
     pub fn title(self, gene: Option<&str>, donor: Option<&str>) -> String {
+        let of = || {
+            format!(
+                "{} in {}",
+                gene.unwrap_or("?"),
+                donor.map_or_else(|| "its own donor".to_string(), |d| format!("donor {d}")),
+            )
+        };
         match self {
             DeviationLayer::DonorShare => "share of its stage-1 community held by its donor".into(),
             DeviationLayer::PositiveGain => "Σ positive log gain over the genes".into(),
-            DeviationLayer::Gain => format!(
-                "log gain of {} in {} (faded at |z| < {Z_FULL})",
-                gene.unwrap_or("?"),
-                donor.map_or_else(|| "its own donor".to_string(), |d| format!("donor {d}")),
-            ),
+            DeviationLayer::Gain => format!("log gain of {}", of()),
+            DeviationLayer::GainZ => format!("jackknife z of the log gain of {}", of()),
             DeviationLayer::MatchedDistance => "mean distance to matched other-donor pairs".into(),
             DeviationLayer::NearestMatchedDistance => {
                 "distance to the nearest matched other-donor pair".into()
@@ -87,7 +100,7 @@ impl DeviationLayer {
 }
 
 /// What stage 2 shows: stage 2 itself (its prefix or settings record, as
-/// given), the layer, and a gain's gene and donor.
+/// given), the layer, and a gene layer's gene and donor.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Pick {
     pub path: String,
@@ -100,7 +113,7 @@ pub struct Pick {
 
 impl Pick {
     /// The layer `layer` asks for, a gain when only a gene is given, else
-    /// the positive gain.
+    /// the positive gain; the gene and donor kept for a gene's layer alone.
     pub fn new(
         path: &str,
         layer: Option<DeviationLayer>,
@@ -112,21 +125,21 @@ impl Pick {
         } else {
             DeviationLayer::PositiveGain
         });
+        let kept = |v: Option<&str>| v.filter(|_| layer.of_a_gene()).map(Into::into);
         Pick {
             path: path.to_string(),
             layer,
-            gene: (layer == DeviationLayer::Gain)
-                .then(|| gene.map(Into::into))
-                .flatten(),
-            donor: (layer == DeviationLayer::Gain)
-                .then(|| donor.map(Into::into))
-                .flatten(),
+            gene: kept(gene),
+            donor: kept(donor),
         }
     }
 }
 
+/// A ranking's donor (`None`: every donor) and what orders it.
+type RankingKey = (Option<usize>, RankBy);
+
 /// Each cell's value and whether it has one.
-type CellValues = std::sync::Arc<(Vec<f32>, Vec<bool>)>;
+type CellValues = Arc<(Vec<f32>, Vec<bool>)>;
 
 /// Stage 2 joined to the map's cells.
 pub struct OnMap {
@@ -139,23 +152,12 @@ pub struct OnMap {
     pub off_map: usize,
     /// Each donor's mean state in each stage-1 community, ranked over.
     states: Vec<DonorState>,
-    /// The genes ranked, by the donor ranked over (`None`: every donor),
-    /// the first [`RANKED`]: made on the first ask.
-    ranked: std::sync::Mutex<std::collections::HashMap<Option<usize>, std::sync::Arc<Vec<Ranked>>>>,
+    /// The genes ranked, by the donor ranked over (`None`: every donor) and
+    /// what orders them, the first [`RANKED`]: made on the first ask.
+    ranked: Mutex<HashMap<RankingKey, Arc<Vec<Ranked>>>>,
     /// The cells' values of the pick drawn last, kept so another clip or
     /// a redraw of it does not compute them again.
-    cells: std::sync::Mutex<Option<(Pick, CellValues)>>,
-}
-
-/// How much of a gain to draw at jackknife `z`: all of it from
-/// `|z| = Z_FULL` up, fading quadratically to nothing at 0. Without a
-/// jackknife (`z` NaN) nothing fades.
-pub fn weight(z: f32) -> f32 {
-    if z.is_nan() {
-        1.0
-    } else {
-        (z.abs() / Z_FULL).min(1.0).powi(2)
-    }
+    cells: Mutex<Option<(Pick, CellValues)>>,
 }
 
 impl OnMap {
@@ -200,14 +202,13 @@ impl OnMap {
         })
     }
 
-    /// The first [`RANKED`] genes by their largest departure over each
-    /// donor's community states ([`rank_genes`]), `donor`'s alone when given;
-    /// ranked once per donor.
-    pub fn ranked(&self, donor: Option<usize>) -> std::sync::Arc<Vec<Ranked>> {
+    /// The first [`RANKED`] genes by `by` over each donor's community
+    /// states ([`rank_genes`]), `donor`'s alone when given; ranked once.
+    pub fn ranked(&self, donor: Option<usize>, by: RankBy) -> Arc<Vec<Ranked>> {
         let mut cache = self.ranked.lock().unwrap_or_else(|e| e.into_inner());
         cache
-            .entry(donor)
-            .or_insert_with(|| rank_genes(&self.stage2, &self.states, donor, RANKED).into())
+            .entry((donor, by))
+            .or_insert_with(|| rank_genes(&self.stage2, &self.states, donor, by, RANKED).into())
             .clone()
     }
 
@@ -217,19 +218,32 @@ impl OnMap {
         let pairs = &s.pairs;
         Ok(match pick.layer {
             DeviationLayer::DonorShare => donor_share(pairs, s.donors.len()),
-            DeviationLayer::PositiveGain => positive_gain(s),
-            DeviationLayer::Gain => {
+            DeviationLayer::PositiveGain => (0..pairs.len())
+                .into_par_iter()
+                .map(|p| s.positive_log_gain(pairs.donor[p] as usize, pairs.coordinates_of(p)))
+                .collect(),
+            layer @ (DeviationLayer::Gain | DeviationLayer::GainZ) => {
                 let gene = pick.gene.as_deref().ok_or_else(|| {
-                    anyhow::anyhow!("the gain layer draws one gene's log gain: give the gene")
+                    anyhow::anyhow!("{} draws one gene: give the gene", layer.name())
                 })?;
                 let g = s.gene(gene)?;
                 let donor = pick.donor.as_deref().map(|d| s.donor(d)).transpose()?;
+                anyhow::ensure!(
+                    layer == DeviationLayer::Gain || s.has_jackknife(),
+                    "gain-z: stage 2 at {} has no jackknife refits to take a z from",
+                    s.prefix
+                );
                 (0..pairs.len())
                     .into_par_iter()
                     .map(|p| {
-                        let d = donor.unwrap_or(pairs.donor[p] as usize);
-                        let gain = s.gain(g, d, pairs.coordinates_of(p));
-                        gain.log_gain * weight(gain.z)
+                        let (d, x) = (
+                            donor.unwrap_or(pairs.donor[p] as usize),
+                            pairs.coordinates_of(p),
+                        );
+                        match layer {
+                            DeviationLayer::Gain => s.log_gain(g, d, x),
+                            _ => s.gain(g, d, x).z,
+                        }
                     })
                     .collect()
             }
@@ -273,7 +287,8 @@ impl OnMap {
     }
 
     /// `pick` on the map: each cell its pairs' mean, up to the `clip`
-    /// percentile (of `|value|` for a gain; a donor share's ramp ends at 1).
+    /// percentile (of `|value|` for a gene's layer, drawn diverging; a donor
+    /// share's ramp ends at 1).
     pub fn map(
         &self,
         pick: &Pick,
@@ -291,7 +306,7 @@ impl OnMap {
             .collect();
         let (scale, top, clip) = match pick.layer {
             DeviationLayer::DonorShare => (Scale::Levels, 1.0, 100.),
-            DeviationLayer::Gain => {
+            layer if layer.of_a_gene() => {
                 let sizes: Vec<f32> = shown.iter().map(|v| v.abs()).collect();
                 (Scale::Diverging, top_of(&sizes, clip), clip)
             }
@@ -327,200 +342,4 @@ fn donor_share(pairs: &tables::CellPairs, n_donors: usize) -> Vec<f32> {
             of_donor[k as usize * n_donors + d as usize] as f32 / in_community[k as usize] as f32
         })
         .collect()
-}
-
-/// Each pair's log gains, in its own donor at its state, summed over the
-/// genes where they are positive.
-fn positive_gain(s: &DonorDeviation) -> Vec<f32> {
-    let pairs = &s.pairs;
-    (0..pairs.len())
-        .into_par_iter()
-        .map(|p| s.positive_log_gain(pairs.donor[p] as usize, pairs.coordinates_of(p)))
-        .collect()
-}
-
-/// A donor's pairs in one stage-1 community: their mean state coordinates.
-pub struct DonorState {
-    pub donor: usize,
-    pub community: usize,
-    pub mean: Vec<f32>,
-}
-
-/// The mean state coordinates of each donor's pairs in each stage-1
-/// community, where the donor has at least [`MIN_PAIRS_IN_COMMUNITY`].
-pub fn donor_community_states(s: &DonorDeviation) -> Vec<DonorState> {
-    let (w, d_n, pairs) = (s.width(), s.donors.len(), &s.pairs);
-    let slots = pairs.community_names.len() * d_n;
-    let mut counts = vec![0usize; slots];
-    let mut sums = vec![0f64; slots * w];
-    for p in 0..pairs.len() {
-        let slot = pairs.community[p] as usize * d_n + pairs.donor[p] as usize;
-        counts[slot] += 1;
-        for (acc, &x) in sums[slot * w..(slot + 1) * w]
-            .iter_mut()
-            .zip(pairs.coordinates_of(p))
-        {
-            *acc += f64::from(x);
-        }
-    }
-    (0..slots)
-        .filter(|&slot| counts[slot] >= MIN_PAIRS_IN_COMMUNITY)
-        .map(|slot| DonorState {
-            donor: slot % d_n,
-            community: slot / d_n,
-            mean: sums[slot * w..(slot + 1) * w]
-                .iter()
-                .map(|x| (x / counts[slot] as f64) as f32)
-                .collect(),
-        })
-        .collect()
-}
-
-/// A ranked gene and where it departs most: its score, and its gain at
-/// that donor's mean state in that community.
-pub struct Ranked {
-    pub gene: usize,
-    /// `|z|`, or `|log gain|` without a jackknife.
-    pub score: f32,
-    pub donor: usize,
-    pub community: usize,
-    pub gain: Gain,
-}
-
-/// Genes by their largest `|z|` over the donor-community states (`donor`'s
-/// only, when given), the largest first, the first `top`; by their largest
-/// `|log gain|` without a jackknife. A gain is linear in the state, so a
-/// donor's mean gain over its pairs in a community is its gain at their mean
-/// state. Genes with no departure anywhere are left out.
-pub fn rank_genes(
-    s: &DonorDeviation,
-    states: &[DonorState],
-    donor: Option<usize>,
-    top: usize,
-) -> Vec<Ranked> {
-    let states: Vec<&DonorState> = states
-        .iter()
-        .filter(|st| donor.is_none_or(|want| st.donor == want))
-        .collect();
-    let jackknife = s.has_jackknife();
-    let score = |gain: &Gain| {
-        let v = if jackknife {
-            gain.z.abs()
-        } else {
-            gain.log_gain.abs()
-        };
-        // a z without a spread (every refit alike) is no evidence either way
-        if v.is_finite() {
-            v
-        } else {
-            0.0
-        }
-    };
-    let mut ranked: Vec<Ranked> = (0..s.genes.len())
-        .into_par_iter()
-        .filter_map(|g| {
-            let (st, gain, best) = states
-                .iter()
-                .map(|st| {
-                    let gain = s.gain(g, st.donor, &st.mean);
-                    (st, gain, score(&gain))
-                })
-                .max_by(|a, b| a.2.total_cmp(&b.2))?;
-            (best > 0.0).then_some(Ranked {
-                gene: g,
-                score: best,
-                donor: st.donor,
-                community: st.community,
-                gain,
-            })
-        })
-        .collect();
-    ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.gene.cmp(&b.gene)));
-    ranked.truncate(top);
-    ranked
-}
-
-/// `args` opened on a stage-2 record (`{prefix}.donor_deviation.json` as
-/// the run): the stage-1 run the record names, with that stage 2 drawn.
-/// `None` when the run is no such record.
-pub fn opened_from_record(
-    args: &super::args::ViewArgs,
-) -> anyhow::Result<Option<super::args::ViewArgs>> {
-    let Some(record) = args
-        .prefix
-        .as_deref()
-        .filter(|p| p.ends_with(RECORD_SUFFIX))
-    else {
-        return Ok(None);
-    };
-    let stage1 = stage1_run_of(record)?;
-    log::info!(
-        "{record} is stage 2 of {}: opening that run with it",
-        stage1.display()
-    );
-    Ok(Some(super::args::ViewArgs {
-        prefix: Some(stage1.to_string_lossy().into()),
-        deviation: Some(args.deviation.clone().unwrap_or_else(|| record.into())),
-        ..args.clone()
-    }))
-}
-
-/// What `args` asks stage 2 to draw, when it names stage 2.
-pub fn asked(args: &super::args::ViewArgs) -> Option<Pick> {
-    args.deviation.as_deref().map(|path| {
-        Pick::new(
-            path,
-            args.deviation_layer,
-            args.gene.as_deref(),
-            args.donor.as_deref(),
-        )
-    })
-}
-
-/// Genes `--summary` lists.
-const SUMMARY_GENES: usize = 20;
-
-/// Genes a ranking holds.
-pub const RANKED: usize = 100;
-
-/// Stage 2 for `--summary`: its donors, pairs and the genes ranked by their
-/// largest departure (`donor`'s alone, when named).
-pub fn print_summary(on: &OnMap, donor: Option<&str>) -> anyhow::Result<()> {
-    let s = &on.stage2;
-    println!(
-        "stage 2  {}: {} donors, {} genes, {} cell pairs ({} off the map), {} state axes, {}",
-        s.prefix,
-        s.donors.len(),
-        s.genes.len(),
-        s.pairs.len(),
-        on.off_map,
-        s.width() - 1,
-        if s.has_jackknife() {
-            "section jackknife"
-        } else {
-            "no jackknife"
-        }
-    );
-    let donor = donor.map(|d| s.donor(d)).transpose()?;
-    let ranked = on.ranked(donor);
-    let what = if s.has_jackknife() {
-        "|z|"
-    } else {
-        "|log gain|"
-    };
-    println!(
-        "genes    by their largest {what} over each donor's mean state in each stage-1 \
-         community (≥ {MIN_PAIRS_IN_COMMUNITY} pairs)"
-    );
-    for r in ranked.iter().take(SUMMARY_GENES) {
-        println!(
-            "  {:<16} {what} {:>6.2}  log gain {:>+7.3}  donor {} in {}",
-            s.genes[r.gene],
-            r.score,
-            r.gain.log_gain,
-            s.donors[r.donor],
-            s.pairs.community_names[r.community]
-        );
-    }
-    Ok(())
 }

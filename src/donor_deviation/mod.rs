@@ -78,7 +78,7 @@ pub const DONOR_DEVIATION_LONG_ABOUT: &str =
      being linear, its mean over a set of pairs (a domain) is the same\n\
      expression at their mean coordinates.\n\n\
      To see it on the stage-1 run's map: pinto view {out}.donor_deviation.json\n\
-     (--deviation-layer donor-share, positive-gain, gain with --gene,\n\
+     (--deviation-layer donor-share, positive-gain, gain or gain-z with --gene,\n\
      matched-distance; d, n and y in the viewer).";
 
 #[derive(clap::Args, Debug, Clone)]
