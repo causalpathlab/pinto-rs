@@ -3,7 +3,7 @@
 
 use super::run_sim;
 use super::simulate::{base, fixture, opts, Fixture};
-use crate::lr_activity::ligand_effect::baselines::{baselines, Baselines, METHODS};
+use crate::lr_activity::ligand_effect::baselines::{baselines, Baselines};
 use crate::lr_activity::ligand_effect::simulate::{ConfounderKind, Scenario, SimBase};
 
 /// Ligand and receptor at the same rate in both cell types, so only the
@@ -42,8 +42,9 @@ fn a_planted_effect_leaves_the_baselines_unchanged() {
     let none = run_sim(&f.tissue, &b, &confounded(0.0, 0), &opts(), 71).unwrap();
     let some = run_sim(&f.tissue, &b, &confounded(0.2, 0), &opts(), 71).unwrap();
     assert!(some.truth > 0.05, "truth {}", some.truth);
-    for (name, p) in METHODS {
-        assert_eq!(p(&none.baselines), p(&some.baselines), "{name}");
+    let ps = |b: &Baselines| values(b).into_iter().filter(|(n, _)| n.ends_with("_p"));
+    for ((name, p), (_, q)) in ps(&none.baselines).zip(ps(&some.baselines)) {
+        assert_eq!(p, q, "{name}");
     }
 }
 

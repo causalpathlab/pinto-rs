@@ -63,11 +63,6 @@ impl Estimate {
         let half = self.crit() * self.se;
         (self.theta - half, self.theta + half)
     }
-
-    /// Whether the 95% interval excludes 0.
-    pub fn rejects(&self) -> bool {
-        self.z().abs() > self.crit()
-    }
 }
 
 /// Two-sided 5% normal critical value, `Φ⁻¹(0.975)`.

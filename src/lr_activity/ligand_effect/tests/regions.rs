@@ -162,7 +162,7 @@ fn the_planted_region_is_printed_by_name() {
 #[test]
 fn the_planted_region_is_written_by_name() {
     use crate::lr_activity::ligand_effect::output::{
-        compare_runs, read_planted_region, read_sim_runs, write_sim,
+        read_planted_region, read_sim_runs, scenario_counts, write_sim,
     };
     let rows = [planted_run(1)];
     let dir = tempfile::tempdir().unwrap();
@@ -171,12 +171,8 @@ fn the_planted_region_is_written_by_name() {
     write_sim(path, &rows, Some("R2")).unwrap();
     let planted = read_planted_region(path);
     assert_eq!(planted.as_deref(), Some("R2"));
-    let c = compare_runs(&read_sim_runs(path).unwrap(), planted.as_deref());
-    assert!(
-        c.scenarios[0].scenario.ends_with("planted in region R2"),
-        "{}",
-        c.scenarios[0].scenario
-    );
+    let c = scenario_counts(&read_sim_runs(path).unwrap(), planted.as_deref());
+    assert!(c[0].0.ends_with("planted in region R2"), "{}", c[0].0);
     // Planted everywhere, the table names no region.
     let everywhere = SimRow {
         scenario: Scenario {

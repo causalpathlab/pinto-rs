@@ -468,7 +468,7 @@ pub struct LraSimulateArgs {
         help = "Plant the effect only on receivers in this --region label",
         long_help = "Plant every scenario's effect only on receivers in this region (a\n\
                      label of the --region table), and read the estimate, its truth and\n\
-                     its rejection on that region's row as well as the pooled one. The\n\
+                     its p on that region's row as well as the pooled one. The\n\
                      hidden confounders still act everywhere. Needs --region."
     )]
     pub plant_region: Option<Box<str>>,
@@ -502,8 +502,7 @@ pub struct LraSimulateArgs {
                      and on every receiver cell type too when the input names them, each\n\
                      against the truth of its own arms, into\n\
                      {out}.lra-simulate.by-stratum.parquet (a row per run and stratum):\n\
-                     power on the causal communities, what reaches a group some of whose\n\
-                     receivers respond, type I error on those none of whose do. A group is\n\
+                     the row stratified lra writes, with its truths. A group is\n\
                      causal for a run when the effect was planted in it, at least one of its\n\
                      competent receivers truly responds (reached_share > 0), and the effect\n\
                      is identifiable there: its truth, the effect contrasted between the arms\n\
@@ -564,8 +563,7 @@ pub struct LraSimulateArgs {
                      and on every link community too when the --from run has them, each\n\
                      against the truth of its own arms, into\n\
                      {out}.lra-simulate.by-stratum.parquet (a row per run and stratum):\n\
-                     power on the causal types, what reaches a group some of whose\n\
-                     receivers respond, type I error on those none of whose do. A group is\n\
+                     the row stratified lra writes, with its truths. A group is\n\
                      causal for a run when the effect was planted in it, at least one of its\n\
                      competent receivers truly responds (reached_share > 0), and the effect\n\
                      is identifiable there: its truth, the effect contrasted between the arms\n\

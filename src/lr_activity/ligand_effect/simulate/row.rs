@@ -1,7 +1,7 @@
 //! One simulated run's result, and the methods compared across runs.
 
 use super::scenario::Scenario;
-use crate::lr_activity::ligand_effect::baselines::{self, Baselines};
+use crate::lr_activity::ligand_effect::baselines::Baselines;
 use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::jackknife::Jackknife;
 use crate::lr_activity::ligand_effect::rows::EffectRow;
@@ -102,7 +102,7 @@ pub struct GroupRead {
     pub truth_exposed: f64,
     /// The share of its competent receivers that truly respond to the
     /// planted effect, whichever kind of group it was planted in: 0 for a
-    /// group the effect never reaches, where a rejection is a type I error.
+    /// group the effect never reaches.
     pub reached_share: f64,
     /// The row regular stratified `lra` writes for the stratum
     /// ([`crate::lr_activity::ligand_effect::estimate::stratum_row`]): every
@@ -114,30 +114,19 @@ pub struct GroupRead {
 /// What a group read measures, by where the planted effect truly went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupRole {
-    /// Planted in it, reached, and identifiable ([`GroupRead::causal`]): its
-    /// rejections are power.
+    /// Planted in it, reached, and identifiable ([`GroupRead::causal`]).
     Causal,
     /// Not planted in it, but some of its receivers respond (a cell type
     /// overlapping a causal community, or a community sharing receivers
-    /// with a causal one): its rejections are what reaches it.
+    /// with a causal one).
     Reached,
-    /// None of its receivers respond, planted in it or not: its rejections
-    /// are type I errors. (A group planted in and reached whose effect is not
-    /// identifiable reads as reached.)
+    /// None of its receivers respond, planted in it or not. (A group planted
+    /// in and reached whose effect is not identifiable reads as reached.)
     Untouched,
 }
 
 impl GroupRole {
     pub const ALL: [Self; 3] = [Self::Causal, Self::Reached, Self::Untouched];
-
-    /// What its rejections rate: `power`, `reach` or `type I`.
-    pub fn rate(self) -> &'static str {
-        match self {
-            Self::Causal => "power",
-            Self::Reached => "reach",
-            Self::Untouched => "type I",
-        }
-    }
 
     /// As the summary and the tables name it.
     pub fn name(self) -> &'static str {
@@ -244,31 +233,4 @@ impl SimRow {
     pub fn estimable(&self) -> bool {
         self.estimate.theta.is_finite() && self.estimate.se.is_finite()
     }
-    /// The estimate rejects at 5%; a run without one does not.
-    pub fn rejected(&self) -> bool {
-        self.estimable() && self.estimate.rejects()
-    }
-    /// Whether each method of [`COMPARED`] rejects at 5%.
-    pub fn rejections(&self) -> [bool; COMPARED.len()] {
-        let b = |k: usize| baselines::rejects((baselines::METHODS[k].1)(&self.baselines));
-        [
-            self.marginal_cor.rejects(),
-            self.unadj.rejects(),
-            self.ipw.rejects(),
-            self.outcome.rejects(),
-            b(0),
-            b(1),
-            b(2),
-            b(3),
-            self.rejected(),
-        ]
-    }
 }
-
-/// The methods `lra-simulate` compares at 5%: the marginal correlation, the
-/// unadjusted difference, overlap weights alone, the outcome regression alone,
-/// the co-expression baselines
-/// ([`super::super::baselines::METHODS`]) and the estimator.
-pub const COMPARED: [&str; 9] = [
-    "marginal", "unadj", "ipw", "outcome", "celltype", "moran", "contact", "coexpr", "dr",
-];

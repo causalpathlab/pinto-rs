@@ -28,9 +28,9 @@
 //! both kinds the input has, each group fitted on its own as stratified
 //! `lra` fits it, so the check scores what `lra` reports either way. Each
 //! read has its role ([`super::GroupRole`]): causal where the effect was
-//! planted (power), reached where some of its receivers respond (a cell type
+//! planted, reached where some of its receivers respond (a cell type
 //! overlapping a causal community, a community sharing receivers with a
-//! causal one), untouched where none do (type I error).
+//! causal one), untouched where none do.
 
 use crate::lr_activity::ligand_effect::contacts::Contacts;
 use crate::lr_activity::ligand_effect::link_community_scope::{

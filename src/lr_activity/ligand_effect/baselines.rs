@@ -105,21 +105,6 @@ pub struct Baselines {
     pub coexpr_p: f64,
 }
 
-/// Reads one baseline's p from a run.
-pub type PValue = fn(&Baselines) -> f64;
-
-/// The baselines in the summary's order: column name and p.
-pub const METHODS: [(&str, PValue); 4] = [
-    ("celltype", |b| b.celltype_p),
-    ("moran", |b| b.moran_p),
-    ("contact", |b| b.contact_p),
-    ("coexpr", |b| b.coexpr_p),
-];
-
-pub fn rejects(p: f64) -> bool {
-    p < ALPHA
-}
-
 /// Where the cell-type baseline's types come from.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeSource {

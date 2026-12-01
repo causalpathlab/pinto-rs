@@ -1,11 +1,8 @@
 //! Reading the tables back, for the viewer and for `pinto run`.
 
-use super::compare::SimRun;
 use super::summary::PooledEffect;
 use super::write::{refuse_q_value_columns, sim_cols};
-use crate::lr_activity::ligand_effect::simulate::{
-    ConfoundShape, ConfounderKind, Scenario, COMPARED,
-};
+use crate::lr_activity::ligand_effect::simulate::{ConfoundShape, ConfounderKind, Scenario};
 
 /// The effect against one negative control: the effect minus the
 /// control's (log rate ratio), and the two-sided p of that difference, so a
@@ -400,8 +397,7 @@ pub fn read_curves(path: &str) -> anyhow::Result<Curves> {
     Ok(out)
 }
 
-/// The number columns of `{out}.lra-simulate.parquet` read back, besides
-/// the rejections.
+/// The number columns of `{out}.lra-simulate.parquet` read back.
 const SIM_NUMBERS: [&str; 11] = {
     use sim_cols::*;
     [
@@ -427,12 +423,11 @@ fn as_written(v: f64) -> f64 {
 }
 
 /// `{out}.lra-simulate.parquet` as read: confounder and shape,
-/// [`SIM_NUMBERS`] and each compared method's rejections.
+/// and [`SIM_NUMBERS`].
 struct SimTable<'p> {
     path: &'p str,
     strings: Vec<Vec<Box<str>>>,
     numbers: Vec<Vec<f64>>,
-    rejects: Vec<Vec<f64>>,
     /// The `region` column.
     region: Vec<f64>,
 }
@@ -443,24 +438,17 @@ impl<'p> SimTable<'p> {
     fn read(path: &'p str) -> anyhow::Result<Self> {
         use anyhow::Context;
         use sim_cols::*;
-        let reject_names = COMPARED.map(reject);
-        let names: Vec<&str> = SIM_NUMBERS
-            .into_iter()
-            .chain(reject_names.iter().map(String::as_str))
-            .chain([REGION])
-            .collect();
+        let names: Vec<&str> = SIM_NUMBERS.into_iter().chain([REGION]).collect();
         let (strings, mut numbers) =
             legume_numeric::matrix::parquet::read_table_columns(path, &[CONFOUNDER, SHAPE], &names)
                 .with_context(|| {
                     format!("{path} is not a table this version of lra-simulate wrote")
                 })?;
         let region = numbers.pop().expect("the region column read last");
-        let rejects = numbers.split_off(SIM_NUMBERS.len());
         Ok(Self {
             path,
             strings,
             numbers,
-            rejects,
             region,
         })
     }
@@ -515,9 +503,16 @@ impl<'p> SimTable<'p> {
         Ok(SimRun {
             scenario,
             estimable: self.flag(sim_cols::ESTIMABLE, i),
-            rejects: std::array::from_fn(|k| self.rejects[k][i] != 0.0),
         })
     }
+}
+
+/// One run of `{out}.lra-simulate.parquet`: its scenario, and whether its
+/// estimate was reported.
+#[derive(Clone, Copy, Debug)]
+pub struct SimRun {
+    pub scenario: Scenario,
+    pub estimable: bool,
 }
 
 /// The region the runs of `{out}.lra-simulate.parquet` were planted in, by
@@ -529,48 +524,47 @@ pub fn read_planted_region(path: &str) -> Option<Box<str>> {
     s.pop()?.into_iter().find(|n| !n.is_empty())
 }
 
-/// The runs of `{out}.lra-simulate.parquet` as [`super::compare_runs`] reads them,
-/// each column by its name ([`super::sim_cols`]).
+/// The runs of `{out}.lra-simulate.parquet`, each column by its name
+/// ([`super::sim_cols`]).
 pub fn read_sim_runs(path: &str) -> anyhow::Result<Vec<SimRun>> {
     let table = SimTable::read(path)?;
     (0..table.strings[0].len()).map(|i| table.run(i)).collect()
 }
 
 /// One group's runs at one effect size in a simulation's table of stratum
-/// reads ([`super::write_sim_strata`]):
-/// how many runs read it in each role
+/// reads ([`super::write_sim_strata`]), per role
 /// ([`crate::lr_activity::ligand_effect::simulate::GroupRole`], indexed as
-/// `GroupRole::ALL`), and how many of each the doubly robust estimate
-/// rejected at 5% (power on the causal reads, what reaches it on the
-/// reached, type I error on the untouched): reads with an estimate alone,
-/// as the summary's `reject`.
+/// `GroupRole::ALL`): how many runs read it in that role with a doubly
+/// robust estimate, their mean estimate and mean truth, each read on its
+/// effect's sign as the summary pools them. Numbers only; no call.
 #[derive(Clone, Debug, PartialEq)]
-pub struct GroupRates {
+pub struct GroupNumbers {
     pub effect_pve: f64,
     pub group: Box<str>,
     pub runs: [usize; 3],
-    pub rejected: [usize; 3],
+    pub mean_estimate: [f64; 3],
+    pub mean_truth: [f64; 3],
 }
 
-/// Each group's [`GroupRates`] at each effect size, for each kind of stratum
-/// the table of stratum reads at `path` has (cell types, link communities),
-/// by effect size then group; the table read once.
-pub fn read_group_rates(
+/// Each group's [`GroupNumbers`] at each effect size, for each kind of
+/// stratum the table of stratum reads at `path` has (cell types, link
+/// communities), by effect size then group; the table read once.
+pub fn read_group_numbers(
     path: &str,
 ) -> anyhow::Result<
     Vec<(
         crate::lr_activity::ligand_effect::simulate::GroupKind,
-        Vec<GroupRates>,
+        Vec<GroupNumbers>,
     )>,
 > {
     use crate::lr_activity::ligand_effect::simulate::{GroupKind, GroupRole};
     use anyhow::Context;
-    // the p, and the estimate and SE that say whether there was one
     let numbers_of = [
         sim_cols::EFFECT_PVE,
-        "effect_dr_p",
         "effect_dr",
         "effect_dr_se",
+        "truth",
+        "sign",
     ];
     let keys = GroupKind::ALL.map(|kind| kind.stratum_column().0);
     let strings_of = ["role", keys[0], keys[1]];
@@ -581,39 +575,57 @@ pub fn read_group_rates(
     for (axis, kind) in GroupKind::ALL.into_iter().enumerate() {
         // a stratum of another kind (or the whole tissue) reads `not_one` here
         let (key, not_one) = (&strings[1 + axis], kind.stratum_column().1);
-        let mut out: Vec<GroupRates> = Vec::new();
+        let mut out: Vec<GroupNumbers> = Vec::new();
         for (i, role) in strings[0].iter().enumerate() {
             if &*key[i] == not_one {
                 continue;
             }
-            let (pve, rejects) = (numbers[0][i], numbers[1][i] < 0.05);
             let Some(r) = GroupRole::ALL.iter().position(|g| g.name() == &**role) else {
                 continue;
             };
-            // a read without an estimate (a fit that failed) is no rejection
-            if !(numbers[2][i].is_finite() && numbers[3][i].is_finite()) {
+            let (pve, estimate, se, truth) =
+                (numbers[0][i], numbers[1][i], numbers[2][i], numbers[3][i]);
+            // a read without an estimate (a fit that failed) is left out
+            if !(estimate.is_finite() && se.is_finite()) {
                 continue;
             }
+            // on its effect's sign: a causal read's planted one, another's
+            // truth's, so effects of both signs do not cancel
+            let sign = match GroupRole::ALL[r] {
+                GroupRole::Causal => numbers[4][i],
+                _ if truth < 0.0 => -1.0,
+                _ => 1.0,
+            };
             let k = match out
                 .iter()
                 .position(|g| g.effect_pve == pve && g.group == key[i])
             {
                 Some(k) => k,
                 None => {
-                    out.push(GroupRates {
+                    out.push(GroupNumbers {
                         effect_pve: pve,
                         group: key[i].clone(),
                         runs: [0; 3],
-                        rejected: [0; 3],
+                        mean_estimate: [0.0; 3],
+                        mean_truth: [0.0; 3],
                     });
                     out.len() - 1
                 }
             };
+            // sums here, means below
             out[k].runs[r] += 1;
-            out[k].rejected[r] += usize::from(rejects);
+            out[k].mean_estimate[r] += sign * estimate;
+            out[k].mean_truth[r] += sign * truth;
+        }
+        for g in &mut out {
+            for r in 0..GroupRole::ALL.len() {
+                let n = g.runs[r] as f64;
+                g.mean_estimate[r] /= n;
+                g.mean_truth[r] /= n;
+            }
         }
         out.sort_by(|a, b| {
-            let numeric = |g: &GroupRates| g.group.parse::<f64>().ok();
+            let numeric = |g: &GroupNumbers| g.group.parse::<f64>().ok();
             a.effect_pve
                 .total_cmp(&b.effect_pve)
                 .then_with(|| match (numeric(a), numeric(b)) {

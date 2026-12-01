@@ -6,7 +6,7 @@
 
 use super::simulate::{base, fixture_typed, opts, Fixture};
 #[cfg(feature = "view")]
-use crate::lr_activity::ligand_effect::output::{read_group_rates, write_sim_strata};
+use crate::lr_activity::ligand_effect::output::{read_group_numbers, write_sim_strata};
 use crate::lr_activity::ligand_effect::simulate::{
     calibrate_producers, causal_groups, group_signs, simulate, ConfounderKind, GroupRead,
     GroupRole, Producers, Scenario, SimCellTypes, SimCommunities, SimRow, SimShared,
@@ -164,7 +164,7 @@ fn each_run_is_read_on_every_type_its_causal_ones_marked_and_signed() {
 }
 
 /// The by-stratum table holds a row per run and type, read back as each
-/// type's causal and other runs and their rejections.
+/// type's runs by role and their mean estimate.
 #[cfg(feature = "view")]
 #[test]
 fn the_by_stratum_table_counts_each_types_runs() {
@@ -176,7 +176,7 @@ fn the_by_stratum_table_counts_each_types_runs() {
     let out = dir.path().join("t").to_string_lossy().into_owned();
     let names = SimCellTypes::names(Some(&c));
     let path = write_sim_strata(&out, (&rows, None), &names).unwrap();
-    let rates = read_group_rates(&path)
+    let rates = read_group_numbers(&path)
         .unwrap()
         .into_iter()
         .find(|(kind, _)| *kind == GroupKind::CellType)
@@ -191,17 +191,20 @@ fn the_by_stratum_table_counts_each_types_runs() {
         .count();
     assert_eq!(runs(0) + runs(1) + runs(2), estimable);
     assert_eq!(runs(1), 0, "the types do not overlap: none reached");
-    let rejected = |r: &SimRow, k: usize| {
-        let e = r.cell_types[k].estimate();
-        e.theta.is_finite() && e.se.is_finite() && e.p() < 0.05
-    };
-    for (k, g) in rates.iter().enumerate() {
-        let want: usize = rows
+    // a type's causal mean: its causal reads' estimates on their planted sign
+    for (k, g) in rates.iter().enumerate().filter(|(_, g)| g.runs[0] > 0) {
+        let causal: Vec<f64> = rows
             .iter()
-            .filter(|r| r.cell_types[k].causal())
-            .filter(|r| rejected(r, k))
-            .count();
-        assert_eq!(g.rejected[0], want, "{}", g.group);
+            .map(|r| &r.cell_types[k])
+            .filter(|c| c.causal() && c.estimate().se.is_finite())
+            .map(|c| c.sign * c.estimate().theta)
+            .collect();
+        let want = causal.iter().sum::<f64>() / causal.len() as f64;
+        assert!(
+            (g.mean_estimate[0] - want).abs() < 1e-5,
+            "{} {want}",
+            g.group
+        );
     }
 }
 

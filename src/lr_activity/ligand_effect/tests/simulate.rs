@@ -341,7 +341,7 @@ fn every_estimator_s_jackknife_se_is_calibrated_under_the_null() {
             let (zm, zsd) = mean_sd(&z);
             let (tm, tsd) = mean_sd(&theta);
             let se = ok.iter().map(|e| e.se).sum::<f64>() / n;
-            let rejected = ok.iter().filter(|e| e.rejects()).count();
+            let rejected = ok.iter().filter(|e| e.p() < 0.05).count();
             let mut ses: Vec<f64> = ok.iter().map(|e| e.se).collect();
             ses.sort_by(f64::total_cmp);
             let median_se = ses[ses.len() / 2];
