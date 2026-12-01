@@ -5,13 +5,14 @@ use super::averaging::{abf_average, abf_summary};
 use super::curve::curve_taus;
 use super::dose::Exposure;
 use super::effects::{combine_scopes, effects_on, LevelEffects, ScopeEffects, Sensitivity};
-use super::fits::{Rows, ThresholdFits};
+use super::fits::{Reads, Rows, ThresholdFits};
 use super::inference::Estimate;
 use super::jackknife::{EstimatorJackknife, Replicates, ESTIMATORS};
 use super::options::EffectOpts;
 use super::response::Response;
 use super::timing;
 use rayon::prelude::*;
+use std::borrow::Cow;
 
 /// One threshold fitted: its `tau`, the effect there, that effect's cluster
 /// sums, and the outcome regression's effect there (same weighting and
@@ -89,16 +90,15 @@ pub fn over_thresholds(
         opts,
     } = *fit;
     let mid = levels.len() / 2;
-    let grid = threshold_grid(ex, taus);
+    let read = read_grid(rows, ex, taus, levels, opts);
+    let grid: Vec<f64> = read.iter().map(|x| x.tau).collect();
     let mut at_tau: Vec<Vec<ScopeEffects>> = Vec::with_capacity(grid.len());
     let mut reps_at_tau: Vec<Vec<Replicates>> = Vec::with_capacity(grid.len());
     let mut points = Vec::with_capacity(grid.len());
     let mut arm_weights = Vec::new();
     let mut scope_points = Vec::with_capacity(grid.len());
-    for (g, &tau) in grid.iter().enumerate() {
-        let clock = std::time::Instant::now();
-        let other = (g > 0).then(|| ex.at(tau));
-        let exposure = other.as_ref().unwrap_or(ex);
+    for (g, exposure) in read.iter().enumerate() {
+        let (clock, tau) = (std::time::Instant::now(), exposure.tau);
         let sens = if g == 0 { sens } else { Sensitivity::NONE };
         let fits = timing::time(timing::MAIN, || {
             ThresholdFits::new(rows, exposure, levels, opts)
@@ -136,11 +136,6 @@ pub fn over_thresholds(
         if g > 0 {
             timing::add(timing::THRESHOLDS, clock);
         }
-        // No estimate at the headline threshold: nothing to average or to put
-        // a curve on.
-        if g == 0 && !fits.reads.competent {
-            break;
-        }
     }
     let averaged = if opts.threshold.is_some() {
         1
@@ -162,9 +157,29 @@ pub fn over_thresholds(
     })
 }
 
+/// The exposures a pair is read at: the headline `ex` first, then each curve
+/// threshold of `taus` ([`threshold_grid`]), the latter only when the
+/// headline has an estimate: without one there is nothing to average or to
+/// put a curve on. What [`over_thresholds`] reads, and what a ligand's
+/// propensities are fitted for beforehand ([`super::ligand_propensities`]).
+pub(super) fn read_grid<'e>(
+    rows: Rows<'_>,
+    ex: &'e Exposure,
+    taus: &[(f64, f64)],
+    levels: &[Vec<bool>],
+    opts: &EffectOpts,
+) -> Vec<Cow<'e, Exposure>> {
+    let mut read = vec![Cow::Borrowed(ex)];
+    if Reads::of(rows, ex, levels, opts).competent {
+        let grid = threshold_grid(ex, taus);
+        read.extend(grid[1..].iter().map(|&tau| Cow::Owned(ex.at(tau))));
+    }
+    read
+}
+
 /// The thresholds to fit: the headline first; a curve threshold equal to it is
 /// read off its fits.
-pub(super) fn threshold_grid(ex: &Exposure, taus: &[(f64, f64)]) -> Vec<f64> {
+fn threshold_grid(ex: &Exposure, taus: &[(f64, f64)]) -> Vec<f64> {
     let mut grid: Vec<f64> = vec![ex.tau];
     grid.extend(taus.iter().map(|t| t.0).filter(|&t| t != ex.tau));
     grid

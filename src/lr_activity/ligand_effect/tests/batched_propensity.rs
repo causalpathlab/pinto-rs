@@ -2,8 +2,9 @@
 //! alone, a task's own columns are fitted as design columns would be, and a
 //! planted propensity is recovered.
 
-use crate::lr_activity::ligand_effect::batched_propensity::{fit_tasks, Fitted, Task};
+use crate::lr_activity::ligand_effect::batched_propensity::{fit_tasks, Task};
 use crate::lr_activity::ligand_effect::crossfit::{CrossFit, Design};
+use crate::lr_activity::ligand_effect::overlap::Propensity;
 use nalgebra::DMatrix;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
@@ -36,7 +37,7 @@ fn world(n: usize, slopes: &[f64], seed: u64) -> World {
     (x, cf, ts, truths)
 }
 
-fn largest_gap(a: &Fitted, b: &Fitted) -> f64 {
+fn largest_gap(a: &Propensity, b: &Propensity) -> f64 {
     a.e.iter()
         .zip(&b.e)
         .map(|(u, v)| (u - v).abs())

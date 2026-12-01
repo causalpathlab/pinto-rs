@@ -3,152 +3,114 @@
 //!
 //! A pair's propensity is its ligand's: the exposure at a threshold on the
 //! design, own ligand and niche ([`super::fits::LigandShare`]). Which
-//! thresholds a ligand needs depends on its pairs (each pair's headline and
-//! curve thresholds, [`super::thresholds`]), so they are collected from the
-//! pairs first, by the same reads the pairs make, and then every ligand's
-//! every threshold on the stratum's design, and every adjustment step's at
-//! the headline, is fitted in one batched solve per design
-//! ([`super::batched_propensity`]). A threshold no pair turns out to read
-//! costs one fit too many; one a pair reads that was not collected is fitted
-//! on first use, as before.
+//! thresholds a ligand needs depends on its pairs: each pair reads the
+//! exposures [`read_grid`] gives it, and fits a propensity at each one its
+//! competent receivers can serve ([`Reads::runs`]), at the headline on every
+//! adjustment step's design too. Those are collected from the pairs by the
+//! same functions the pairs read them with, and then every ligand's every
+//! exposure is fitted in one batched solve per design
+//! ([`super::batched_propensity`]).
 
 use super::batched_propensity::{fit_tasks, Task};
+use super::crossfit::DesignView;
 use super::dose::Exposure;
 use super::effects::Sensitivity;
 use super::estimate::competence_levels;
-use super::fits::{LigandShare, Reads, Rows};
-use super::overlap::Propensity;
-use super::pairs::Pair;
+use super::fits::{ligand_cols, LigandShare, Reads, Rows};
 use super::pipeline::Prepared;
-use super::regression::standardize;
-use super::thresholds::{threshold_grid, thresholds};
+use super::thresholds::{read_grid, thresholds};
 use rayon::prelude::*;
+use std::borrow::Cow;
 
-/// Thresholds read, each with its exposure of every row.
-type Exposures = Vec<(f64, Vec<bool>)>;
-
-/// One ligand's exposure side and the thresholds its pairs read.
+/// One ligand's own propensity columns and the exposures its pairs fit a
+/// propensity at, the headline first (the adjustment steps' too).
 struct LigandNeeds {
-    /// Own ligand and niche, standardized: the propensity's own columns.
-    cols: [Vec<f64>; 2],
-    /// Each threshold read (headline or curve) with its exposure.
-    main: Exposures,
-    /// The headline thresholds the adjustment steps are read at.
-    steps: Exposures,
+    cols: Vec<Vec<f64>>,
+    exposures: Vec<Exposure>,
 }
 
-/// What the pairs `group` (indices into `prep.pairs`, one ligand) read:
-/// every threshold of every pair whose fits run, and with `sensitivity`'s
-/// steps each pair's headline.
-fn needs(prep: &Prepared, group: &[usize], sensitivity: Sensitivity) -> LigandNeeds {
+/// What the pairs `group` (indices into `prep.pairs`, one ligand) read, the
+/// ligand's counts being `counts` (its own, or a null draw's).
+fn needs(prep: &Prepared, group: &[usize], counts: &[f64]) -> LigandNeeds {
     let (tissue, opts) = (&prep.tissue, &prep.eopts);
-    let lig = prep.ligand_counts(&prep.pairs[group[0]]);
-    let ex = Exposure::build(tissue, &lig, opts);
-    let cols = [standardize(&ex.own), standardize(&ex.niche)];
+    let ex = Exposure::build(tissue, counts, opts);
     let rows = Rows::cells(tissue);
-    let (mut main, mut steps): (Exposures, Exposures) = (Vec::new(), Vec::new());
-    let add = |list: &mut Exposures, x: &Exposure| {
-        if !list.iter().any(|(tau, _)| tau.to_bits() == x.tau.to_bits()) {
-            list.push((x.tau, x.t.clone()));
-        }
-    };
+    let mut exposures: Vec<Exposure> = Vec::new();
     for &k in group {
-        let pair: &Pair = &prep.pairs[k];
-        let levels = competence_levels(tissue, &prep.receptor_counts(pair), opts);
-        let reads = |x: &Exposure| opts.fit_thin || Reads::of(rows, x, &levels, opts).competent;
-        // A headline with no estimate ends the pair: nothing else is read.
-        if !reads(&ex) {
-            continue;
-        }
-        add(&mut main, &ex);
-        if sensitivity.steps {
-            add(&mut steps, &ex);
-        }
-        for &tau in threshold_grid(&ex, &thresholds(&ex, &levels, opts))
-            .iter()
-            .skip(1)
-        {
-            let at = ex.at(tau);
-            if reads(&at) {
-                add(&mut main, &at);
+        let levels = competence_levels(tissue, &prep.receptor_counts(&prep.pairs[k]), opts);
+        let taus = thresholds(&ex, &levels, opts);
+        for x in read_grid(rows, &ex, &taus, &levels, opts) {
+            let fitted = Reads::of(rows, &x, &levels, opts).runs(opts.fit_thin);
+            let known = exposures.iter().any(|e| e.tau.to_bits() == x.tau.to_bits());
+            if fitted && !known {
+                exposures.push(Cow::into_owned(x));
             }
         }
     }
-    LigandNeeds { cols, main, steps }
+    // the headline first: the one the adjustment steps are read at
+    exposures.sort_by_key(|x| x.tau.to_bits() != ex.tau.to_bits());
+    LigandNeeds {
+        cols: ligand_cols(&ex),
+        exposures,
+    }
 }
 
-/// One share per group of `groups` (each a ligand's pairs), holding every
-/// propensity its pairs will read, all fitted together: per design (the
-/// full one, then each adjustment step's), one batched solve over every
-/// ligand's thresholds.
+/// One share per group of `groups` (each a ligand's pairs, its counts in
+/// `counts`), holding every propensity its pairs will read, all fitted
+/// together: per design (the full one, and with `sensitivity`'s steps each
+/// adjustment step's at the headline), one batched solve over every
+/// ligand, the designs side by side, splitting the memory budget.
 pub(super) fn ligand_shares(
     prep: &Prepared,
     groups: &[&Vec<usize>],
+    counts: &[Vec<f64>],
     sensitivity: Sensitivity,
 ) -> anyhow::Result<Vec<LigandShare>> {
-    let (tissue, opts) = (&prep.tissue, &prep.eopts);
-    let clock = std::time::Instant::now();
+    let tissue = &prep.tissue;
     let needs: Vec<LigandNeeds> = groups
         .par_iter()
-        .map(|g| needs(prep, g, sensitivity))
+        .zip(counts)
+        .map(|(g, c)| needs(prep, g, c))
         .collect();
-    let read = clock.elapsed().as_secs_f64();
     let shares: Vec<LigandShare> = groups.iter().map(|_| LigandShare::default()).collect();
-    let fill = |design: super::crossfit::DesignView<'_>,
-                step: Option<usize>,
-                pick: &dyn Fn(&LigandNeeds) -> &Exposures|
-     -> anyhow::Result<()> {
+    let steps: Vec<(DesignView<'_>, usize)> = match sensitivity.steps {
+        true => (tissue.steps.iter().enumerate())
+            .map(|(k, s)| (s.design.view(&tissue.design), k))
+            .collect(),
+        false => Vec::new(),
+    };
+    let budget = super::memory::pair_memory_budget(prep.memory_budget) / (1 + steps.len());
+    let fill = |design: DesignView<'_>, step: Option<usize>| -> anyhow::Result<()> {
+        // every exposure on the full design; the headline on a step's
+        let read = |n: &LigandNeeds| match step {
+            None => n.exposures.len(),
+            Some(_) => n.exposures.len().min(1),
+        };
         let mut owners = Vec::new();
         let mut tasks = Vec::new();
         for (g, need) in needs.iter().enumerate() {
-            for (tau, t) in pick(need) {
-                owners.push((g, *tau));
+            for x in &need.exposures[..read(need)] {
+                owners.push((g, x.tau));
                 tasks.push(Task {
-                    t,
-                    cols: need.cols.iter().map(|c| c.as_slice()).collect(),
+                    t: &x.t,
+                    cols: need.cols.iter().map(Vec::as_slice).collect(),
                 });
             }
         }
-        if tasks.is_empty() {
-            return Ok(());
-        }
-        let fitted = super::timing::time(super::timing::LOGISTIC, || {
-            fit_tasks(
-                design,
-                &tissue.cf,
-                &tasks,
-                opts.nuisance.ridge,
-                prep.memory_budget,
-            )
-        })?;
-        for ((g, tau), f) in owners.into_iter().zip(fitted) {
-            shares[g].insert(tau, step, Propensity::of(f));
+        let ridge = prep.eopts.nuisance.ridge;
+        let fitted = fit_tasks(design, &tissue.cf, &tasks, ridge, Some(budget))?;
+        for ((g, tau), p) in owners.into_iter().zip(fitted) {
+            shares[g].insert(tau, step, p);
         }
         Ok(())
     };
-    // The full design and every step's, side by side: each solve is over
-    // few blocks when the ligands are few.
-    let designs: Vec<(super::crossfit::DesignView<'_>, Option<usize>)> =
-        std::iter::once((tissue.design.view(), None))
-            .chain(
-                tissue
-                    .steps
-                    .iter()
-                    .enumerate()
-                    .filter(|_| sensitivity.steps)
-                    .map(|(k, s)| (s.design.view(&tissue.design), Some(k))),
-            )
+    super::timing::time(super::timing::LOGISTIC, || {
+        let main = std::iter::once((tissue.design.view(), None));
+        let all: Vec<(DesignView<'_>, Option<usize>)> = main
+            .chain(steps.iter().map(|&(v, k)| (v, Some(k))))
             .collect();
-    designs
-        .into_par_iter()
-        .try_for_each(|(view, step)| match step {
-            None => fill(view, None, &|n| &n.main),
-            Some(_) => fill(view, step, &|n| &n.steps),
-        })?;
-    log::info!(
-        "Propensities of {} ligands: their pairs' thresholds read in {read:.1}s, fitted in {:.1}s",
-        groups.len(),
-        clock.elapsed().as_secs_f64() - read
-    );
+        all.into_par_iter()
+            .try_for_each(|(view, step)| fill(view, step))
+    })?;
     Ok(shares)
 }

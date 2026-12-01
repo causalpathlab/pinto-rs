@@ -62,9 +62,9 @@
 //!   signalling it is no exposure itself;
 //! - competence.
 //!
-//! The two response-side columns enter both models; the propensity of each
-//! response borders the one exposure-side fit shared at a threshold
-//! ([`super::fits::ThresholdFits`]) rather than refitting it.
+//! The two response-side columns enter the outcome model; the propensity is
+//! the ligand's, one per threshold, shared by its pairs and every response
+//! ([`super::fits::ThresholdFits`]).
 //!
 //! Neighbours share senders with the receiver, so their response is partly
 //! downstream of the same exposure and adjusting for it can attenuate a
@@ -155,10 +155,8 @@ pub struct PairData<'a> {
 /// Counts, co-expression, the marginal correlation and the diagnostics read
 /// competence at the middle threshold of the grid.
 ///
-/// The pair is one of its ligand's, and its propensities are bordered from
-/// the ligand's `share`: the base fits are made once for all of the ligand's
-/// pairs ([`LigandShare`]), and each pair reaches the optimum it would on its
-/// own. `sensitivity` names the sensitivity fits run beside the headline:
+/// The pair is one of its ligand's, and its propensities are its ligand's,
+/// from `share`: fitted once for all of the ligand's pairs ([`LigandShare`]). `sensitivity` names the sensitivity fits run beside the headline:
 /// all of them for a real pair, none for a null draw, which reports only the
 /// headline and the outcome regression.
 pub fn estimate_pair_shared(

@@ -116,15 +116,7 @@ pub(super) fn ridge_bordered(
             g[(p + c, r)] = a[(r, c)];
         }
     }
-    let scale = n_train.max(1) as f64;
-    for j in 1..d {
-        g[(j, j)] += ridge;
-    }
-    // A tiny relative jitter keeps an all-zero column (a modifier absent
-    // from the training rows) from making the system singular.
-    for j in 0..d {
-        g[(j, j)] += 1e-9 * scale;
-    }
+    penalize_diagonal(&mut g, 1, ridge, n_train as f64);
     let beta = factor_spd(g.clone())?.solve(b);
     Ok((beta, g))
 }
@@ -194,6 +186,18 @@ pub(super) fn weighted_gram(rows: &[f64], d: usize, w: &[f64]) -> DMatrix<f64> {
 /// Rows of a [`weighted_gram`] tile: the tile and its weighted copy stay in
 /// cache while one matrix product adds them in.
 const GRAM_TILE: usize = 256;
+
+/// The ridge `ridge` on the diagonal of `a` from index `from` on (an
+/// intercept before it is left free), and on all of it a jitter relative to
+/// the `rows` summed: a column absent from the training rows (a modifier
+/// no training row has) would otherwise make the system singular. What
+/// every nuisance system carries.
+pub(super) fn penalize_diagonal(a: &mut DMatrix<f64>, from: usize, ridge: f64, rows: f64) {
+    for j in 0..a.nrows() {
+        let penalty = if j >= from { ridge } else { 0.0 };
+        a[(j, j)] += penalty + 1e-9 * rows.max(1.0);
+    }
+}
 
 pub(super) fn factor_spd(
     a: DMatrix<f64>,

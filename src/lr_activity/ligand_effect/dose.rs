@@ -9,6 +9,7 @@ use std::borrow::Cow;
 
 /// The exposure side of a pair's per-row quantities: the same under every
 /// weighting of its program.
+#[derive(Clone)]
 pub struct Exposure {
     /// The exposure threshold used.
     pub tau: f64,

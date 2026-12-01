@@ -375,19 +375,64 @@ fn ligands_at_once(prep: &Prepared, ligands: usize) -> usize {
     pair_workers(per_ligand, tissue, prep.memory_budget).min(ligands)
 }
 
+/// Each pair of `groups` (each a ligand's pairs) estimated on its ligand's
+/// counts `counts` (the real ones, or a null draw's), the ligands in chunks
+/// ([`ligands_together`]): every propensity a chunk's pairs will read is
+/// fitted first, all its ligands together ([`ligand_shares`]), then its
+/// pairs run, one ligand's after another on one worker, ligands side by
+/// side. Each pair's index with its rows.
+/// One ligand of a chunk as its worker reads it: its pairs, its counts and
+/// its share of propensities.
+struct LigandWork<'a> {
+    group: &'a Vec<usize>,
+    lig: &'a [f64],
+    share: &'a LigandShare,
+}
+
+fn estimate_in_chunks(
+    prep: &Prepared,
+    groups: &[Vec<usize>],
+    counts: impl Fn(&[usize]) -> Vec<f64> + Sync,
+    sensitivity: Sensitivity,
+    pb: &Progress,
+) -> anyhow::Result<Vec<(usize, Vec<rows::EffectRow>)>> {
+    let concurrent = ligands_at_once(prep, groups.len());
+    let mut by_pair = Vec::with_capacity(prep.pairs.len());
+    for chunk in groups.chunks(ligands_together(prep)) {
+        let chunk: Vec<&Vec<usize>> = chunk.iter().collect();
+        let lig: Vec<Vec<f64>> = chunk.par_iter().map(|g| counts(g)).collect();
+        let shares = ligand_shares(prep, &chunk, &lig, sensitivity)?;
+        let work: Vec<LigandWork<'_>> = (chunk.into_iter().zip(&lig).zip(&shares))
+            .map(|((group, lig), share)| LigandWork { group, lig, share })
+            .collect();
+        by_pair.extend(run_bounded(
+            &work,
+            concurrent,
+            |&LigandWork { group, lig, share }| {
+                group
+                    .iter()
+                    .map(|&k| {
+                        let out = estimate_one(prep, &prep.pairs[k], lig, share, sensitivity);
+                        pb.inc();
+                        (k, out)
+                    })
+                    .collect()
+            },
+        ));
+    }
+    Ok(by_pair)
+}
+
 /// Most ligands whose propensities are fitted in one batched solve: enough
 /// for large matrix products.
 const LIGANDS_TOGETHER: usize = 48;
 
-/// Bytes one ligand of a chunk holds per receiver until its pairs are done:
-/// its two own columns, and per threshold or step (eight at most) its
-/// exposure and fitted probabilities.
-const LIGAND_BYTES_PER_ROW: usize = 2 * 8 + 8 * (1 + 8);
-
 /// Ligands fitted together: [`LIGANDS_TOGETHER`], fewer when half the memory
-/// budget would not hold them.
+/// budget would not hold them, each holding until its pairs are done its
+/// share's propensities, its two own columns and its exposures (one
+/// receiver-length vector's worth) ([`ligand_memory`]).
 fn ligands_together(prep: &Prepared) -> usize {
-    let per_ligand = LIGAND_BYTES_PER_ROW * prep.tissue.n();
+    let per_ligand = ligand_memory(3, &prep.tissue);
     (pair_memory_budget(prep.memory_budget) / 2 / per_ligand.max(1)).clamp(1, LIGANDS_TOGETHER)
 }
 
@@ -399,7 +444,7 @@ fn ligand_groups(pairs: &[Pair]) -> Vec<Vec<usize>> {
 }
 
 /// One pair's rows on the ligand counts `lig` (its own, or a null draw's),
-/// its propensities bordered from its ligand's `share`, with the sensitivity fits
+/// its propensities its ligand's, from `share`, with the sensitivity fits
 /// `sensitivity` names; a pair that fails
 /// is warned about and has none.
 fn estimate_one(
@@ -423,7 +468,7 @@ fn estimate_one(
 /// fitted first, all ligands together ([`super::ligand_propensities`]), then
 /// the pairs run, one ligand's after another on one worker, ligands side by
 /// side.
-fn estimate_pairs(prep: &Prepared) -> Vec<Vec<rows::EffectRow>> {
+fn estimate_pairs(prep: &Prepared) -> anyhow::Result<Vec<Vec<rows::EffectRow>>> {
     let pb = Progress::new(prep.pairs.len(), "ligand-receptor pairs");
     // Largest first, so a ligand with many pairs does not start last and
     // set the finishing time; the rows are put back in pair order below.
@@ -434,28 +479,8 @@ fn estimate_pairs(prep: &Prepared) -> Vec<Vec<rows::EffectRow>> {
         info!(target: LOG_TARGET, "Estimating up to {concurrent} ligands at a time");
     }
     let t_pairs = std::time::Instant::now();
-    let mut by_pair = Vec::with_capacity(prep.pairs.len());
-    for chunk in groups.chunks(ligands_together(prep)) {
-        let chunk: Vec<&Vec<usize>> = chunk.iter().collect();
-        let shares = ligand_shares(prep, &chunk, Sensitivity::ALL).unwrap_or_else(|e| {
-            // Each pair then fits what it reads on first use.
-            warn!(target: LOG_TARGET, "fitting the ligands' propensities together: {e}");
-            chunk.iter().map(|_| LigandShare::default()).collect()
-        });
-        let work: Vec<(&Vec<usize>, &LigandShare)> = chunk.into_iter().zip(&shares).collect();
-        by_pair.extend(run_bounded(&work, concurrent, |(group, share)| {
-            group
-                .iter()
-                .map(|&k| {
-                    let p = &prep.pairs[k];
-                    let out =
-                        estimate_one(prep, p, &prep.ligand_counts(p), share, Sensitivity::ALL);
-                    pb.inc();
-                    (k, out)
-                })
-                .collect()
-        }));
-    }
+    let real = |group: &[usize]| prep.ligand_counts(&prep.pairs[group[0]]);
+    let mut by_pair = estimate_in_chunks(prep, &groups, real, Sensitivity::ALL, &pb)?;
     by_pair.sort_by_key(|(k, _)| *k);
     let rows: Vec<Vec<rows::EffectRow>> = by_pair.into_iter().map(|(_, r)| r).collect();
     pb.finish();
@@ -466,7 +491,7 @@ fn estimate_pairs(prep: &Prepared) -> Vec<Vec<rows::EffectRow>> {
         t_pairs.elapsed().as_secs_f64(),
         timing::summary()
     );
-    rows
+    Ok(rows)
 }
 
 /// `--marginal-baselines`: what the run's pairs were scored against.
@@ -758,7 +783,7 @@ pub fn run(inp: &RunInputs<'_>) -> anyhow::Result<()> {
 /// (its tissue under `inp`'s link community, if any).
 pub(super) fn run_prepared(inp: &RunInputs<'_>, prep: &Prepared) -> anyhow::Result<()> {
     let a = &inp.settings;
-    let mut by_pair = estimate_pairs(prep);
+    let mut by_pair = estimate_pairs(prep)?;
     let marginal = a.marginal.map(|n| marginal_baselines(prep, n, a.seed));
     if let Some(m) = &marginal {
         for rows in &mut by_pair {
@@ -766,7 +791,8 @@ pub(super) fn run_prepared(inp: &RunInputs<'_>, prep: &Prepared) -> anyhow::Resu
         }
     }
     let null = (a.null_permutations > 0)
-        .then(|| null::estimate_null_draws(prep, a.null_permutations, a.seed));
+        .then(|| null::estimate_null_draws(prep, a.null_permutations, a.seed))
+        .transpose()?;
     if let Some(s) = a.shard {
         return write_shard(a, s, prep, by_pair, marginal.as_ref(), null);
     }

@@ -46,7 +46,7 @@
 //! a stratum's ligands are fitted together ([`super::batched_propensity`]);
 //! the pair's receptor and response columns enter the outcome model.
 
-use super::batched_propensity::{fit_tasks, Fitted, Task};
+use super::batched_propensity::{fit_tasks, Task};
 use super::crossfit::{gather_rows, CrossFit, DesignView, DEFAULT_RIDGE, ROW_BLOCK};
 use super::fits::indicator;
 use super::inference::{clustered_sd, Estimate};
@@ -210,19 +210,12 @@ pub fn propensity(
     let mut fitted = super::timing::time(super::timing::LOGISTIC, || {
         fit_tasks(design, cf, std::slice::from_ref(&task), opts.ridge, None)
     })?;
-    Ok(Propensity::of(fitted.pop().expect("one task, one fit")))
+    Ok(fitted.pop().expect("one task, one fit"))
 }
 
 /// A cross-fitted propensity: each row's probability.
 pub struct Propensity {
     pub e: Vec<f64>,
-}
-
-impl Propensity {
-    /// One fitted together with others ([`super::batched_propensity::fit_tasks`]).
-    pub fn of(fitted: Fitted) -> Self {
-        Self { e: fitted.e }
-    }
 }
 
 /// The per-row estimator pieces with the cross-fitted propensity `e` given

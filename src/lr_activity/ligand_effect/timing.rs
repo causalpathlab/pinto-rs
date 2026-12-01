@@ -29,6 +29,13 @@ static ALL_SKIPPED: AtomicU64 = AtomicU64::new(0);
 static PROPENSITY_FITS: AtomicU64 = AtomicU64::new(0);
 static BOUND_STEPS: AtomicU64 = AtomicU64::new(0);
 static UNCONVERGED: AtomicU64 = AtomicU64::new(0);
+static FIRST_USE: AtomicU64 = AtomicU64::new(0);
+
+/// One ligand propensity a pair asked for that its ligand's pre-fit did not
+/// cover ([`super::ligand_propensities`]), fitted on first use.
+pub fn first_use() {
+    FIRST_USE.fetch_add(1, Ordering::Relaxed);
+}
 
 /// One propensity fold fit that took `steps` bound steps; `converged` false
 /// when it stopped at the step guard, not at convergence.
@@ -67,11 +74,12 @@ pub fn summary() -> String {
     let fits = PROPENSITY_FITS.load(Ordering::Relaxed);
     format!(
         "{}; {} pairs with every fit skipped (thin \
-         arms); {} propensity fold fits, {:.1} bound steps each, {} not converged",
+         arms); {} propensity fold fits, {:.1} bound steps each, {} not converged; {} ligand propensities fitted on first use",
         stages.join(", "),
         ALL_SKIPPED.load(Ordering::Relaxed),
         fits,
         BOUND_STEPS.load(Ordering::Relaxed) as f64 / fits.max(1) as f64,
-        UNCONVERGED.load(Ordering::Relaxed)
+        UNCONVERGED.load(Ordering::Relaxed),
+        FIRST_USE.load(Ordering::Relaxed)
     )
 }

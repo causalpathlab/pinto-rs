@@ -725,12 +725,11 @@ fn assert_same_effects(what: &str, a: &EffectRow, b: &EffectRow) {
 }
 
 /// Pairs that share a ligand share its propensity: one fit per threshold on
-/// the design and the ligand's own columns, which each pair borders with its
-/// receptor's competence columns. Bordering reaches the optimum the pair's
-/// own fit reaches, so every estimand agrees with the pair fitted alone. The
-/// bases start cold, so a pair's estimates are the same bits whichever of
-/// the ligand's pairs ran first; and a later pair whose thresholds the first
-/// already fitted adds no base of its own.
+/// the design and the ligand's own columns, the same as each pair fitted
+/// alone, so every estimand agrees with it. Every fit starts cold, so a
+/// pair's estimates are the same bits whichever of the ligand's pairs ran
+/// first; and a later pair whose thresholds the first already fitted adds no
+/// fit of its own.
 #[test]
 fn a_ligands_shared_propensity_is_each_pairs_own() {
     use crate::lr_activity::ligand_effect::estimate::estimate_pair_shared;

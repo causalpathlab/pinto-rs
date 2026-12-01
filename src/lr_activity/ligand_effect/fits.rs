@@ -53,7 +53,7 @@ impl<'a> Rows<'a> {
         }
     }
 
-    /// The same rows, the propensities bordered from `share`'s base fits.
+    /// The same rows, the propensities taken from the ligand's `share`.
     pub fn shared(self, share: &'a LigandShare) -> Self {
         Self {
             share: Some(share),
@@ -117,6 +117,12 @@ impl Reads {
             .is_some_and(|c| arms_open(pooled, &x.t, c, opts));
         Self { competent }
     }
+
+    /// Whether the fits serving the competent subsets run: they serve one,
+    /// or [`super::options::EffectOpts::fit_thin`] runs them anyway.
+    pub(super) fn runs(self, fit_thin: bool) -> bool {
+        self.competent || fit_thin
+    }
 }
 
 /// One threshold's exposure side as its fits read it, built once and shared by
@@ -139,7 +145,7 @@ pub struct ThresholdFits<'a> {
     /// (own ligand, niche), standardized: what a shared base carries.
     ligand_cols: Vec<Vec<f64>>,
     /// The receptor's pair columns (every competence indicator),
-    /// standardized: what a pair borders a shared base with.
+    /// standardized: outcome-model columns.
     receptor_cols: Vec<Vec<f64>>,
     main: Option<Arc<Propensity>>,
     /// Each adjustment step's propensity, when asked for and the competent
@@ -187,7 +193,8 @@ impl LigandShare {
     }
 
     /// The base propensity at threshold `tau` of `step` (the main fit when
-    /// `None`), fitted by `fit` from its warm start on first use.
+    /// `None`), fitted by `fit` on first use when the ligand's pre-fit did
+    /// not cover it.
     fn base(
         &self,
         tau: f64,
@@ -198,6 +205,7 @@ impl LigandShare {
         if let Some(p) = fits.get(&(tau.to_bits(), step)) {
             return Ok(p.clone());
         }
+        super::timing::first_use();
         let p = Arc::new(fit()?);
         #[cfg(test)]
         self.fitted
@@ -225,6 +233,13 @@ fn pair_propensity(
     }
 }
 
+/// A ligand's own propensity columns at `exposure`: own ligand and niche,
+/// standardized. What its share's propensities are fitted on
+/// ([`super::ligand_propensities`]), and what a pair reads them with.
+pub(super) fn ligand_cols(exposure: &Exposure) -> Vec<Vec<f64>> {
+    vec![standardize(&exposure.own), standardize(&exposure.niche)]
+}
+
 /// Columns as slices.
 fn slices(cols: &[Vec<f64>]) -> Vec<&[f64]> {
     cols.iter().map(|c| c.as_slice()).collect()
@@ -235,8 +250,8 @@ pub(super) fn indicator(v: &[bool]) -> Vec<f64> {
 }
 
 impl<'a> ThresholdFits<'a> {
-    /// The columns and the main fit's propensity on `rows`, bordered from
-    /// the ligand's shared base fits when `rows` carries a share.
+    /// The columns and the main fit's propensity on `rows`: the ligand's,
+    /// from its share when `rows` carries one.
     pub fn new(
         rows: Rows<'a>,
         exposure: &'a Exposure,
@@ -244,10 +259,7 @@ impl<'a> ThresholdFits<'a> {
         opts: &EffectOpts,
     ) -> anyhow::Result<Self> {
         let mut modifiers: Vec<Vec<f64>> = levels.iter().map(|c| indicator(c)).collect();
-        let ligand_cols = [&exposure.own, &exposure.niche]
-            .into_iter()
-            .map(|c| standardize(c))
-            .collect();
+        let ligand_cols = ligand_cols(exposure);
         let receptor_cols = modifiers.iter().map(|c| standardize(c)).collect();
         // each receiver type's own effect beside competence's
         modifiers.extend(rows.type_modifiers.iter().cloned());
@@ -307,7 +319,7 @@ impl<'a> ThresholdFits<'a> {
 
     /// Whether the fits serving the competent subsets run.
     pub(super) fn runs_competent(&self) -> bool {
-        self.reads.competent || self.force
+        self.reads.runs(self.force)
     }
 
     /// The main fit's propensity, or adjustment step `step`'s when given;
