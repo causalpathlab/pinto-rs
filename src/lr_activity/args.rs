@@ -616,7 +616,7 @@ pub struct LraSimulateArgs {
         long,
         value_name = "FILE",
         requires = "reference_data",
-        help = "Cell labels to group the reference data by (else k-means)"
+        help = "Cell labels to group the reference data by (else k-means): a text table, cell<TAB>label per line"
     )]
     pub reference_data_labels: Option<Box<str>>,
 

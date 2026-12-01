@@ -1581,11 +1581,7 @@ fn finish_sim(
             let plant_region = plant_region.as_deref();
             let path = output::lra_simulate_path(out);
             output::write_sim(&path, &rows, plant_region)?;
-            // a group table this call has no reads for is an earlier
-            // call's: removed, so it is not read as this one's
-            for kind in simulate::GroupKind::ALL {
-                output::write_sim_group_reads(out, kind, (&rows, None), cell_types)?;
-            }
+            output::write_sim_strata(out, (&rows, None), cell_types)?;
             // the reference data the program genes were drawn with, beside
             // the table
             // (an earlier run's is removed when this one used none)

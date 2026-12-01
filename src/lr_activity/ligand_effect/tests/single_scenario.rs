@@ -3,7 +3,9 @@
 //! point of.
 
 use super::super::memory::{pair_memory_budget, workers_within};
-use super::super::output::{lra_simulate_path, lra_simulate_sidecar_path};
+use super::super::output::{
+    lra_simulate_by_stratum_path, lra_simulate_path, lra_simulate_sidecar_path,
+};
 use super::super::pipeline::{interleaved_ranks, random_labels, run_grid, run_simulate_one};
 use super::super::reference::{with_test_root, write_empty_reference, Species};
 use super::super::simulate::{
@@ -1032,6 +1034,11 @@ fn simulate_shards_merged_give_the_whole_call() {
         std::fs::read(lra_simulate_path(&whole)).unwrap(),
         std::fs::read(lra_simulate_path(&at("one_merged"))).unwrap(),
         "one scenario: the same table, byte for byte"
+    );
+    assert_eq!(
+        std::fs::read(lra_simulate_by_stratum_path(&whole)).unwrap(),
+        std::fs::read(lra_simulate_by_stratum_path(&at("one_merged"))).unwrap(),
+        "one scenario: the same table by stratum, byte for byte"
     );
     // shards of the grid and of one scenario never merge together
     let mixed = [

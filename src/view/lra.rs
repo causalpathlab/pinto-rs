@@ -319,7 +319,8 @@ pub fn power_by_group(
     manifest: &std::path::Path,
     meta: &crate::util::metadata::PintoMetadata,
 ) -> Vec<GroupPower> {
-    use crate::lr_activity::ligand_effect::output::{group_tables_beside, read_group_rates};
+    use crate::lr_activity::ligand_effect::output::{read_group_rates, strata_table_beside};
+    use crate::lr_activity::ligand_effect::simulate::GroupKind;
     let Some(table) = meta
         .outputs
         .lra
@@ -329,10 +330,14 @@ pub fn power_by_group(
     else {
         return Vec::new();
     };
-    group_tables_beside(&table.to_string_lossy())
+    let Some(path) = strata_table_beside(&table.to_string_lossy())
+        .filter(|path| std::path::Path::new(path).exists())
+    else {
+        return Vec::new();
+    };
+    GroupKind::ALL
         .into_iter()
-        .filter(|(_, path)| std::path::Path::new(path).exists())
-        .filter_map(|(kind, path)| {
+        .filter_map(|kind| {
             let rates = read_group_rates(&path, kind).ok()?;
             (!rates.is_empty()).then_some((kind, rates))
         })

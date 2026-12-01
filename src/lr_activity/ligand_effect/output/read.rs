@@ -536,8 +536,8 @@ pub fn read_sim_runs(path: &str) -> anyhow::Result<Vec<SimRun>> {
     (0..table.strings[0].len()).map(|i| table.run(i)).collect()
 }
 
-/// One group's runs at one effect size in a simulation's table of group
-/// reads ([`super::write_sim_group_reads`]):
+/// One group's runs at one effect size in a simulation's table of stratum
+/// reads ([`super::write_sim_strata`]):
 /// how many runs read it in each role
 /// ([`crate::lr_activity::ligand_effect::simulate::GroupRole`], indexed as
 /// `GroupRole::ALL`), and how many of each the doubly robust estimate
@@ -552,34 +552,37 @@ pub struct GroupRates {
     pub rejected: [usize; 3],
 }
 
-/// Each group's [`GroupRates`] at each effect size of the table of reads
-/// on groups of `kind` at `path`, by effect size then group.
+/// Each group's [`GroupRates`] at each effect size among the strata of
+/// `kind` in the table of stratum reads at `path`, by effect size then group.
 pub fn read_group_rates(
     path: &str,
     kind: crate::lr_activity::ligand_effect::simulate::GroupKind,
 ) -> anyhow::Result<Vec<GroupRates>> {
     use crate::lr_activity::ligand_effect::simulate::{GroupKind, GroupRole};
     use anyhow::Context;
-    // a link community is numbered, a cell type named
-    let (column, numbered) = (kind.column(), kind == GroupKind::LinkCommunity);
-    // the reject, and the estimate and SE that say whether there was one
-    let mut numbers_of = vec![
+    // the stratum's key on its kind's axis, and what it reads when it is
+    // not a stratum of that kind
+    let (key, not_one) = match kind {
+        GroupKind::LinkCommunity => (1, crate::lr_activity::ligand_effect::tissue::ALL_SECTIONS),
+        GroupKind::CellType => (2, "*"),
+    };
+    // the p, and the estimate and SE that say whether there was one
+    let numbers_of = [
         sim_cols::EFFECT_PVE,
-        "effect_dr_reject",
+        "effect_dr_p",
         "effect_dr",
         "effect_dr_se",
     ];
-    let mut strings_of = vec!["role"];
-    match numbered {
-        true => numbers_of.push(column),
-        false => strings_of.push(column),
-    }
+    let strings_of = ["role", "link_community", "receiver_type"];
     let (strings, numbers) =
         legume_numeric::matrix::parquet::read_table_columns(path, &strings_of, &numbers_of)
             .with_context(|| format!("{path} is not a table this version of lra-simulate wrote"))?;
     let mut out: Vec<GroupRates> = Vec::new();
     for (i, role) in strings[0].iter().enumerate() {
-        let (pve, reject) = (numbers[0][i], numbers[1][i]);
+        if &*strings[key][i] == not_one {
+            continue;
+        }
+        let (pve, rejects) = (numbers[0][i], numbers[1][i] < 0.05);
         let Some(r) = GroupRole::ALL.iter().position(|g| g.name() == &**role) else {
             continue;
         };
@@ -587,10 +590,7 @@ pub fn read_group_rates(
         if !(numbers[2][i].is_finite() && numbers[3][i].is_finite()) {
             continue;
         }
-        let name: Box<str> = match numbered {
-            true => format!("{}", numbers[4][i]).into(),
-            false => strings[1][i].clone(),
-        };
+        let name: Box<str> = strings[key][i].clone();
         let k = match out
             .iter()
             .position(|g| g.effect_pve == pve && g.group == name)
@@ -607,7 +607,7 @@ pub fn read_group_rates(
             }
         };
         out[k].runs[r] += 1;
-        out[k].rejected[r] += usize::from(reject > 0.5);
+        out[k].rejected[r] += usize::from(rejects);
     }
     out.sort_by(|a, b| {
         let numeric = |g: &GroupRates| g.group.parse::<f64>().ok();

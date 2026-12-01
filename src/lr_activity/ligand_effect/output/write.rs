@@ -5,9 +5,7 @@ use crate::lr_activity::ligand_effect::baselines::{Baselines, CellTypeTest, Type
 use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::null_draws::NullRow;
 use crate::lr_activity::ligand_effect::rows::{CurvePoint, EffectRow, Moments};
-use crate::lr_activity::ligand_effect::simulate::{
-    GroupKind, GroupRead, RegionRead, SimRow, COMPARED,
-};
+use crate::lr_activity::ligand_effect::simulate::{GroupRead, RegionRead, SimRow, COMPARED};
 
 /// The `q_scope` of a table of every pair. The column (named when tables
 /// carried BH q-values) names the pairs co-expression's local fdr is fitted
@@ -52,91 +50,124 @@ pub fn write_effects(
         .map(|r| (r, Moments::of(&r.effects.competent)))
         .collect();
     let mut c = Columns::new(&moments);
-    c.s("section", |(r, _)| &r.section)
-        .s("ligand", |(r, _)| &r.ligand)
-        .s("receptor", |(r, _)| &r.receptor)
-        .i("n_targets", |(r, _)| r.n_targets)
-        .i("n_targets_removed", |(r, _)| r.n_removed)
-        .i("n_receivers", |(r, _)| r.n_receivers)
-        .i("n_competent", |(r, _)| r.n_competent)
-        .i("n_exposed", |(r, _)| r.n_exposed)
-        .f("exposure_threshold", |(r, _)| r.threshold)
-        .f("coexpr_log_or", |(r, _)| r.coexpr_log_or)
-        .f("coexpr_se", |(r, _)| r.coexpr_se)
-        .est("marginal_cor", |(r, _)| r.marginal_cor)
-        .est("effect_unadj", |(r, _)| r.effects.unadj)
-        .est_interval("effect_ipw", |(r, _)| r.effects.ipw)
-        .f("effect_outcome", |(r, _)| r.effects.outcome.theta)
-        .est("effect_dr", |(r, _)| r.effects.competent)
-        .f("effect_dr_df", |(r, _)| r.effects.competent.df)
-        .f("effect_dr_p", |(r, _)| r.effect_dr_p)
-        .f("coexpr_p", |(r, _)| r.coexpr_p)
-        .f("coexpr_lfdr", |(r, _)| r.coexpr_lfdr)
-        .f("coexpr_lfdr_theoretical_null", |(r, _)| {
-            r.coexpr_lfdr_theoretical_null
+    effect_columns(&mut c, marginal);
+    c.s("q_scope", |_| q_scope);
+    c.write(path)
+}
+
+/// A table row that carries an effect row ([`effect_columns`]).
+pub(super) trait CarriesEffect {
+    fn effect(&self) -> &EffectRow;
+    fn moments(&self) -> &Moments;
+}
+
+impl CarriesEffect for (&EffectRow, Moments) {
+    fn effect(&self) -> &EffectRow {
+        self.0
+    }
+    fn moments(&self) -> &Moments {
+        &self.1
+    }
+}
+
+/// The columns of an effect row, as [`write_effects`] writes them; with
+/// `marginal`, the co-expression baselines after them.
+pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>, marginal: bool) {
+    c.s("section", |x| &x.effect().section)
+        .s("ligand", |x| &x.effect().ligand)
+        .s("receptor", |x| &x.effect().receptor)
+        .i("n_targets", |x| x.effect().n_targets)
+        .i("n_targets_removed", |x| x.effect().n_removed)
+        .i("n_receivers", |x| x.effect().n_receivers)
+        .i("n_competent", |x| x.effect().n_competent)
+        .i("n_exposed", |x| x.effect().n_exposed)
+        .f("exposure_threshold", |x| x.effect().threshold)
+        .f("coexpr_log_or", |x| x.effect().coexpr_log_or)
+        .f("coexpr_se", |x| x.effect().coexpr_se)
+        .est("marginal_cor", |x| x.effect().marginal_cor)
+        .est("effect_unadj", |x| x.effect().effects.unadj)
+        .est_interval("effect_ipw", |x| x.effect().effects.ipw)
+        .f("effect_outcome", |x| x.effect().effects.outcome.theta)
+        .est("effect_dr", |x| x.effect().effects.competent)
+        .f("effect_dr_df", |x| x.effect().effects.competent.df)
+        .f("effect_dr_p", |x| x.effect().effect_dr_p)
+        .f("coexpr_p", |x| x.effect().coexpr_p)
+        .f("coexpr_lfdr", |x| x.effect().coexpr_lfdr)
+        .f("coexpr_lfdr_theoretical_null", |x| {
+            x.effect().coexpr_lfdr_theoretical_null
         })
-        .i("n_pairs_same_ligand", |(r, _)| r.n_pairs_same_ligand)
-        .est("effect_dr_section", |(r, _)| r.effects.steps[0])
-        .est("effect_dr_spatial", |(r, _)| r.effects.steps[1])
-        .est("effect_dr_identity", |(r, _)| r.effects.steps[2])
-        .est("effect_dr_nospill", |(r, _)| r.effects.nospill)
-        .est("effect_dr_incompetent", |(r, _)| r.effects.incompetent)
-        .f("effect_dr_incompetent_df", |(r, _)| {
-            r.effects.incompetent.df
+        .i("n_pairs_same_ligand", |x| x.effect().n_pairs_same_ligand)
+        .est("effect_dr_section", |x| x.effect().effects.steps[0])
+        .est("effect_dr_spatial", |x| x.effect().effects.steps[1])
+        .est("effect_dr_identity", |x| x.effect().effects.steps[2])
+        .est("effect_dr_nospill", |x| x.effect().effects.nospill)
+        .est("effect_dr_incompetent", |x| x.effect().effects.incompetent)
+        .f("effect_dr_incompetent_df", |x| {
+            x.effect().effects.incompetent.df
         })
-        .f("effect_dr_incompetent_p", |(r, _)| {
-            r.effects.incompetent.p()
+        .f("effect_dr_incompetent_p", |x| {
+            x.effect().effects.incompetent.p()
         })
-        .est("effect_dr_contrast", |(r, _)| r.effects.effect)
-        .f("effect_dr_contrast_df", |(r, _)| r.effects.effect.df)
-        .f("effect_dr_contrast_p", |(r, _)| r.effects.effect.p())
-        .est("effect_dr_vs_rest", |(r, _)| r.effects.versus_rest)
-        .f("effect_dr_vs_rest_df", |(r, _)| r.effects.versus_rest.df)
-        .f("effect_dr_vs_rest_p", |(r, _)| r.effects.versus_rest.p())
-        .f("jackknife_ratio", |(r, _)| r.jackknife.competent)
-        .f("jackknife_vs_rest_ratio", |(r, _)| r.jackknife.versus_rest)
-        .i("jackknife_tiles", |(r, _)| r.jackknife.replicates)
-        .f("effect_dr_log10_bf", |(r, _)| r.effects.abf.log10_bf)
-        .f("tau_top", |(r, _)| r.effects.abf.top_tau)
-        .f("tau_top_weight", |(r, _)| r.effects.abf.top_weight)
-        .f("mean_overlap", |(r, _)| r.effects.competent.mean_h)
-        .f("overlap_ess", |(r, _)| r.effects.competent.ess)
-        .f("near_determined_share", |(r, _)| r.effects.near_determined)
-        .f("exposure_eta2", |(r, _)| r.exposure_eta2)
-        .i("n_competent_bins", |(r, _)| r.n_competent_bins)
-        .i("n_incompetent_bins", |(r, _)| r.n_incompetent_bins)
-        .s("warnings", |(r, _)| &r.warnings)
-        .f("effect_dr_lo", |(_, m)| m.lo)
-        .f("effect_dr_hi", |(_, m)| m.hi)
-        .f("effect_dr_pct", |(_, m)| m.pct)
-        .f("effect_dr_pct_sd", |(_, m)| m.pct_sd)
-        .f("effect_dr_pct_lo", |(_, m)| m.pct_lo)
-        .f("effect_dr_pct_hi", |(_, m)| m.pct_hi)
-        .f("effect_unadj_df", |(r, _)| r.effects.unadj.df)
-        .d("effect_unadj_p", |(r, _)| r.effects.unadj.p())
-        .f("effect_ipw_df", |(r, _)| r.effects.ipw.df)
-        .d("effect_ipw_p", |(r, _)| r.effects.ipw.p())
-        .f("effect_outcome_se", |(r, _)| r.effects.outcome.se)
-        .f("effect_outcome_df", |(r, _)| r.effects.outcome.df)
-        .d("effect_outcome_p", |(r, _)| r.effects.outcome.p())
-        .f("effect_outcome_lo", |(r, _)| r.effects.outcome.interval().0)
-        .f("effect_outcome_hi", |(r, _)| r.effects.outcome.interval().1);
+        .est("effect_dr_contrast", |x| x.effect().effects.effect)
+        .f("effect_dr_contrast_df", |x| x.effect().effects.effect.df)
+        .f("effect_dr_contrast_p", |x| x.effect().effects.effect.p())
+        .est("effect_dr_vs_rest", |x| x.effect().effects.versus_rest)
+        .f("effect_dr_vs_rest_df", |x| {
+            x.effect().effects.versus_rest.df
+        })
+        .f("effect_dr_vs_rest_p", |x| {
+            x.effect().effects.versus_rest.p()
+        })
+        .f("jackknife_ratio", |x| x.effect().jackknife.competent)
+        .f("jackknife_vs_rest_ratio", |x| {
+            x.effect().jackknife.versus_rest
+        })
+        .i("jackknife_tiles", |x| x.effect().jackknife.replicates)
+        .f("effect_dr_log10_bf", |x| x.effect().effects.abf.log10_bf)
+        .f("tau_top", |x| x.effect().effects.abf.top_tau)
+        .f("tau_top_weight", |x| x.effect().effects.abf.top_weight)
+        .f("mean_overlap", |x| x.effect().effects.competent.mean_h)
+        .f("overlap_ess", |x| x.effect().effects.competent.ess)
+        .f("near_determined_share", |x| {
+            x.effect().effects.near_determined
+        })
+        .f("exposure_eta2", |x| x.effect().exposure_eta2)
+        .i("n_competent_bins", |x| x.effect().n_competent_bins)
+        .i("n_incompetent_bins", |x| x.effect().n_incompetent_bins)
+        .s("warnings", |x| &x.effect().warnings)
+        .f("effect_dr_lo", |x| x.moments().lo)
+        .f("effect_dr_hi", |x| x.moments().hi)
+        .f("effect_dr_pct", |x| x.moments().pct)
+        .f("effect_dr_pct_sd", |x| x.moments().pct_sd)
+        .f("effect_dr_pct_lo", |x| x.moments().pct_lo)
+        .f("effect_dr_pct_hi", |x| x.moments().pct_hi)
+        .f("effect_unadj_df", |x| x.effect().effects.unadj.df)
+        .d("effect_unadj_p", |x| x.effect().effects.unadj.p())
+        .f("effect_ipw_df", |x| x.effect().effects.ipw.df)
+        .d("effect_ipw_p", |x| x.effect().effects.ipw.p())
+        .f("effect_outcome_se", |x| x.effect().effects.outcome.se)
+        .f("effect_outcome_df", |x| x.effect().effects.outcome.df)
+        .d("effect_outcome_p", |x| x.effect().effects.outcome.p())
+        .f("effect_outcome_lo", |x| {
+            x.effect().effects.outcome.interval().0
+        })
+        .f("effect_outcome_hi", |x| {
+            x.effect().effects.outcome.interval().1
+        });
     if marginal {
         let b = |f: fn(&Baselines) -> f64| {
-            move |(r, _): &(&EffectRow, Moments)| r.marginal.as_ref().map_or(f64::NAN, f)
+            move |x: &T| x.effect().marginal.as_ref().map_or(f64::NAN, f)
         };
         c.f("celltype_score", b(|x| x.celltype_score))
             .f("celltype_p", b(|x| x.celltype_p))
-            .i("celltype_tested", |(r, _)| {
-                r.marginal.map_or(0, |x| x.celltype_tested)
+            .i("celltype_tested", |x| {
+                x.effect().marginal.map_or(0, |x| x.celltype_tested)
             })
             .f("moran_i", b(|x| x.moran_i))
             .f("moran_p", b(|x| x.moran_p))
             .f("contact_score", b(|x| x.contact_score))
             .f("contact_p", b(|x| x.contact_p));
     }
-    c.s("q_scope", |_| q_scope);
-    c.write(path)
 }
 
 /// `{table}.null.parquet` ([`super::null_beside`]): one row per pair,
@@ -327,107 +358,116 @@ pub fn write_sim_scored(
     c.write(path)
 }
 
-/// One run's read on one group, as its table row ([`write_sim_groups`]).
-struct GroupRow<'r> {
+/// One run's read on one stratum, as its row of the long table
+/// ([`write_sim_strata`]).
+struct StratumRow<'r> {
     run: usize,
-    row: &'r SimRow,
+    sim: &'r SimRow,
     read: &'r GroupRead,
+    /// The stratum on each axis: `link_community`, `sender_type`,
+    /// `receiver_type`, as regular stratified `lra`'s long tables name them.
+    keys: [String; 3],
     planted: Option<bool>,
+    /// The read's row with its p-values and local fdr filled.
+    effect: EffectRow,
+    moments: Moments,
 }
 
-/// `{out}`'s table of every run's reads on groups of `kind`
-/// ([`super::lra_simulate_groups_path`]): under an effect planted in link
-/// communities or cell types, one row per run and group it was read on
-/// (`run` numbering the runs as the simulation table's rows), with the
-/// run's pair, rep and label (`planted`, 0/1, where the call labels its
-/// pairs), the group (`link_community`, or `cell_type` by its name in
-/// `names`), whether it was causal for the run, its role (`causal`,
-/// `reached` or `untouched`, [`crate::lr_activity::ligand_effect::simulate::GroupRole`])
-/// and the share of its competent
-/// receivers that respond, its truths, and the doubly robust estimate and
-/// the outcome regression with their SEs, degrees of freedom, two-sided p
-/// and 0/1 rejection at 5%. Without reads on groups of `kind`, an earlier
-/// call's table is removed instead, so it is not read as this one's; the
-/// path when written.
-pub fn write_sim_group_reads(
+impl CarriesEffect for StratumRow<'_> {
+    fn effect(&self) -> &EffectRow {
+        &self.effect
+    }
+    fn moments(&self) -> &Moments {
+        &self.moments
+    }
+}
+
+/// `{out}.lra-simulate.by-stratum.parquet`: every run read on every stratum,
+/// one row per run and stratum, the whole tissue first, then each link
+/// community, then each receiving cell type (by its name in `names`). A row
+/// is the row regular stratified `lra` writes for the stratum (its p-values
+/// and local fdrs over the call's pairs in that stratum), keyed as regular
+/// `lra`'s long tables are (`link_community`, `all` when the stratum is not
+/// one; `sender_type` and `receiver_type`, `*` for any), with the run's
+/// columns before it (`run`, numbering the runs as the simulation table's
+/// rows; `effect_pve`, `rep`, and `planted` where the call labels its
+/// pairs) and its truths: `causal` and `role`
+/// ([`crate::lr_activity::ligand_effect::simulate::GroupRead::causal`]),
+/// `reached_share`, `sign`, `truth`, `truth_exposed`. The path written.
+pub fn write_sim_strata(
     out: &str,
-    kind: GroupKind,
     (rows, planted): (&[SimRow], Option<&[bool]>),
     names: &[(i64, String)],
-) -> anyhow::Result<Option<String>> {
-    let path = super::lra_simulate_groups_path(out, kind);
+) -> anyhow::Result<String> {
+    use crate::lr_activity::ligand_effect::{report::report, INTERNALS};
     let name = |code: i64| {
         names
             .iter()
             .find(|(c, _)| *c == code)
             .map_or_else(|| code.to_string(), |(_, n)| n.clone())
     };
-    let written = write_sim_groups(&path, (rows, planted), kind, |c| match kind {
-        GroupKind::LinkCommunity => {
-            c.i(kind.column(), |x| x.read.group as usize);
-        }
-        GroupKind::CellType => {
-            c.text(kind.column(), move |x| name(x.read.group));
-        }
-    })?;
-    if !written {
-        crate::util::staging::remove_file_if_present(&path)?;
-    }
-    Ok(written.then_some(path))
-}
-
-/// A table of every run's reads on its groups of `kind`, the group's column
-/// written by `group` ([`write_sim_group_reads`]).
-fn write_sim_groups<'r>(
-    path: &str,
-    (rows, planted): (&'r [SimRow], Option<&[bool]>),
-    kind: GroupKind,
-    group: impl FnOnce(&mut Columns<'_, GroupRow<'r>>),
-) -> anyhow::Result<bool> {
-    let reads: Vec<GroupRow<'r>> = rows
-        .iter()
-        .enumerate()
-        .flat_map(|(run, row)| {
-            let planted = planted.map(|p| p[run]);
-            kind.reads(row).iter().map(move |read| GroupRow {
+    let any = || "*".to_string();
+    let all = || crate::lr_activity::ligand_effect::tissue::ALL_SECTIONS.to_string();
+    let mut reads: Vec<StratumRow<'_>> = Vec::new();
+    for (run, sim) in rows.iter().enumerate() {
+        let planted = planted.map(|p| p[run]);
+        let keyed = std::iter::once((&sim.whole, [all(), any(), any()]))
+            .chain(
+                sim.link_communities
+                    .iter()
+                    .map(|g| (g, [g.group.to_string(), any(), any()])),
+            )
+            .chain(
+                sim.cell_types
+                    .iter()
+                    .map(|g| (g, [all(), any(), name(g.group)])),
+            );
+        for (read, keys) in keyed {
+            reads.push(StratumRow {
                 run,
-                row,
+                sim,
                 read,
+                keys,
                 planted,
-            })
-        })
-        .collect();
-    if reads.is_empty() {
-        return Ok(false);
+                effect: read.row.clone(),
+                moments: Moments::of(&read.row.effects.competent),
+            });
+        }
     }
+    // p-values and local fdrs per stratum, over the call's pairs, as a
+    // stratified `lra` run fills its stratum's table
+    let mut by_stratum: std::collections::BTreeMap<[String; 3], Vec<usize>> = Default::default();
+    for (i, r) in reads.iter().enumerate() {
+        by_stratum.entry(r.keys.clone()).or_default().push(i);
+    }
+    for idx in by_stratum.values() {
+        let mut effects: Vec<EffectRow> = idx.iter().map(|&i| reads[i].effect.clone()).collect();
+        report(&mut effects, INTERNALS.min_arm);
+        for (&i, e) in idx.iter().zip(effects) {
+            reads[i].moments = Moments::of(&e.effects.competent);
+            reads[i].effect = e;
+        }
+    }
+    let path = super::lra_simulate_by_stratum_path(out);
     let mut c = Columns::new(&reads);
     c.i("run", |x| x.run)
-        .s("ligand", |x| &x.row.ligand)
-        .s("receptor", |x| &x.row.receptor)
-        .f(sim_cols::EFFECT_PVE, |x| x.row.scenario.effect_pve)
-        .i(sim_cols::REP, |x| x.row.scenario.rep);
+        .f(sim_cols::EFFECT_PVE, |x| x.sim.scenario.effect_pve)
+        .i(sim_cols::REP, |x| x.sim.scenario.rep);
     if planted.is_some() {
         c.i("planted", |x| usize::from(x.planted == Some(true)));
     }
-    group(&mut c);
-    c.i("causal", |x| usize::from(x.read.causal()))
+    c.text("link_community", |x| x.keys[0].clone())
+        .text("sender_type", |x| x.keys[1].clone())
+        .text("receiver_type", |x| x.keys[2].clone())
+        .i("causal", |x| usize::from(x.read.causal()))
         .text("role", |x| x.read.role().name().to_string())
         .f("reached_share", |x| x.read.reached_share)
         .f("sign", |x| x.read.sign)
         .f("truth", |x| x.read.truth)
-        .f("truth_exposed", |x| x.read.truth_exposed)
-        .f("effect_dr", |x| x.read.estimate.theta)
-        .f("effect_dr_se", |x| x.read.estimate.se)
-        .f("effect_dr_df", |x| x.read.estimate.df)
-        .d("effect_dr_p", |x| x.read.estimate.p())
-        .f("effect_dr_reject", |x| rejected(x.read.estimate))
-        .f("effect_outcome", |x| x.read.outcome.theta)
-        .f("effect_outcome_se", |x| x.read.outcome.se)
-        .f("effect_outcome_df", |x| x.read.outcome.df)
-        .d("effect_outcome_p", |x| x.read.outcome.p())
-        .f("effect_outcome_reject", |x| rejected(x.read.outcome));
-    c.write(path)?;
-    Ok(true)
+        .f("truth_exposed", |x| x.read.truth_exposed);
+    effect_columns(&mut c, false);
+    c.write(&path)?;
+    Ok(path)
 }
 
 /// The columns of [`write_sim`].

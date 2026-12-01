@@ -41,10 +41,12 @@ fn a_section_named_like_a_region_row_is_prefixed() {
 use super::lattice;
 use crate::lr_activity::input::UNASSIGNED;
 use crate::lr_activity::ligand_effect::baselines::Baselines;
+use crate::lr_activity::ligand_effect::effects::ScopeEffects;
 use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::output::sim_summary;
 use crate::lr_activity::ligand_effect::pipeline::planted_region;
-use crate::lr_activity::ligand_effect::simulate::{Scenario, SimRow};
+use crate::lr_activity::ligand_effect::rows::EffectRow;
+use crate::lr_activity::ligand_effect::simulate::{GroupRead, Scenario, SimRow};
 use crate::lr_activity::ligand_effect::tissue::{Tissue, TissueInputs, TissueOpts};
 use crate::util::common::Mat;
 
@@ -132,6 +134,14 @@ pub(super) fn planted_run(code: u32) -> SimRow {
         baseline_seconds: 0.0,
         region: None,
         field_sha256: None,
+        whole: GroupRead {
+            group: 0,
+            sign: 1.0,
+            truth: nan,
+            truth_exposed: nan,
+            reached_share: nan,
+            row: EffectRow::pending(ScopeEffects::none(), (nan, nan), nan),
+        },
         link_communities: Vec::new(),
         cell_types: Vec::new(),
         causal_link_communities: Vec::new(),

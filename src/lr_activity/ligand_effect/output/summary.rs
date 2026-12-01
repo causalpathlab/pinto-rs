@@ -159,7 +159,7 @@ enum Shown {
 /// the untouched. A group line: its name and the estimate it reads.
 type GroupView = (&'static str, fn(&GroupRead) -> Estimate);
 
-const GROUP_VIEWS: [GroupView; 2] = [("", |c| c.estimate), ("_or", |c| c.outcome)];
+const GROUP_VIEWS: [GroupView; 2] = [("", |c| c.estimate()), ("_or", |c| c.outcome())];
 
 /// The lines of a scenario, in print order, each with what it needs to be
 /// shown.

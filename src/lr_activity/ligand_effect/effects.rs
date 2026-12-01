@@ -64,6 +64,25 @@ pub struct ScopeEffects {
 }
 
 impl ScopeEffects {
+    /// No estimate of anything: a scope whose fit failed, as `lra` reports a
+    /// pair it cannot fit.
+    pub fn none() -> Self {
+        let nan = Estimate::nan(0, 0);
+        Self {
+            effect: nan,
+            competent: nan,
+            unadj: nan,
+            ipw: nan,
+            outcome: nan,
+            incompetent: nan,
+            versus_rest: nan,
+            steps: [nan; 3],
+            nospill: nan,
+            near_determined: f64::NAN,
+            abf: AbfSummary::NONE,
+        }
+    }
+
     /// Several analyzes of one scope combined estimand by estimand with
     /// `f`; the near-determined share is their mean over the finite ones.
     pub fn zip_with(parts: &[ScopeEffects], f: impl Fn(&[Estimate]) -> Estimate) -> Self {

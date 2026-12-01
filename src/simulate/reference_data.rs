@@ -88,8 +88,29 @@ pub fn fit_reference_data(
     labels: Option<&str>,
     n_cell_groups: usize,
 ) -> anyhow::Result<FittedReferenceData> {
+    if let Some(labels) = labels {
+        check_text_labels(labels)?;
+    }
     let data = data_beans::convert::try_open_or_convert(path)?;
     fit_opened(&data, path, labels, n_cell_groups)
+}
+
+/// The labels are read as text by the copula fit: a cell and a label per
+/// line, tab- or comma-separated, or one label per cell in the data's order.
+/// A file that is not text (a parquet labels table) is refused here, by
+/// name, rather than read as empty.
+fn check_text_labels(path: &str) -> anyhow::Result<()> {
+    let bytes = std::fs::read(path).map_err(|e| anyhow::anyhow!("labels {path}: {e}"))?;
+    let first = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|t| t.lines().find(|l| !l.trim().is_empty()));
+    anyhow::ensure!(
+        first.is_some(),
+        "labels {path}: not a text table. Reference-data labels are read as a cell and a \
+         label per line (cell<TAB>label), or one label per cell in the data's order; a \
+         parquet labels table is read by --cell-types, not here"
+    );
+    Ok(())
 }
 
 /// [`fit_reference_data`] on the reference data `data`, opened from `path`.

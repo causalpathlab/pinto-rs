@@ -13,12 +13,13 @@ use crate::lr_activity::ligand_effect::contacts::Contacts;
 use crate::lr_activity::ligand_effect::dose::{
     choose_threshold, exposed, receiver_doses, Exposure,
 };
-use crate::lr_activity::ligand_effect::effects::Sensitivity;
+use crate::lr_activity::ligand_effect::effects::{ScopeEffects, Sensitivity};
+use crate::lr_activity::ligand_effect::estimate::{stratum_row, PairData};
 use crate::lr_activity::ligand_effect::fits::Rows;
-use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::jackknife::{jackknife, scope_tiles, Jackknife, PairFit};
 use crate::lr_activity::ligand_effect::options::EffectOpts;
 use crate::lr_activity::ligand_effect::response::{expected_bleed, Response};
+use crate::lr_activity::ligand_effect::rows::EffectRow;
 use crate::lr_activity::ligand_effect::thresholds::{
     over_thresholds, thresholds, ThresholdAverage,
 };
@@ -960,6 +961,24 @@ pub fn simulate(
         affected: &affected,
     }
     .every(shared);
+    // The whole tissue as a stratum: the pooled row regular `lra` writes,
+    // with its truths; a null pair (no effect drawn) has no planted sign.
+    let whole = GroupRead {
+        group: 0,
+        sign: if run.scen.effect_pve > 0.0 { 1.0 } else { 0.0 },
+        truth,
+        truth_exposed,
+        reached_share: reached_share(comp, &affected),
+        row: run_row(
+            &run,
+            &ligand.counts,
+            exposure,
+            &response,
+            comp,
+            &tissue.scope_rows[0],
+            e,
+        ),
+    };
     let comp_rows: Vec<u32> = (0..n as u32).filter(|&i| comp[i as usize]).collect();
     let log_dose: Vec<f64> = exposure.dose.iter().map(|d| d.ln_1p()).collect();
     let marginal_cor = marginal_correlation(&response.y, &log_dose, &comp_rows, rows.cf);
@@ -982,6 +1001,7 @@ pub fn simulate(
         seconds: start.elapsed().as_secs_f64(),
         baseline_seconds: seen.baseline_seconds,
         region,
+        whole,
         link_communities,
         cell_types,
         causal_link_communities: match &run.planted {
