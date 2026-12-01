@@ -9,7 +9,6 @@ use super::fits::{Rows, ThresholdFits};
 use super::inference::Estimate;
 use super::jackknife::{EstimatorJackknife, Replicates, ESTIMATORS};
 use super::options::EffectOpts;
-use super::overlap::FoldStarts;
 use super::response::Response;
 use super::timing;
 use rayon::prelude::*;
@@ -37,9 +36,6 @@ pub struct ThresholdAverage {
     /// The effect of `points` in every scope, not only the pooled one: what
     /// a scope's truth is averaged over thresholds by.
     pub scope_points: Vec<Vec<Estimate>>,
-    /// The headline threshold's propensity solutions per fold: where a
-    /// jackknife replicate starts ([`super::jackknife`]).
-    pub starts: FoldStarts,
     /// Each scope's tile jackknife of every estimator's average
     /// ([`super::jackknife::EstimatorJackknife`]); empty without
     /// [`Rows::jackknife`].
@@ -79,15 +75,12 @@ pub fn thresholds(ex: &Exposure, levels: &[Vec<bool>], opts: &EffectOpts) -> Vec
 /// A fixed [`super::options::EffectOpts::threshold`] is not averaged: its
 /// estimate is the headline, and `taus` only the curve. A headline threshold
 /// with no estimate ends the pair: the other thresholds are not fitted. `sens`
-/// runs at the headline threshold alone. The headline's propensity fits start
-/// from `init` (empty: cold), and their solutions come back in
-/// [`ThresholdAverage::starts`].
+/// runs at the headline threshold alone.
 pub fn over_thresholds(
     rows: Rows<'_>,
     fit: &PairFit<'_>,
     taus: &[(f64, f64)],
     sens: Sensitivity,
-    init: FoldStarts,
 ) -> anyhow::Result<ThresholdAverage> {
     let PairFit {
         ex,
@@ -97,8 +90,6 @@ pub fn over_thresholds(
     } = *fit;
     let mid = levels.len() / 2;
     let grid = threshold_grid(ex, taus);
-    let mut starts = init;
-    let mut headline_starts = FoldStarts::default();
     let mut at_tau: Vec<Vec<ScopeEffects>> = Vec::with_capacity(grid.len());
     let mut reps_at_tau: Vec<Vec<Replicates>> = Vec::with_capacity(grid.len());
     let mut points = Vec::with_capacity(grid.len());
@@ -110,12 +101,9 @@ pub fn over_thresholds(
         let exposure = other.as_ref().unwrap_or(ex);
         let sens = if g == 0 { sens } else { Sensitivity::NONE };
         let fits = timing::time(timing::MAIN, || {
-            ThresholdFits::new(rows, exposure, levels, opts, &mut starts)
+            ThresholdFits::new(rows, exposure, levels, opts)
         })?
-        .with_steps(rows, sens.steps, opts, &starts)?;
-        if g == 0 {
-            headline_starts = starts.clone();
-        }
+        .with_steps(rows, sens.steps, opts)?;
         if g == 0 && !fits.runs_competent() {
             timing::all_skipped();
         }
@@ -170,7 +158,6 @@ pub fn over_thresholds(
         points,
         arm_weights,
         scope_points,
-        starts: headline_starts,
         jackknife,
     })
 }

@@ -24,12 +24,17 @@
 //! contribution, `¼ G_jj Δβ_j²`, below [`THRESH`] of the null deviance.
 
 use super::crossfit::{CrossFit, DesignView, LEFT_OUT};
+use super::memory::pair_memory_budget;
 use super::regression::factor_spd;
 use nalgebra::{DMatrix, DVector};
 use rayon::prelude::*;
 
 /// Tasks stepped together: the rows of a block are `n × BLOCK` floats.
 const BLOCK: usize = 16;
+
+/// Bytes a block holds per receiver: its tasks' own columns (two each),
+/// linear predictors, residuals and held-out predictors, in f32.
+const BLOCK_BYTES_PER_ROW: usize = BLOCK * (2 + 1 + 1 + 1) * 4;
 
 /// Convergence, as a fraction of the null deviance (glmnet's `thresh`, whose
 /// default is 1e-7): a propensity is read for its fitted probabilities,
@@ -50,22 +55,23 @@ pub struct Task<'a> {
     pub cols: Vec<&'a [f64]>,
 }
 
-/// A fitted propensity: each row's cross-fitted probability (from the fold
-/// that holds it out), and each fold's coefficients on `[X | cols]`.
+/// A fitted propensity: each row's cross-fitted probability, from the fold
+/// that holds it out.
 pub struct Fitted {
     pub e: Vec<f64>,
-    pub betas: Vec<Option<DVector<f64>>>,
 }
 
 /// Every task of `tasks` on `design`, cross-fitted over `cf`, with ridge
 /// `lambda` on every coefficient but the intercept (column 0), each fold's
-/// fit started from `starts[task][fold]` when given.
+/// fit started from the marginal log-odds. `budget` is the memory budget
+/// variable's bytes, if set ([`super::memory::pair_memory_budget`]), which
+/// bounds how many blocks are solved at once.
 pub fn fit_tasks(
     design: DesignView<'_>,
     cf: &CrossFit,
     tasks: &[Task<'_>],
     lambda: f64,
-    starts: Option<&[Vec<Option<DVector<f64>>>]>,
+    budget: Option<usize>,
 ) -> anyhow::Result<Vec<Fitted>> {
     let n = design.x.nrows();
     for task in tasks {
@@ -75,50 +81,54 @@ pub fn fit_tasks(
     // `Xᵀ` held once, contiguous, so `Xᵀ R` is one matrix product (a product
     // against a transposed view would be column dot products).
     let xt = design.x.columns(0, design.p).transpose();
-    let per_fold: Vec<Vec<Option<Solved>>> = (0..cf.k)
-        .into_par_iter()
-        .map(|k| {
-            if cf.test[k].is_empty() {
-                return Ok(vec![None; tasks.len()]);
-            }
-            let fold = FoldSystem::new(design, &xt, cf, k, lambda)?;
-            let blocks: Vec<Vec<Solved>> = (0..tasks.len())
-                .collect::<Vec<_>>()
-                .par_chunks(BLOCK)
-                .map(|ids| {
-                    let init: Vec<Option<&DVector<f64>>> = ids
-                        .iter()
-                        .map(|&i| starts.and_then(|s| s[i][k].as_ref()))
-                        .collect();
-                    let block: Vec<&Task<'_>> = ids.iter().map(|&i| &tasks[i]).collect();
-                    fold.fit_block(&block, &init)
-                })
-                .collect::<anyhow::Result<_>>()?;
-            Ok(blocks.into_iter().flatten().map(Some).collect())
+    let folds: Vec<Option<FoldSystem<'_>>> = (0..cf.k)
+        .map(|k| match cf.test[k].is_empty() {
+            true => Ok(None),
+            false => FoldSystem::new(design, &xt, cf, k, lambda).map(Some),
         })
         .collect::<anyhow::Result<_>>()?;
-    let mut fitted: Vec<Fitted> = tasks
-        .iter()
-        .map(|_| Fitted {
-            e: vec![0.0; n],
-            betas: vec![None; cf.k],
-        })
+    // Every fold's blocks, solved side by side as far as memory allows: a
+    // block holds a few receiver-length columns per task.
+    let ids: Vec<usize> = (0..tasks.len()).collect();
+    let units: Vec<(usize, &[usize])> = (0..cf.k)
+        .filter(|&k| folds[k].is_some())
+        .flat_map(|k| ids.chunks(BLOCK).map(move |b| (k, b)))
         .collect();
+    let at_once = (pair_memory_budget(budget) / (BLOCK_BYTES_PER_ROW * n).max(1)).max(1);
+    let mut held_out: Vec<Vec<Option<Solved>>> = vec![vec![None; tasks.len()]; cf.k];
+    for wave in units.chunks(at_once) {
+        let solved: Vec<Vec<Solved>> = wave
+            .par_iter()
+            .map(|&(k, block_ids)| {
+                let block: Vec<&Task<'_>> = block_ids.iter().map(|&i| &tasks[i]).collect();
+                folds[k]
+                    .as_ref()
+                    .expect("a fold with rows")
+                    .fit_block(&block)
+            })
+            .collect::<anyhow::Result<_>>()?;
+        for (&(k, block_ids), s) in wave.iter().zip(solved) {
+            for (&i, e) in block_ids.iter().zip(s) {
+                held_out[k][i] = Some(e);
+            }
+        }
+    }
+    let per_fold = held_out;
+    let mut fitted: Vec<Fitted> = tasks.iter().map(|_| Fitted { e: vec![0.0; n] }).collect();
     for (k, solved) in per_fold.into_iter().enumerate() {
         for (f, s) in fitted.iter_mut().zip(solved) {
-            let Some((beta, held_out)) = s else { continue };
+            let Some(held_out) = s else { continue };
             for (&i, e) in cf.test[k].iter().zip(held_out) {
                 f.e[i] = e;
             }
-            f.betas[k] = Some(beta);
         }
     }
     Ok(fitted)
 }
 
-/// A task fitted on one fold: its coefficients, and the probability of each
-/// row the fold holds out, in the fold's order.
-type Solved = (DVector<f64>, Vec<f64>);
+/// A task fitted on one fold: the probability of each row the fold holds
+/// out, in the fold's order.
+type Solved = Vec<f64>;
 
 /// What every task of one fold shares: the design, the training rows (as a
 /// 0/1 mask), and the factor of the bound's design block `¼ G + λD`.
@@ -172,13 +182,9 @@ impl<'a> FoldSystem<'a> {
         })
     }
 
-    /// The tasks `block` fitted on this fold, from `init` (else the marginal
-    /// log-odds): each one's coefficients on `[X | cols]`.
-    fn fit_block(
-        &self,
-        block: &[&Task<'_>],
-        init: &[Option<&DVector<f64>>],
-    ) -> anyhow::Result<Vec<Solved>> {
+    /// The tasks `block` fitted on this fold from the marginal log-odds: each
+    /// one's probabilities on the rows the fold holds out.
+    fn fit_block(&self, block: &[&Task<'_>]) -> anyhow::Result<Vec<Solved>> {
         let x = self.design.x.columns(0, self.design.p);
         let (n, p) = (x.nrows(), self.design.p);
         // `¼ Xᵀ S` of every task's own columns over the training rows, in
@@ -191,18 +197,16 @@ impl<'a> FoldSystem<'a> {
                 *v = w * sv as f32;
             }
         }
-        let xs_all = product(self.xt, &s);
+        let xs_all = product_by_row_blocks(self.xt, &s);
         drop(s);
         let mut offset = 0;
         let tasks: Vec<TaskSystem> = block
             .iter()
-            .zip(init)
             .zip(&widths)
-            .map(|((task, init), &q)| {
-                let xs =
-                    DMatrix::<f64>::from_fn(p, q, |j, a| 0.25 * xs_all[(j, offset + a)] as f64);
+            .map(|(task, &q)| {
+                let xs = DMatrix::<f64>::from_fn(p, q, |j, a| 0.25 * xs_all[(j, offset + a)]);
                 offset += q;
-                TaskSystem::new(self, task, xs, *init)
+                TaskSystem::new(self, task, xs)
             })
             .collect::<anyhow::Result<_>>()?;
         let mut beta: Vec<DVector<f64>> = tasks.iter().map(|s| s.start.clone()).collect();
@@ -281,8 +285,7 @@ impl<'a> FoldSystem<'a> {
             .into_iter()
             .enumerate()
             .map(|(c, coef)| {
-                let held_out = self
-                    .test
+                self.test
                     .iter()
                     .map(|&i| {
                         let own: f64 = block[c]
@@ -294,8 +297,7 @@ impl<'a> FoldSystem<'a> {
                         let v = (eta[(i, c)] as f64 + own).clamp(-ETA_MAX as f64, ETA_MAX as f64);
                         1.0 / (1.0 + (-v).exp())
                     })
-                    .collect();
-                (coef, held_out)
+                    .collect()
             })
             .collect())
     }
@@ -318,12 +320,7 @@ struct TaskSystem {
 
 impl TaskSystem {
     /// `xs` is the task's `¼ Xᵀ S` over the training rows.
-    fn new(
-        fold: &FoldSystem<'_>,
-        task: &Task<'_>,
-        xs: DMatrix<f64>,
-        init: Option<&DVector<f64>>,
-    ) -> anyhow::Result<Self> {
+    fn new(fold: &FoldSystem<'_>, task: &Task<'_>, xs: DMatrix<f64>) -> anyhow::Result<Self> {
         let (p, q) = (fold.design.p, task.cols.len());
         let train = &fold.train;
         let mut ss = DMatrix::<f64>::zeros(q, q);
@@ -355,14 +352,8 @@ impl TaskSystem {
             .sum();
         let q0 = (treated / fold.m.max(1.0)).clamp(1e-9, 1.0 - 1e-9);
         let null_deviance = -fold.m * (q0 * q0.ln() + (1.0 - q0) * (1.0 - q0).ln());
-        let start = match init {
-            Some(b) if b.len() == p + q && b.iter().all(|v| v.is_finite()) => b.clone(),
-            _ => {
-                let mut b = DVector::<f64>::zeros(p + q);
-                b[0] = (q0 / (1.0 - q0)).ln();
-                b
-            }
-        };
+        let mut start = DVector::<f64>::zeros(p + q);
+        start[0] = (q0 / (1.0 - q0)).ln();
         Ok(Self {
             xs,
             a_inv_b,
@@ -449,4 +440,28 @@ fn product<S: nalgebra::RawStorage<f32, nalgebra::Dyn, nalgebra::Dyn>>(
         );
     }
     c
+}
+
+/// Rows summed per block of [`product_by_row_blocks`].
+const ROWS_PER_BLOCK: usize = 8192;
+
+/// `Aᵀ`'s product with `B` over the shared row index, `a_t` being `A`
+/// transposed (`p × n`) and `b` `n × w`: each block of rows by one f32
+/// [`product`], the blocks summed in f64, so the sum over many rows keeps
+/// f64 precision (the bound's border `¼ Xᵀ S` enters a Schur complement,
+/// where cancellation would magnify f32 rounding).
+fn product_by_row_blocks(a_t: &DMatrix<f32>, b: &DMatrix<f32>) -> DMatrix<f64> {
+    let (p, n, w) = (a_t.nrows(), a_t.ncols(), b.ncols());
+    let mut sum = DMatrix::<f64>::zeros(p, w);
+    for start in (0..n).step_by(ROWS_PER_BLOCK) {
+        let rows = ROWS_PER_BLOCK.min(n - start);
+        let part = product(
+            &a_t.columns(start, rows),
+            &b.rows(start, rows).clone_owned(),
+        );
+        for (s, &v) in sum.iter_mut().zip(part.iter()) {
+            *s += v as f64;
+        }
+    }
+    sum
 }

@@ -36,9 +36,7 @@ use super::effects::{effects_on, Effects, Sensitivity};
 use super::estimate::estimate_pair;
 use super::fits::{Rows, ThresholdFits};
 use super::options::EffectOpts;
-use super::overlap::{
-    overlap_terms_with, propensity, FoldStarts, NuisanceOpts, OverlapTerms, PairInputs,
-};
+use super::overlap::{overlap_terms_with, propensity, NuisanceOpts, OverlapTerms, PairInputs};
 use super::regression::standardize;
 use super::response::Response;
 use super::simulate::{calibrate_producers, Scenario, SimBase, SimRow, SimShared};
@@ -55,9 +53,7 @@ pub(super) fn fitted_effects(
     sens: Sensitivity,
     opts: &EffectOpts,
 ) -> anyhow::Result<Effects> {
-    let mut starts = Default::default();
-    let fits = ThresholdFits::new(rows, x, levels, opts, &mut starts)?
-        .with_steps(rows, sens.steps, opts, &starts)?;
+    let fits = ThresholdFits::new(rows, x, levels, opts)?.with_steps(rows, sens.steps, opts)?;
     effects_on(rows, &fits, r, sens, opts)
 }
 
@@ -97,7 +93,7 @@ pub(super) fn overlap_terms(
         extra: &extra,
         ..*pair
     };
-    let e = propensity(design, cf, pair.t, &extra, opts, &mut FoldStarts::default())?.e;
+    let e = propensity(design, cf, pair.t, &extra, opts)?.e;
     overlap_terms_with(design, cf, &pair, &e, opts, false)
 }
 

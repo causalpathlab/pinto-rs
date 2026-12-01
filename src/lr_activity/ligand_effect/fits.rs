@@ -4,9 +4,7 @@ use super::crossfit::{CrossFit, DesignView};
 use super::dose::Exposure;
 use super::inference::Estimate;
 use super::options::EffectOpts;
-use super::overlap::{
-    overlap_terms_with, propensity, FoldStarts, OverlapTerms, PairInputs, Propensity,
-};
+use super::overlap::{overlap_terms_with, propensity, OverlapTerms, PairInputs, Propensity};
 use super::regression::standardize;
 use super::response::Response;
 use super::timing;
@@ -211,26 +209,20 @@ impl LigandShare {
 
 /// The pair's propensity on `design`: its ligand's, on the design and the
 /// `ligand` columns, from the `share` at `tau` when there is one, else fitted
-/// from `starts`.
+/// here.
 fn pair_propensity(
     design: DesignView<'_>,
     cf: &CrossFit,
     t: &[bool],
     ligand: &[&[f64]],
     opts: &EffectOpts,
-    starts: &mut FoldStarts,
     share: Option<(&LigandShare, f64, Option<usize>)>,
 ) -> anyhow::Result<Arc<Propensity>> {
-    let fit = |s: &mut FoldStarts| propensity(design, cf, t, ligand, &opts.nuisance, s);
-    let Some((share, tau, step)) = share else {
-        return Ok(Arc::new(fit(starts)?));
-    };
-    let base = share.base(tau, step, || fit(starts))?;
-    if step.is_none() {
-        // Its solutions are what the adjustment steps nest in.
-        *starts = base.starts();
+    let fit = || propensity(design, cf, t, ligand, &opts.nuisance);
+    match share {
+        Some((share, tau, step)) => share.base(tau, step, fit),
+        None => Ok(Arc::new(fit()?)),
     }
-    Ok(base)
 }
 
 /// Columns as slices.
@@ -250,7 +242,6 @@ impl<'a> ThresholdFits<'a> {
         exposure: &'a Exposure,
         levels: &'a [Vec<bool>],
         opts: &EffectOpts,
-        starts: &mut FoldStarts,
     ) -> anyhow::Result<Self> {
         let mut modifiers: Vec<Vec<f64>> = levels.iter().map(|c| indicator(c)).collect();
         let ligand_cols = [&exposure.own, &exposure.niche]
@@ -278,7 +269,6 @@ impl<'a> ThresholdFits<'a> {
                 &exposure.t,
                 &slices(&fits.ligand_cols),
                 opts,
-                starts,
                 rows.share.map(|s| (s, exposure.tau, None)),
             )?;
             fits.main = Some(main);
@@ -286,21 +276,17 @@ impl<'a> ThresholdFits<'a> {
         Ok(fits)
     }
 
-    /// Also, when `steps`, each adjustment step's propensity, started from
-    /// the main fit's solutions `main`: what [`super::effects::effects_on`]
-    /// needs.
+    /// Also, when `steps`, each adjustment step's propensity: what
+    /// [`super::effects::effects_on`] needs.
     pub fn with_steps(
         mut self,
         rows: Rows<'_>,
         steps: bool,
         opts: &EffectOpts,
-        main: &FoldStarts,
     ) -> anyhow::Result<Self> {
         let x = self.exposure;
         self.steps = if steps && self.runs_competent() {
             let ligand = slices(&self.ligand_cols);
-            // A step starts from the main fit, the model it nests in.
-            let p = rows.design.p();
             let share = rows.share;
             Some(timing::time(timing::STEPS, || {
                 rows.steps
@@ -308,9 +294,8 @@ impl<'a> ThresholdFits<'a> {
                     .enumerate()
                     .map(|(k, s)| {
                         let view = s.design.view(rows.design);
-                        let mut start = main.nested(p, s.design.p());
                         let share = share.map(|sh| (sh, x.tau, Some(k)));
-                        pair_propensity(view, rows.cf, &x.t, &ligand, opts, &mut start, share)
+                        pair_propensity(view, rows.cf, &x.t, &ligand, opts, share)
                     })
                     .collect::<anyhow::Result<Vec<_>>>()
             })?)

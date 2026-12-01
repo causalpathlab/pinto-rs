@@ -189,88 +189,39 @@ fn linear_predictor(
     }
 }
 
-/// Each fold's last solution of one propensity model, where the same fold
-/// of the next threshold starts: its training tiles are the same, so the
-/// solution is close. Another fold's is not a good start: the folds differ
-/// in space. The problem is strictly convex, so a start changes the steps,
-/// not the optimum.
-#[derive(Clone, Default)]
-pub struct FoldStarts(Vec<Option<DVector<f64>>>);
-
-impl FoldStarts {
-    /// These solutions, of a model on the first `p` design columns and pair
-    /// columns after them, cut down to a nested model on the first `nested`
-    /// design columns and the same pair columns.
-    pub fn nested(&self, p: usize, nested: usize) -> Self {
-        Self(
-            self.0
-                .iter()
-                .map(|b| {
-                    b.as_ref().map(|b| {
-                        let s = b.as_slice();
-                        DVector::from_iterator(
-                            nested + s.len() - p,
-                            s[..nested].iter().chain(&s[p..]).copied(),
-                        )
-                    })
-                })
-                .collect(),
-        )
-    }
-}
-
 /// The cross-fitted propensity `e` of each row: a logistic ridge of `t` on
 /// the design and `extra` (standardized, [`super::regression::standardize`]),
 /// fitted per fold on the other folds' rows ([`super::batched_propensity`],
-/// a batch of one), each from its entry in `starts`, which it updates.
+/// a batch of one). Every fit starts from the marginal log-odds: its
+/// tolerance is a propensity's, so a warm start would leave the fit nearer
+/// the start than another path to the same model would, and a fit's
+/// propensity would depend on what was fitted before it.
 pub fn propensity(
     design: DesignView<'_>,
     cf: &CrossFit,
     t: &[bool],
     extra: &[&[f64]],
     opts: &NuisanceOpts,
-    starts: &mut FoldStarts,
 ) -> anyhow::Result<Propensity> {
-    starts.0.resize(cf.k, None);
     let task = Task {
         t,
         cols: extra.to_vec(),
     };
-    let init = [starts.0.clone()];
     let mut fitted = super::timing::time(super::timing::LOGISTIC, || {
-        fit_tasks(
-            design,
-            cf,
-            std::slice::from_ref(&task),
-            opts.ridge,
-            Some(&init),
-        )
+        fit_tasks(design, cf, std::slice::from_ref(&task), opts.ridge, None)
     })?;
-    let Fitted { e, betas } = fitted.pop().expect("one task, one fit");
-    starts.0.clone_from(&betas);
-    Ok(Propensity { e, betas })
+    Ok(Propensity::of(fitted.pop().expect("one task, one fit")))
 }
 
-/// A cross-fitted propensity: each row's probability, and each fold's
-/// coefficients, where a fit that nests in or follows it starts.
+/// A cross-fitted propensity: each row's probability.
 pub struct Propensity {
     pub e: Vec<f64>,
-    betas: Vec<Option<DVector<f64>>>,
 }
 
 impl Propensity {
     /// One fitted together with others ([`super::batched_propensity::fit_tasks`]).
     pub fn of(fitted: Fitted) -> Self {
-        Self {
-            e: fitted.e,
-            betas: fitted.betas,
-        }
-    }
-
-    /// Each fold's solution, as the warm start of a fit that nests in or
-    /// follows this one.
-    pub fn starts(&self) -> FoldStarts {
-        FoldStarts(self.betas.clone())
+        Self { e: fitted.e }
     }
 }
 

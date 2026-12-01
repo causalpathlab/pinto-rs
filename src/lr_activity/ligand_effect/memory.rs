@@ -14,7 +14,7 @@ pub(super) fn pair_memory_budget(set: Option<usize>) -> usize {
 }
 
 /// Bytes of `rows` rows of a propensity fit's columns
-/// ([`super::coordinate_descent`], f32) on `p` confounders: those and the
+/// ([`super::batched_propensity`], f32) on `p` confounders: those and the
 /// pair's own columns.
 fn propensity_bytes(rows: usize, p: usize) -> usize {
     rows * (p + 8) * std::mem::size_of::<f32>()
@@ -31,9 +31,9 @@ const SHARED_BASES: usize =
     2 + super::options::CURVE_QUANTILES.len() + super::tissue::STEP_NAMES.len();
 
 /// Memory held beside the data: `vectors` receiver-length vectors, a
-/// propensity's rows ([`super::regression::logistic_base`]) for every fold,
+/// propensity's rows ([`super::batched_propensity`]) for every fold,
 /// since its folds are fitted side by side, and `kept` propensities, each
-/// with its propensity vector and per fold its solution and rows.
+/// with its propensity vector.
 fn held(vectors: usize, kept: usize, tissue: &Tissue) -> usize {
     let (n, p, k) = (tissue.n(), tissue.design.p(), tissue.cf.k);
     let propensity = (n + k * (p + n)) * 8;

@@ -113,7 +113,13 @@ pub(super) fn ligand_shares(
             return Ok(());
         }
         let fitted = super::timing::time(super::timing::LOGISTIC, || {
-            fit_tasks(design, &tissue.cf, &tasks, opts.nuisance.ridge, None)
+            fit_tasks(
+                design,
+                &tissue.cf,
+                &tasks,
+                opts.nuisance.ridge,
+                prep.memory_budget,
+            )
         })?;
         for ((g, tau), f) in owners.into_iter().zip(fitted) {
             shares[g].insert(tau, step, Propensity::of(f));

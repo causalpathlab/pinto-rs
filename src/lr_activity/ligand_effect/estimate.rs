@@ -124,7 +124,6 @@ use super::effects::{ScopeEffects, Sensitivity};
 use super::fits::{indicator, LigandShare, Rows};
 use super::jackknife::{jackknife, scope_tiles, Jackknife, PairFit, JACKKNIFE_P};
 use super::options::EffectOpts;
-use super::overlap::FoldStarts;
 use super::response::{genes_and_weights, Response, Targets};
 use super::rows::{CurvePoint, EffectRow};
 use super::thresholds::{aligned, over_thresholds, thresholds};
@@ -173,9 +172,9 @@ pub fn estimate_pair_shared(
     estimate_on(rows, tissue, pair, opts, sensitivity)
 }
 
-/// [`estimate_pair_shared`] with every propensity fitted on all of its
-/// columns, as a pair alone: the reference the shared fits are tested
-/// against.
+/// [`estimate_pair_shared`] with every propensity fitted for the pair alone,
+/// not taken from its ligand's share: the reference the shared fits are
+/// tested against.
 #[cfg(test)]
 pub fn estimate_pair(
     tissue: &Tissue,
@@ -212,7 +211,7 @@ fn estimate_on(
         jackknife: Some(&tiles),
         ..rows
     };
-    let mut eff = over_thresholds(jack_rows, &fit, &taus, sensitivity, FoldStarts::default())?;
+    let mut eff = over_thresholds(jack_rows, &fit, &taus, sensitivity)?;
     for ((e, j), (_, scope)) in eff
         .scopes
         .iter_mut()

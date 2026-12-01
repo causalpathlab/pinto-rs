@@ -43,7 +43,7 @@ fn largest_gap(a: &Fitted, b: &Fitted) -> f64 {
         .fold(0.0, f64::max)
 }
 
-// Fitted together or one at a time, each task gets the same propensity, to
+/// Fitted together or one at a time, each task gets the same propensity, to
 /// the bit: a shard batches other ligands beside a ligand than the whole run.
 /// The batch has more tasks than nalgebra's small-product width.
 #[test]

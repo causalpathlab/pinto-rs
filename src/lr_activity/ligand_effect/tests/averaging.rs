@@ -619,7 +619,7 @@ fn step_fits_without_their_propensities_are_an_error() {
         0.1,
     )];
     let rows = Rows::cells(&w.tissue);
-    let fits = ThresholdFits::new(rows, &x, &levels, &o, &mut Default::default()).unwrap();
+    let fits = ThresholdFits::new(rows, &x, &levels, &o).unwrap();
     let (design, cf) = (rows.design.view(), rows.cf);
     assert!(fit_main(design, cf, &fits, &r, Fit::Main, None, &o).is_ok());
     assert!(fit_main(design, cf, &fits, &r, Fit::Main, Some(0), &o).is_err());

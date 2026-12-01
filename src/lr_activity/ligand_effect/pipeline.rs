@@ -6,7 +6,7 @@ use super::estimate::{estimate_pair_shared, PairData};
 use super::fits::LigandShare;
 use super::genes::GeneStore;
 use super::ligand_propensities::ligand_shares;
-use super::memory::{ligand_memory, pair_memory, pair_workers, run_bounded};
+use super::memory::{ligand_memory, pair_memory, pair_memory_budget, pair_workers, run_bounded};
 use super::null_draws::NullRow;
 use super::options::EffectOpts;
 use super::overlap::NuisanceOpts;
@@ -85,7 +85,7 @@ pub(super) struct Prepared {
     /// The genes the receivers' identity leaves out, by name, sorted.
     pub(super) identity_excluded: Vec<String>,
     /// [`Settings::memory_budget`].
-    memory_budget: Option<usize>,
+    pub(super) memory_budget: Option<usize>,
     /// Every gene's name, by the index the pairs hold.
     gene_names: Vec<Box<str>>,
 }
@@ -375,6 +375,22 @@ fn ligands_at_once(prep: &Prepared, ligands: usize) -> usize {
     pair_workers(per_ligand, tissue, prep.memory_budget).min(ligands)
 }
 
+/// Most ligands whose propensities are fitted in one batched solve: enough
+/// for large matrix products.
+const LIGANDS_TOGETHER: usize = 48;
+
+/// Bytes one ligand of a chunk holds per receiver until its pairs are done:
+/// its two own columns, and per threshold or step (eight at most) its
+/// exposure and fitted probabilities.
+const LIGAND_BYTES_PER_ROW: usize = 2 * 8 + 8 * (1 + 8);
+
+/// Ligands fitted together: [`LIGANDS_TOGETHER`], fewer when half the memory
+/// budget would not hold them.
+fn ligands_together(prep: &Prepared) -> usize {
+    let per_ligand = LIGAND_BYTES_PER_ROW * prep.tissue.n();
+    (pair_memory_budget(prep.memory_budget) / 2 / per_ligand.max(1)).clamp(1, LIGANDS_TOGETHER)
+}
+
 /// The pairs grouped by ligand (its genes, so a complex is one ligand), each
 /// group in pair order.
 fn ligand_groups(pairs: &[Pair]) -> Vec<Vec<usize>> {
@@ -402,16 +418,11 @@ fn estimate_one(
     })
 }
 
-/// Each pair's rows, in pair order. The ligands go in chunks of
-/// [`LIGANDS_TOGETHER`]: every propensity a chunk's pairs will read is
+/// Each pair's rows, in pair order. The ligands go in chunks
+/// ([`ligands_together`]): every propensity a chunk's pairs will read is
 /// fitted first, all ligands together ([`super::ligand_propensities`]), then
 /// the pairs run, one ligand's after another on one worker, ligands side by
 /// side.
-/// Ligands whose propensities are fitted in one batched solve, before their
-/// pairs run: enough for large matrix products, few enough that their
-/// fitted probabilities (one receiver-length vector per threshold) stay small.
-const LIGANDS_TOGETHER: usize = 48;
-
 fn estimate_pairs(prep: &Prepared) -> Vec<Vec<rows::EffectRow>> {
     let pb = Progress::new(prep.pairs.len(), "ligand-receptor pairs");
     // Largest first, so a ligand with many pairs does not start last and
@@ -424,7 +435,7 @@ fn estimate_pairs(prep: &Prepared) -> Vec<Vec<rows::EffectRow>> {
     }
     let t_pairs = std::time::Instant::now();
     let mut by_pair = Vec::with_capacity(prep.pairs.len());
-    for chunk in groups.chunks(LIGANDS_TOGETHER) {
+    for chunk in groups.chunks(ligands_together(prep)) {
         let chunk: Vec<&Vec<usize>> = chunk.iter().collect();
         let shares = ligand_shares(prep, &chunk, Sensitivity::ALL).unwrap_or_else(|e| {
             // Each pair then fits what it reads on first use.
