@@ -41,7 +41,7 @@ fn a_planted_effect_leaves_the_baselines_unchanged() {
     };
     let none = run_sim(&f.tissue, &b, &confounded(0.0, 0), &opts(), 71).unwrap();
     let some = run_sim(&f.tissue, &b, &confounded(0.2, 0), &opts(), 71).unwrap();
-    assert!(some.truth > 0.05, "truth {}", some.truth);
+    assert!(some.truth() > 0.05, "truth {}", some.truth());
     let ps = |b: &Baselines| values(b).into_iter().filter(|(n, _)| n.ends_with("_p"));
     for ((name, p), (_, q)) in ps(&none.baselines).zip(ps(&some.baselines)) {
         assert_eq!(p, q, "{name}");

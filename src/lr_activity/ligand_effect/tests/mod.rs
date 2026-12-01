@@ -151,3 +151,18 @@ pub(super) fn rows_of(mask: &[bool]) -> Vec<u32> {
 pub(super) fn lra_path(out: &str) -> String {
     super::link_community_scope::table_and_thresholds_paths(out, &[], None).0
 }
+
+use crate::lr_activity::ligand_effect::simulate::{GroupKind, Stratum, StratumRead};
+
+/// A run's reads on its receiver cell types.
+fn type_reads(r: &SimRow) -> Vec<&StratumRead> {
+    GroupKind::CellType.reads(r)
+}
+
+/// A group read's link community or cell type code.
+fn code(r: &StratumRead) -> i64 {
+    match r.stratum {
+        Stratum::LinkCommunity(k) | Stratum::CellType(k) => k,
+        Stratum::Whole => panic!("the whole tissue is no group"),
+    }
+}

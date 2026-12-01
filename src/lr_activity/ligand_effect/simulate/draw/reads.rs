@@ -117,7 +117,7 @@ pub(super) struct GroupReads<'a> {
 impl GroupReads<'_> {
     /// The run on every link community it reads and every receiver cell
     /// type of `shared`, whichever kind the effect was planted in.
-    pub(super) fn every(&self, shared: &SimShared<'_>) -> (Vec<GroupRead>, Vec<GroupRead>) {
+    pub(super) fn every(&self, shared: &SimShared<'_>) -> (Vec<StratumRead>, Vec<StratumRead>) {
         let link_communities = shared.communities.map_or_else(Vec::new, |c| {
             let causal = match &self.run.planted {
                 Planted::LinkCommunities { causal, .. } => causal.as_slice(),
@@ -127,23 +127,25 @@ impl GroupReads<'_> {
                 .read(causal)
                 .into_iter()
                 .map(|k| (k, &c.communities[k].view));
-            self.read(views, c.plant.is_some())
+            self.read(views, c.plant.is_some(), Stratum::LinkCommunity)
         });
         let cell_types = shared.cell_types.map_or_else(Vec::new, |c| {
             let views = c.types.iter().enumerate().map(|(k, t)| (k, &t.view));
-            self.read(views, c.max_causal.is_some())
+            self.read(views, c.max_causal.is_some(), Stratum::CellType)
         });
         (link_communities, cell_types)
     }
 
     /// The run on each group of `views` (its index among its kind's, and
     /// its view) ([`Self::read_one`]): its sign the planted one when the
-    /// effect was planted in groups of this kind (`plants`), else none.
+    /// effect was planted in groups of this kind (`plants`), else none; its
+    /// stratum `stratum` of its code.
     fn read<'v>(
         &self,
         views: impl Iterator<Item = (usize, &'v CommunityView)>,
         plants: bool,
-    ) -> Vec<GroupRead> {
+        stratum: fn(i64) -> Stratum,
+    ) -> Vec<StratumRead> {
         let run = self.run;
         views
             .map(|(k, view)| {
@@ -151,7 +153,7 @@ impl GroupReads<'_> {
                     true => run.planted.sign_of(k, &run.signs),
                     false => 0.0,
                 };
-                self.read_one(view, sign)
+                self.read_one(view, sign, stratum)
             })
             .collect()
     }
@@ -163,7 +165,12 @@ impl GroupReads<'_> {
     /// effect reaches. `sign` is the effect's planted in it, 0 where none
     /// was. A fit that fails is a read without an estimate, as `lra` reports
     /// a pair it cannot fit: the run keeps its other reads.
-    fn read_one(&self, view: &CommunityView, sign: f64) -> GroupRead {
+    fn read_one(
+        &self,
+        view: &CommunityView,
+        sign: f64,
+        stratum: fn(i64) -> Stratum,
+    ) -> StratumRead {
         let run = self.run;
         let (tissue, opts) = (run.tissue, run.opts);
         let inside = &view.community.in_community;
@@ -206,8 +213,8 @@ impl GroupReads<'_> {
             );
             (f64::NAN, f64::NAN, ScopeEffects::none())
         });
-        GroupRead {
-            group,
+        StratumRead {
+            stratum: stratum(group),
             sign,
             truth,
             truth_exposed,

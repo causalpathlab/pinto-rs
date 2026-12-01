@@ -821,13 +821,17 @@ fn each_method_s_p_column_is_its_own() {
         df,
         ..Estimate::nan(100, 50)
     };
-    let row = |estimate, marginal_cor, unadj, ipw| SimRow {
-        scenario: Scenario::default(),
-        estimate,
-        marginal_cor,
-        unadj,
-        ipw,
-        ..super::regions::planted_run(0)
+    let row = |estimate: Estimate, marginal_cor: Estimate, unadj: Estimate, ipw: Estimate| {
+        let mut r = SimRow {
+            scenario: Scenario::default(),
+            ..super::regions::planted_run(0)
+        };
+        let w = &mut r.strata[0].row;
+        w.effects.competent = estimate;
+        w.marginal_cor = marginal_cor;
+        w.effects.unadj = unadj;
+        w.effects.ipw = ipw;
+        r
     };
     // Each method its own t and reference, so no column passes for another.
     let rows = [
@@ -849,10 +853,10 @@ fn each_method_s_p_column_is_its_own() {
     super::super::output::write_sim_scored(&path, &rows, None, &[true, false]).unwrap();
     type Method = fn(&SimRow) -> Estimate;
     let methods: [(&str, Method); 4] = [
-        ("effect_dr_p", |r| r.estimate),
-        ("marginal_cor_p", |r| r.marginal_cor),
-        ("effect_unadj_p", |r| r.unadj),
-        ("effect_ipw_p", |r| r.ipw),
+        ("effect_dr_p", |r| r.estimate()),
+        ("marginal_cor_p", |r| r.marginal_cor()),
+        ("effect_unadj_p", |r| r.unadj()),
+        ("effect_ipw_p", |r| r.ipw()),
     ];
     let names: Vec<&str> = methods.iter().map(|m| m.0).collect();
     let (_, cols) = read_table_columns(&path, &[], &names).unwrap();
@@ -891,13 +895,17 @@ fn scores_are_written_as_doubles() {
         df,
         ..Estimate::nan(100, 50)
     };
-    let row = |estimate, marginal_cor, unadj, ipw| SimRow {
-        scenario: Scenario::default(),
-        estimate,
-        marginal_cor,
-        unadj,
-        ipw,
-        ..super::regions::planted_run(0)
+    let row = |estimate: Estimate, marginal_cor: Estimate, unadj: Estimate, ipw: Estimate| {
+        let mut r = SimRow {
+            scenario: Scenario::default(),
+            ..super::regions::planted_run(0)
+        };
+        let w = &mut r.strata[0].row;
+        w.effects.competent = estimate;
+        w.marginal_cor = marginal_cor;
+        w.effects.unadj = unadj;
+        w.effects.ipw = ipw;
+        r
     };
     let rows = [
         row(
@@ -915,10 +923,10 @@ fn scores_are_written_as_doubles() {
     ];
     type Score = fn(&SimRow) -> f64;
     let scores: [(&str, Score); 4] = [
-        ("effect_dr_p", |r| r.estimate.p()),
-        ("marginal_cor_p", |r| r.marginal_cor.p()),
-        ("effect_unadj_p", |r| r.unadj.p()),
-        ("effect_ipw_p", |r| r.ipw.p()),
+        ("effect_dr_p", |r| r.estimate().p()),
+        ("marginal_cor_p", |r| r.marginal_cor().p()),
+        ("effect_unadj_p", |r| r.unadj().p()),
+        ("effect_ipw_p", |r| r.ipw().p()),
     ];
     for (name, of) in &scores {
         let tiny = of(&rows[0]);
