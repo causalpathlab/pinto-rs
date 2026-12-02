@@ -7,13 +7,22 @@ use super::rows::CurvePoint;
 use super::timing;
 use crate::util::common::quantile_sorted;
 
-/// The curve's thresholds as `(τ, quantile)`: τ = 0 (any ligand on a
-/// neighbour), the [`super::options::CURVE_QUANTILES`] of the positive exposures, and the
-/// headline τ; each kept only when it leaves `min_arm` `eligible` rows on
-/// either side. `quantile` is the share of positive exposures at or below
-/// τ. Strictly increasing in τ.
-pub fn curve_taus(a: &[f64], headline: f64, eligible: &[bool], min_arm: usize) -> Vec<(f64, f64)> {
-    let mut pos: Vec<f64> = a.iter().copied().filter(|&v| v > 0.0).collect();
+/// The curve's thresholds as `(τ, quantile)` over the doses `a` of the
+/// `eligible` rows (a pair's receivers its arms are counted on,
+/// [`super::thresholds::arm_receivers`]): τ = 0 (any ligand on a
+/// neighbour), the [`super::options::CURVE_QUANTILES`] of the eligible
+/// rows' positive doses, and the pair's own τ; each kept only when it leaves
+/// `min_arm` eligible rows on either side. `quantile` is the share of the
+/// eligible rows' positive doses at or below τ. Rows not eligible (a
+/// stratum's senders, receivers outside it, receivers not competent) are
+/// read for nothing. Strictly increasing in τ.
+pub fn curve_taus(a: &[f64], own: f64, eligible: &[bool], min_arm: usize) -> Vec<(f64, f64)> {
+    let mut pos: Vec<f64> = a
+        .iter()
+        .zip(eligible)
+        .filter(|&(&v, &e)| e && v > 0.0)
+        .map(|(&v, _)| v)
+        .collect();
     if pos.is_empty() {
         return Vec::new();
     }
@@ -21,7 +30,7 @@ pub fn curve_taus(a: &[f64], headline: f64, eligible: &[bool], min_arm: usize) -
     let at = |q: f64| quantile_sorted(&pos, q).expect("pos is not empty");
     let mut cand: Vec<f64> = std::iter::once(0.0)
         .chain(CURVE_QUANTILES.iter().map(|&q| at(q)))
-        .chain(std::iter::once(headline))
+        .chain(std::iter::once(own))
         .filter(|t| t.is_finite())
         .collect();
     cand.sort_by(f64::total_cmp);
@@ -50,9 +59,8 @@ pub fn curve_taus(a: &[f64], headline: f64, eligible: &[bool], min_arm: usize) -
 /// The sup-t critical value of a simultaneous 95% band over `K` estimates,
 /// by a Gaussian multiplier bootstrap over clusters.
 ///
-/// Each row of `stacked` is one cluster's sums of ψ for the `K` estimates
-/// (one row per cluster and analysis, analyzes being the competence and weighting choices
-/// the estimates average over, so `ΣᵀΣ` is their summed covariance). A
+/// Each row of `stacked` is one variance cluster's sums of ψ for the `K`
+/// estimates, so `ΣᵀΣ` is their cluster-robust covariance. A
 /// bootstrap draw multiplies each row by an independent standard normal,
 /// `T_k = Σ_r g_r S_rk / √V_kk` with `V_kk = Σ_r S_rk²`, and the critical
 /// value is the 95% quantile of `max_k |T_k|` over [`super::options::BAND_DRAWS`] draws.
@@ -96,8 +104,11 @@ pub fn sup_t_crit(stacked: &[Vec<f64>], k: usize, seed: u64) -> f64 {
     sup[((0.95 * BAND_DRAWS as f64).ceil() as usize).min(BAND_DRAWS) - 1]
 }
 
-/// The curve from its points' combined estimates and the stacked cluster
-/// sums. The bootstrap's critical value is a normal-reference one; with few
+/// The curve from its points' estimates (each one analysis: the first
+/// program weighting at the middle competence threshold, see
+/// [`super::thresholds::ThresholdPoint`]) and those estimates' stacked
+/// cluster sums, so the band covers that one analysis, not the competence
+/// and weighting choices the main table combines. The bootstrap's critical value is a normal-reference one; with few
 /// clusters each point's is scaled by its t reference over the normal's,
 /// `c_k = c · t_{df_k} / z`, and never below the pointwise `t_{df_k}`.
 fn build_curve(
@@ -131,7 +142,8 @@ fn build_curve(
 }
 
 /// The curve at `taus` from the fitted `points`, in the order of its thresholds:
-/// one row of stacked sums per variance cluster that carries any.
+/// one row of stacked sums per variance cluster that carries any, each
+/// point's sums its one analysis's ([`super::thresholds::ThresholdPoint`]).
 pub(super) fn threshold_curve(
     n_clusters: usize,
     taus: &[(f64, f64)],

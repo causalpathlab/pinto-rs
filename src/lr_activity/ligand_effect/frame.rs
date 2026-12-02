@@ -70,8 +70,10 @@ pub fn pair_map(
 
 /// A pair on the receivers, its exposure summed over `contacts` (a link
 /// community's, under `--link-community`) and, with `in_community`, the
-/// rows outside it out of scope: the threshold read from the community's
-/// receivers' exposures alone, as lra reads it ([`dose::Exposure::build`]).
+/// rows outside it out of scope: the threshold read from the exposures of
+/// the receivers in scope competent at the middle competence threshold
+/// alone, as lra reads a pair's own threshold
+/// ([`super::thresholds::pair_exposure`]).
 pub fn pair_map_in(
     contacts: &Contacts,
     in_community: Option<&[bool]>,
@@ -81,10 +83,19 @@ pub fn pair_map_in(
     threshold: Option<f64>,
 ) -> PairMap {
     let (sent, a) = contact_dose(contacts, size_factor, ligand_counts);
-    let tau = table_threshold(&dose::receiver_doses(&a, in_community), threshold);
     let detected: Vec<bool> = receptor_counts.iter().map(|&r| r > 0.0).collect();
     let grid = &options::COMPETENCE_GRID;
     let level = grid[grid.len() / 2];
+    let competent = competence(identity_bin, &detected, level);
+    let arm: Vec<bool> = match in_community {
+        Some(inside) => competent
+            .iter()
+            .zip(inside)
+            .map(|(&c, &i)| c && i)
+            .collect(),
+        None => competent.clone(),
+    };
+    let tau = table_threshold(&dose::receiver_doses(&a, Some(&arm)), threshold);
     let mut exposed = dose::exposed(&a, tau);
     if let Some(inside) = in_community {
         for (e, &is_inside) in exposed.iter_mut().zip(inside) {
@@ -96,7 +107,7 @@ pub fn pair_map_in(
         exposure: a,
         threshold: tau,
         competence: level,
-        competent: competence(identity_bin, &detected, level),
+        competent,
         sender: ligand_counts.iter().map(|&l| l > 0.0).collect(),
         sent,
         in_community: in_community.map(<[bool]>::to_vec),
@@ -133,7 +144,9 @@ pub fn table_threshold(a: &[f64], given: Option<f64>) -> f64 {
 
 /// What a receiver is on a pair's map, the order the classes are drawn and
 /// listed in: [`Class::ALL`] lists them in this order, so `class as
-/// usize` is its place there.
+/// usize` is its place there. `receptor+` and `receptor-` in the names
+/// are receptor-competent or not ([`super::contacts::competence`]), read
+/// from the receiver's identity bin, not its own receptor count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
     /// Carries the ligand itself.
@@ -328,7 +341,7 @@ impl RunFrame {
     ) -> anyhow::Result<Self> {
         // the table was fitted, so its receivers were enough
         let inputs = community_inputs(&self.run.pairs, community_of_pair, link_community, 1)?;
-        self.community = Some(community_scope(&inputs, &self.row_of, self.n())?);
+        self.community = Some(community_scope(&inputs, &self.row_of, &self.contacts)?);
         Ok(self)
     }
 

@@ -11,6 +11,7 @@ pub(crate) mod lra;
 mod lra_cluster;
 mod lra_link_communities;
 pub(crate) mod lra_subset;
+mod lra_table_summary;
 pub(crate) mod mcp;
 pub(crate) mod script;
 pub(crate) mod sim;

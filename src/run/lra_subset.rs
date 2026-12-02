@@ -46,12 +46,6 @@ fn subset_args(manifest: &Path, prefix: &str, options: &LraOptions, only: &[Stri
     if options.seed != d.seed {
         a["seed"] = options.seed.into();
     }
-    if options.marginal_baselines.is_some() {
-        a["marginal_baselines"] = true.into();
-        if let Some(n) = options.marginal_permutations {
-            a["marginal_permutations"] = n.into();
-        }
-    }
     if let Some(k) = options.null_permutations {
         a["null_permutations"] = k.into();
     }

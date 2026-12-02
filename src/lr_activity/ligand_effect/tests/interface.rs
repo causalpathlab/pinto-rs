@@ -2,6 +2,7 @@
 
 use super::lra_path;
 use crate::lr_activity::ligand_effect::effects::ScopeEffects;
+use crate::lr_activity::ligand_effect::field_methods::FieldMethodResults;
 use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::output::{lra_simulate_path, write_effects, Q_SCOPE_ALL};
 use crate::lr_activity::ligand_effect::output::{percent_short, percent_text};
@@ -69,11 +70,11 @@ fn the_table_gives_ipw_and_the_regression_each_an_interval() {
         outcome,
         ..ScopeEffects::zip_with(&[], |_| none)
     };
-    let row = EffectRow::pending(effects, (f64::NAN, f64::NAN, f64::NAN), f64::NAN);
+    let row = EffectRow::pending(effects, FieldMethodResults::NONE);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("o.lra.parquet");
     let path = path.to_str().unwrap();
-    write_effects(path, &[row], Q_SCOPE_ALL, false).unwrap();
+    write_effects(path, &[row], Q_SCOPE_ALL).unwrap();
 
     let names = [
         "effect_ipw",

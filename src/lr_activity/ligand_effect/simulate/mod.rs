@@ -89,8 +89,8 @@
 //! no collider bias from identity axes learned from all genes. Scale-4 fields
 //! remain in the grid as a stress test of the first assumption.
 //!
-//! Every run also scores the co-expression baselines of
-//! [`super::baselines`] on the ligand and receptor the estimator sees.
+//! Every stratum of every run also reads the field methods of
+//! [`super::field_methods`] on the ligand and receptor the estimator sees.
 
 mod calibrate;
 mod communities;

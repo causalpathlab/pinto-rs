@@ -38,7 +38,6 @@ fn choices(link_community: Option<(i64, &[i64])>) -> TestRunChoices<'_> {
     TestRunChoices {
         only: &[],
         shard: None,
-        marginal_baselines: false,
         link_community,
         null_permutations: 0,
         tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
@@ -90,6 +89,23 @@ fn one_stratified_run_writes_the_whole_tissue_and_each_community_as_their_own_ru
         ran.skipped[0].1
     );
     assert_eq!(ran.table, by_link_community_path(&out));
+    super::marginal_run::assert_every_line_has_every_method(
+        &ran.table,
+        &["link_community", "section"],
+    );
+    // each community's lines as its own table wrote them, collected
+    use super::stratum_kind::{assert_every_line_names_its_stratum_kind, kind_set};
+    assert_eq!(
+        assert_every_line_names_its_stratum_kind(&ran.table, &["link_community", "section"]),
+        kind_set(&[
+            "whole",
+            "section",
+            "receiver_type",
+            "link_community",
+            "link_community,section",
+            "link_community,receiver_type",
+        ])
+    );
 
     // each part as the run of its own writes it
     let whole = at("whole");
@@ -153,4 +169,28 @@ fn a_stratified_run_needs_the_contacts_communities_and_no_single_community() {
     .unwrap_err()
     .to_string();
     assert!(e.contains("--link-community"), "{e}");
+}
+
+/// A full run clears an earlier run's collected tables before it starts, so
+/// one that estimates the whole tissue alone never leaves them beside its
+/// own table; with none there, nothing to clear.
+#[test]
+fn a_full_run_clears_earlier_collected_tables() {
+    use crate::lr_activity::ligand_effect::cell_type_strata::by_cell_type_path;
+    use crate::lr_activity::ligand_effect::stratified::remove_earlier_collected_tables;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("o").to_string_lossy().into_owned();
+    let (by_link, by_type) = (by_link_community_path(&out), by_cell_type_path(&out));
+    for earlier in [&by_link, &by_type] {
+        std::fs::write(earlier, "an earlier run's").unwrap();
+    }
+    let own = table_and_thresholds_paths(&out, &[], None).0;
+    std::fs::write(&own, "this run's").unwrap();
+    remove_earlier_collected_tables(&out).unwrap();
+    assert!(!Path::new(&by_link).exists() && !Path::new(&by_type).exists());
+    assert!(
+        Path::new(&own).exists(),
+        "the run's own table is not collected"
+    );
+    remove_earlier_collected_tables(&out).unwrap();
 }

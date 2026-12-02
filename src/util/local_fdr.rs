@@ -40,6 +40,7 @@ pub struct NormalNull {
 
 impl NormalNull {
     /// The theoretical null of a z statistic.
+    #[cfg(test)]
     pub const THEORETICAL: Self = Self { mean: 0.0, sd: 1.0 };
 
     /// Efron's empirical null fitted to the bulk: the median and the MAD

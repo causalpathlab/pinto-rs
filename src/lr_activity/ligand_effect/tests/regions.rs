@@ -40,12 +40,12 @@ fn a_section_named_like_a_region_row_is_prefixed() {
 
 use super::lattice;
 use crate::lr_activity::input::UNASSIGNED;
-use crate::lr_activity::ligand_effect::baselines::Baselines;
 use crate::lr_activity::ligand_effect::effects::ScopeEffects;
+use crate::lr_activity::ligand_effect::field_methods::FieldMethodResults;
 use crate::lr_activity::ligand_effect::output::sim_summary;
 use crate::lr_activity::ligand_effect::pipeline::planted_region;
 use crate::lr_activity::ligand_effect::rows::EffectRow;
-use crate::lr_activity::ligand_effect::simulate::{Scenario, SimRow, Stratum, StratumRead};
+use crate::lr_activity::ligand_effect::simulate::{Scenario, SimRow, StratumKey, StratumRead};
 use crate::lr_activity::ligand_effect::tissue::{Tissue, TissueInputs, TissueOpts};
 use crate::util::common::Mat;
 
@@ -106,30 +106,15 @@ pub(super) fn planted_run(code: u32) -> SimRow {
             ..Scenario::default()
         },
         misclassified: nan,
-        baselines: Baselines {
-            celltype_score: nan,
-            celltype_p: nan,
-            celltype_tested: 0,
-            moran_i: nan,
-            moran_p: nan,
-            contact_score: nan,
-            contact_p: nan,
-            coexpr_log_or: nan,
-            coexpr_se: nan,
-            coexpr_df: nan,
-            coexpr_p: nan,
-        },
         seconds: 0.0,
-        baseline_seconds: 0.0,
-        region: None,
         field_sha256: None,
         strata: vec![StratumRead {
-            stratum: Stratum::Whole,
+            stratum: StratumKey::Whole,
             sign: 1.0,
             truth: nan,
             truth_exposed: nan,
             reached_share: nan,
-            row: EffectRow::pending(ScopeEffects::none(), (nan, nan, nan), nan),
+            row: EffectRow::pending(ScopeEffects::none(), FieldMethodResults::NONE),
         }],
         causal_link_communities: Vec::new(),
     }
@@ -170,4 +155,146 @@ fn the_planted_region_is_written_by_name() {
     };
     write_sim(path, &[everywhere], None).unwrap();
     assert_eq!(read_planted_region(path), None);
+}
+
+// * The planted region read as a stratum (`lra-simulate --plant-region`)
+
+use super::simulate::opts;
+use crate::lr_activity::ligand_effect::contacts::competence;
+use crate::lr_activity::ligand_effect::simulate::{GroupRole, SimBase};
+
+/// The real counts a run on [`region_tissue`] calibrates from: a ligand a
+/// share of every identity bin detects, and a receptor that bins 0 and 1
+/// detect in every cell and bin 2 in one of five, so bin 2 is not competent.
+struct RegionPair {
+    ligand: Vec<f64>,
+    receptor: Vec<f64>,
+    competent: Vec<bool>,
+}
+
+fn region_pair(t: &Tissue) -> RegionPair {
+    let bin = &t.identity_bin;
+    let ligand = (0..t.n())
+        .map(|i| if i % 3 == 0 { 6.0 } else { 0.0 })
+        .collect();
+    let detected: Vec<bool> = (0..t.n()).map(|i| bin[i] < 2 || i % 5 == 0).collect();
+    RegionPair {
+        ligand,
+        receptor: detected
+            .iter()
+            .map(|&d| 2.0 * f64::from(u8::from(d)))
+            .collect(),
+        competent: competence(bin, &detected, 0.5),
+    }
+}
+
+/// One run of effect PVE `effect_pve` planted in region `region` (none:
+/// everywhere), one program gene of three bin means.
+fn region_run(t: &Tissue, p: &RegionPair, (effect_pve, region): (f64, Option<u32>)) -> SimRow {
+    let base = SimBase {
+        ligand: "L",
+        receptor: "R",
+        ligand_counts: &p.ligand,
+        target_weights: &[1.0],
+        target_bin_means: &[3.0, 2.0, 2.5],
+        competent: &p.competent,
+        receptor_counts: &p.receptor,
+        confounder_gene: None,
+        reference_position_of_target: None,
+    };
+    let scen = Scenario {
+        effect_pve,
+        region,
+        rep: 1,
+        ..Scenario::default()
+    };
+    super::run_sim(t, &base, &scen, &opts(), 7).unwrap()
+}
+
+/// Planted in a region, a run is read on the region as on any stratum: its
+/// row of the pooled fit as `lra --region` writes it (`section`
+/// `region:<name>`, its receivers, lra's estimators with their tile
+/// jackknife, every field method on them), against the region's truths,
+/// after the whole tissue's row, which carries the no-spill fit and its own
+/// jackknife record as regular `lra`'s pooled row does.
+#[test]
+fn the_planted_region_is_a_stratum_with_every_method() {
+    let t = region_tissue();
+    let p = region_pair(&t);
+    let r = region_run(&t, &p, (0.1, Some(1)));
+    assert_eq!(r.strata[0].stratum, StratumKey::Whole);
+    let region = r.planted_region().expect("the planted region's read");
+    assert_eq!(region.stratum, StratumKey::PlantedRegion(1));
+    assert_eq!(r.strata[1].stratum, StratumKey::PlantedRegion(1));
+    assert_eq!(&*region.row.section, "region:R2");
+    assert_eq!(region.row.n_receivers, t.region_rows(1).unwrap().len());
+    assert_eq!((region.sign, region.role()), (1.0, GroupRole::Causal));
+    assert!(region.reached_share > 0.0 && region.truth > 0.0);
+    let e = region.estimate();
+    assert!(e.theta.is_finite() && e.se.is_finite(), "{e:?}");
+    assert!(region.row.jackknife.replicates > 0);
+    assert!(region.row.jackknife.competent.is_finite());
+    let fm = &region.row.field_methods;
+    for m in [fm.spatialdm_bivariate_moran, fm.niches_contact_score] {
+        assert!(m.statistic.is_finite(), "{m:?}");
+    }
+    // not the whole tissue's: the region's own receivers
+    let whole = r.whole();
+    assert_ne!(
+        fm.niches_contact_score.statistic,
+        whole.row.field_methods.niches_contact_score.statistic
+    );
+    assert!(whole.row.jackknife.replicates > 0);
+    assert!(
+        whole.row.effects.nospill.theta.is_finite(),
+        "no-spill fit read"
+    );
+}
+
+/// A null run (no effect drawn) reaches no receiver wherever it would have
+/// been planted: every stratum reads as untouched, with no sign.
+#[test]
+fn a_null_run_reaches_no_receiver() {
+    let t = region_tissue();
+    let p = region_pair(&t);
+    for region in [None, Some(1)] {
+        let r = region_run(&t, &p, (0.0, region));
+        assert_eq!(r.strata.len(), 1 + usize::from(region.is_some()));
+        for s in &r.strata {
+            assert_eq!(s.reached_share, 0.0, "{:?}", s.stratum);
+            assert_eq!(s.sign, 0.0, "{:?}", s.stratum);
+            assert_eq!(s.role(), GroupRole::Untouched, "{:?}", s.stratum);
+        }
+    }
+}
+
+/// The simulate table's `region_*` columns are the planted region's line of
+/// the by-stratum table, which sits after the whole tissue's under the
+/// same keys, told apart by `section`.
+#[test]
+fn the_region_columns_are_the_region_line_of_the_by_stratum_table() {
+    use crate::lr_activity::ligand_effect::output::{write_sim, write_sim_strata};
+    use legume_numeric::matrix::parquet::read_table_columns;
+    let t = region_tissue();
+    let p = region_pair(&t);
+    let rows = [region_run(&t, &p, (0.1, Some(1)))];
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("o").to_string_lossy().into_owned();
+    let table = format!("{out}.lra-simulate.parquet");
+    write_sim(&table, &rows, Some("R2")).unwrap();
+    let strata = write_sim_strata(&out, (&rows, None), &[]).unwrap();
+    let keys = ["link_community", "receiver_type", "section"];
+    let (s, x) = read_table_columns(&strata, &keys, &["effect_dr", "effect_dr_p"]).unwrap();
+    let lines: Vec<[&str; 3]> = (0..s[0].len())
+        .map(|i| [&*s[0][i], &*s[1][i], &*s[2][i]])
+        .collect();
+    assert_eq!(lines, [["all", "*", "all"], ["all", "*", "region:R2"]]);
+    use super::stratum_kind::{assert_every_line_names_its_stratum_kind, kind_set};
+    assert_eq!(
+        assert_every_line_names_its_stratum_kind(&strata, &keys),
+        kind_set(&["whole", "region"])
+    );
+    let (_, y) = read_table_columns(&table, &[], &["region_estimate", "region_p"]).unwrap();
+    assert_eq!((y[0][0], y[1][0]), (x[0][1], x[1][1]));
+    assert!(y[0][0].is_finite());
 }

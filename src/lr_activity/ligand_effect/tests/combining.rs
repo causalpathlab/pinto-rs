@@ -57,6 +57,44 @@ fn one_variance_cluster_is_not_estimable() {
     assert!((mixed.theta - 0.11).abs() < 1e-12);
 }
 
+/// A refusal removes the estimate, not the description of the data: a fit
+/// the guard refuses for low overlap keeps its counts, mean overlap weight
+/// and effective sample size, and Rubin's rules and the average over
+/// thresholds with no estimable analysis report their mean over the fits
+/// that have them, a skipped fit (none) left out. Refused, it still enters
+/// no average.
+#[test]
+fn a_refused_fit_keeps_its_overlap_diagnostics() {
+    let o = EffectOpts::default();
+    let low = Estimate {
+        mean_h: 0.004,
+        ess: 12.0,
+        ..est(0.3, 0.1)
+    };
+    let (g, sums) = o.guard((low, vec![0.1, -0.1]));
+    assert!(g.theta.is_nan() && g.se.is_nan() && g.df.is_nan(), "{g:?}");
+    assert_eq!((g.n, g.n_treated, g.mean_h, g.ess), (100, 40, 0.004, 12.0));
+    assert!(sums.iter().all(|&s| s == 0.0));
+    let (h, _) = o.guard((
+        Estimate {
+            mean_h: 0.006,
+            ess: 18.0,
+            ..low
+        },
+        vec![0.0; 2],
+    ));
+    for c in [combine(&[g, h]), abf_average(&[g, h], 10.0)] {
+        assert!(c.theta.is_nan() && c.p().is_nan(), "{c:?}");
+        assert!((c.mean_h - 0.005).abs() < 1e-15, "{c:?}");
+        assert!((c.ess - 15.0).abs() < 1e-12, "{c:?}");
+    }
+    let skipped = Estimate::nan(100, 40);
+    assert!((combine(&[g, skipped]).mean_h - 0.004).abs() < 1e-15);
+    let beside_an_estimate = combine(&[g, est(0.2, 0.1)]);
+    assert!((beside_an_estimate.theta - 0.2).abs() < 1e-12);
+    assert_eq!(beside_an_estimate.mean_h, 0.2, "the estimable fit's alone");
+}
+
 /// The prior SD in multiples of the median standard error: with standard
 /// errors of 0.1, a prior variance of 0.04.
 const PRIOR: f64 = 2.0;
@@ -101,10 +139,6 @@ fn the_weights_follow_the_evidence() {
     let s = abf_summary(&parts, &[0.0, 2.0], PRIOR);
     assert_eq!(s.top_tau, 2.0);
     assert!((s.top_weight - w1).abs() < 1e-12);
-    assert!((s.log10_bf - ((b0 + b1) / 2.0).log10()).abs() < 1e-9);
-    // No effect anywhere: the evidence leans against one.
-    let s = abf_summary(&[est(0.0, 0.01), est(0.001, 0.01)], &[0.0, 1.0], PRIOR);
-    assert!(s.log10_bf < 0.0, "{}", s.log10_bf);
 }
 
 /// Each estimand gets its own weights: a control's largest threshold need not

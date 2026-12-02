@@ -14,7 +14,7 @@
 //! | estimator | `Y(0)` | `Y(1)` |
 //! |---|---|---|
 //! | outcome regression | pooled `m₀` | pooled `m₁` |
-//! | overlap weighting (IPW) | `(1 − T) y / (1 − e)` | `T y / e` |
+//! | inverse-probability terms (`ipw`) | `(1 − T) y / (1 − e)` | `T y / e` |
 //! | doubly robust (AIPW) | `m₀ + (1 − T)(y − m₀) / (1 − e)` | `m₁ + T (y − m₁) / e` |
 //!
 //! The estimate reads each receiver's `m₀` and `m₁` from the fold model
@@ -29,8 +29,14 @@
 //! one competence level and weighting (the middle and the plain); the
 //! table's `effect_dr` combines those choices by Rubin's rules and averages
 //! the thresholds. The
-//! outcome model is linear with an exposure effect that differs only by
-//! competence, so its pooled `m₁ − m₀` is one value per competence level.
+//! outcome model is linear, and its exposure effect adds a term per
+//! competence indicator (one per level of the grid, nested) and, with named
+//! cell types, a term per receiver cell type but the most common
+//! ([`super::tissue::Tissue::type_modifiers`]), with no competence × type
+//! term. Its pooled `m₁ − m₀` is therefore one value per competence class
+//! (the highest level a receiver is competent at, or none) and receiver
+//! cell type: within one receiver type, or without named types, one value
+//! per competence class.
 //!
 //! The individual effect is a responder's (exposed, receptor-competent)
 //! response observed less the outcome model's had it been unexposed,
@@ -42,9 +48,11 @@
 //! fits and the effect is homogeneous, not equal to it, and not the doubly
 //! robust estimate, which weights each arm's residuals by `1 − e` and `e`.
 //!
-//! The overlap weighting's terms are Horvitz–Thompson's, one receiver at a
-//! time; their overlap-weighted mean is not the table's `effect_ipw`, which
-//! normalizes the weights within each arm.
+//! The `ipw` terms are inverse-probability (Horvitz–Thompson) terms, one
+//! receiver at a time; their overlap-weighted mean is not the table's
+//! `effect_ipw`, which is the Hájek overlap-weighted contrast (the exposed
+//! weighted `1 − e`, the unexposed `e`, the weights normalized within each
+//! arm, [`super::association::arm_contrast`]).
 //!
 //! Where lra reports no estimate at the threshold (its guard: arms,
 //! overlap or effective size too thin), none is read. Nothing is called:
@@ -57,6 +65,7 @@ use super::frame::table_threshold;
 use super::overlap::subset_estimate;
 use super::pipeline::prepare;
 use super::response::Response;
+use super::thresholds::arm_receivers;
 use super::{RunInputs, Settings};
 use crate::lr_activity::args::LraInputArgs;
 use crate::lr_activity::input::{
@@ -189,9 +198,12 @@ pub fn receiver_outcomes(
     // averages it with a specificity weighting; one fit is drawn whole)
     let (plain, _) = prep.program_weightings(p);
     let built = Exposure::build(tissue, &lig, opts);
-    let doses = receiver_doses(&built.dose, tissue.rows_in_community());
-    let ex = built.at(table_threshold(&doses, threshold));
     let levels = competence_levels(tissue, &rec, opts);
+    // the threshold read over the receivers the arms count, as the
+    // estimate reads its own threshold ([`super::thresholds::pair_exposure`])
+    let arm = arm_receivers(Rows::cells(tissue), &levels);
+    let doses = receiver_doses(&built.dose, Some(&arm));
+    let ex = built.at(table_threshold(&doses, threshold));
     let r = &Response::build(tissue, &plain);
     let fits = ThresholdFits::new(Rows::cells(tissue), &ex, &levels, opts)?;
     anyhow::ensure!(
@@ -327,7 +339,6 @@ pub fn receiver_outcomes_of_run(
         abf_prior_scale: options.abf_prior_scale,
         // the tiles the table was fitted on, so the refit's folds are its
         tile_width: options.tile_width,
-        marginal: None,
         null_permutations: 0,
         memory_budget: None,
     };

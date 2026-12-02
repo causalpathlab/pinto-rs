@@ -11,8 +11,6 @@ fn a_subset_run_passes_what_the_terminal_passes() {
         lr_pairs: Some("/data/pairs.tsv".into()),
         targets: vec!["/data/t.tsv".into()],
         seed: 7,
-        marginal_baselines: Some("r.lra.celltype.parquet".into()),
-        marginal_permutations: Some(50),
         null_permutations: Some(3),
         ..LraOptions::default()
     };

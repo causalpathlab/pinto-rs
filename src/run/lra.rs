@@ -5,15 +5,16 @@
 //! a child pinto in the project's records (a background job unless asked
 //! otherwise). The reply is read from the tables the child wrote.
 
+use super::lra_table_summary::table_summary;
 use super::mcp::{
     as_run, checked, in_background, out_or_free, out_or_free_by, rooted, shared_flags, spawn,
     NOT_WRITTEN_OVER,
 };
 use super::script;
 use crate::lr_activity::args::LraMethod;
+use crate::lr_activity::ligand_effect::link_community_scope;
 use crate::lr_activity::ligand_effect::output::{
-    self, lra_simulate_path, percent_text, rank_pooled, read_planted_region, read_pooled_effects,
-    read_sim_runs,
+    self, lra_simulate_path, read_planted_region, read_sim_runs,
 };
 use crate::lr_activity::ligand_effect::shard::{self, Shard};
 use crate::mcp::shown_path;
@@ -24,10 +25,6 @@ use legume_mcp::{Call, Content, Next};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
-
-/// Pairs the reply lists, of those with an estimate, smallest p first (as
-/// the run summary).
-const TOP_PAIRS: usize = 5;
 
 // * Arguments
 
@@ -130,11 +127,6 @@ lra_tool_args!(LraToolArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_receivers: Option<usize>,
 } {
-    /// `--marginal-baselines`, and `--marginal-permutations`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub marginal_baselines: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub marginal_permutations: Option<usize>,
     /// `--null-permutations`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub null_permutations: Option<u32>,
@@ -172,12 +164,28 @@ impl LraToolArgs {
         made
     }
 
+    /// [`Self::outputs`], and for a full run the collected tables it
+    /// removes beside them, an earlier run's
+    /// ([`crate::lr_activity::ligand_effect::stratified::remove_earlier_collected_tables`]):
+    /// every file the call would change at `out`.
+    fn outputs_and_removed(&self, method: LraMethod, out: &str) -> Vec<PathBuf> {
+        use crate::lr_activity::ligand_effect::stratified::collected_table_paths;
+        let mut paths = self.outputs(method, out);
+        if self.full_run(method) {
+            for p in collected_table_paths(out).map(PathBuf::from) {
+                if !paths.contains(&p) {
+                    paths.push(p);
+                }
+            }
+        }
+        paths
+    }
+
     /// What `pinto lra` writes for these arguments whatever the run's
     /// communities: with `shard`, its shard file alone; else its scope's
     /// tables ([`Self::scope_outputs`]), and a stratified run's collected
     /// table.
     fn always_written(&self, method: LraMethod, out: &str) -> Vec<PathBuf> {
-        use crate::lr_activity::ligand_effect::link_community_scope;
         if let Ok(Some(s)) = self.shard() {
             return vec![link_community_scope::shard_path(out, s, self.link_community).into()];
         }
@@ -188,9 +196,8 @@ impl LraToolArgs {
         made
     }
 
-    /// One scope's tables ([`lra_outputs`]): with `marginal_baselines` the
-    /// per-type-pair table beside the whole tissue's, with
-    /// `null_permutations` the null table beside each contact-effect table.
+    /// One scope's tables ([`lra_outputs`]): with `null_permutations` the null
+    /// table beside each contact-effect table.
     fn scope_outputs(
         &self,
         method: LraMethod,
@@ -202,20 +209,12 @@ impl LraToolArgs {
             crate::lr_activity::lra_outputs_of_link_community(method, out, only, link_community);
         let table = made[0].to_string_lossy().into_owned();
         let contact_effect = method == LraMethod::ContactEffect;
-        // the co-expression baselines describe the whole tissue alone
-        if self.marginal_baselines && contact_effect && link_community.is_none() {
-            made.push(output::celltype_beside(&table).into());
-        }
         if self.null_permutations.unwrap_or(0) > 0 && contact_effect {
             made.push(output::null_beside(&table).into());
         }
         made
     }
 
-    /// Whether `pinto lra` estimates through each link community as well as
-    /// on the whole tissue, decided as it decides it
-    /// ([`crate::lr_activity::stratifies_by_default`]) from the run's
-    /// manifest alone.
     /// Whether the call fits every pair on the whole tissue: a contact-effect
     /// run without `link_community`, `shard` or `only`, whose by-cell-type
     /// table is its own or none.
@@ -226,6 +225,13 @@ impl LraToolArgs {
             && self.only.is_empty()
     }
 
+    /// Whether `pinto lra` estimates through each link community as well as
+    /// on the whole tissue, decided as it decides it
+    /// ([`crate::lr_activity::stratifies_by_default`]): only when the run's
+    /// link-community table is there with the columns it reads, else it
+    /// estimates the whole tissue. The one case they part: a table whose
+    /// rows are not the run's cell pairs, which the command line finds only
+    /// on reading it, then estimating the whole tissue and saying so.
     fn stratifies(&self, method: LraMethod) -> bool {
         let one_scope = self.marginal_only
             || self.link_community.is_some()
@@ -234,9 +240,8 @@ impl LraToolArgs {
         if method != LraMethod::ContactEffect || one_scope {
             return false;
         }
-        let records = self.input().run().ok().flatten().is_some_and(|run| {
-            PintoMetadata::read(Path::new(&run)).is_ok_and(|m| m.link_community().is_some())
-        });
+        let records = (self.input().run().ok().flatten())
+            .is_some_and(|run| link_community_scope::has_link_community_table(&run));
         crate::lr_activity::stratifies_by_default(records, one_scope)
     }
 
@@ -275,8 +280,7 @@ impl LraToolArgs {
     }
 
     /// What `pinto lra` records in the manifest that it was asked, for this
-    /// call: [`LraOptions`] but the identity genes and where the cell-type
-    /// baseline's types came from, which the run decides.
+    /// call: [`LraOptions`] but the identity genes, which the run decides.
     fn asked_options(&self) -> LraOptions {
         let d = LraOptions::default();
         let shown = |p: &String| shown_path(Path::new(p));
@@ -291,10 +295,6 @@ impl LraToolArgs {
             abf_prior_scale: self.abf_prior_scale.unwrap_or(d.abf_prior_scale),
             tile_width: self.tile_width.unwrap_or(d.tile_width),
             link_community: self.link_community,
-            marginal_permutations: self.marginal_baselines.then(|| {
-                self.marginal_permutations
-                    .unwrap_or(crate::lr_activity::ligand_effect::PERMUTATIONS)
-            }),
             null_permutations: self.null_permutations.filter(|&k| k > 0),
             ..d
         }
@@ -638,7 +638,8 @@ fn named_out(out: Option<&str>) -> Option<String> {
     })
 }
 
-/// The co-expression methods read link communities, which only a run has.
+/// The link-community co-expression methods (`coexpression-test`,
+/// `coexpression-scores`) read link communities, which only a run has.
 fn method_can_read(method: LraMethod, run: Option<&str>) -> anyhow::Result<()> {
     anyhow::ensure!(
         run.is_some() || method == LraMethod::ContactEffect,
@@ -657,7 +658,7 @@ pub(super) fn lra_argv(
     run: Option<&str>,
     out: &str,
 ) -> Vec<String> {
-    // The labels and the baselines go below, as the input and flags give them.
+    // The labels go below, as the input and flags give them.
     let d = LraOptions::default();
     let options = LraOptions {
         cell_types: None,
@@ -665,7 +666,6 @@ pub(super) fn lra_argv(
         region_jackknife: d.region_jackknife,
         abf_prior_scale: d.abf_prior_scale,
         tile_width: d.tile_width,
-        marginal_permutations: None,
         ..a.asked_options()
     };
     let mut argv = options.argv(run, Some(out), method, &a.only);
@@ -684,12 +684,6 @@ pub(super) fn lra_argv(
     }
     if let Some(x) = a.min_gene_count {
         argv.push(flag_value("--min-gene-count", x));
-    }
-    if a.marginal_baselines {
-        argv.push("--marginal-baselines".into());
-        if let Some(n) = a.marginal_permutations {
-            argv.push(flag_value("--marginal-permutations", n));
-        }
     }
     argv
 }
@@ -806,7 +800,8 @@ fn read_finished(
                  was run"
             } else {
                 "read from the tables already there; nothing was run. The manifest does not \
-                 record all that made them (data files, the co-expression methods' options), \
+                 record all that made them (data files, the options of method \
+                 coexpression-test and coexpression-scores), \
                  so this call was not checked against them in full and its command is not shown"
             },
         );
@@ -830,7 +825,8 @@ fn recorded_options(manifest: &Path, table: &Path) -> Option<LraOptions> {
 /// Whether the finished tables `made` were made as `a` asks, by the options
 /// the manifest at `manifest` records for them: `true` when they were, an
 /// error naming each option that differs when they were not, `false` when
-/// what made them is not all recorded (the co-expression methods record no
+/// what made them is not all recorded (the link-community co-expression
+/// methods, `coexpression-test` and `coexpression-scores`, record no
 /// options, and no table records the data files it read).
 fn made_as_asked(
     a: &LraToolArgs,
@@ -849,10 +845,10 @@ fn made_as_asked(
         _ => Map::new(),
     };
     let (was, asked) = (fields(&recorded), fields(&a.asked_options()));
-    let mut differ: Vec<String> = was
+    let differ: Vec<String> = was
         .keys()
         .chain(asked.keys())
-        .filter(|&k| k != "identity_excluded" && k != "marginal_baselines")
+        .filter(|&k| k != "identity_excluded")
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .filter(|&k| was.get(k) != asked.get(k))
@@ -861,13 +857,6 @@ fn made_as_asked(
             format!("{k} {}, asked {}", show(&was), show(&asked))
         })
         .collect();
-    if recorded.marginal_baselines.is_some() != a.marginal_baselines {
-        differ.push(format!(
-            "marginal_baselines {}, asked {}",
-            recorded.marginal_baselines.is_some(),
-            a.marginal_baselines
-        ));
-    }
     anyhow::ensure!(
         differ.is_empty(),
         "{} was made with other options ({}); {NOT_WRITTEN_OVER}, or call with the options it \
@@ -920,10 +909,6 @@ pub(super) fn lra(cli: &clap::Command, a: LraToolArgs, cx: &Call) -> anyhow::Res
     let run = input.run()?;
     let run = run.as_deref();
     method_can_read(method, run)?;
-    anyhow::ensure!(
-        a.marginal_baselines || a.marginal_permutations.is_none(),
-        "marginal_permutations applies with marginal_baselines, the tests it counts"
-    );
     let shard = a.shard()?;
     let out = named_out(a.out.as_deref());
     if let Some(shards) = a.cluster_shards {
@@ -971,9 +956,12 @@ pub(super) fn lra(cli: &clap::Command, a: LraToolArgs, cx: &Call) -> anyhow::Res
             }
         }
     }
-    let (out, made) = out_or_free(cx, out.as_deref(), &input.stem(run), |o| {
-        Ok(a.outputs(method, o))
+    // a full run removes an earlier run's collected tables: those never
+    // written over either, though not among what it writes
+    let (out, _) = out_or_free(cx, out.as_deref(), &input.stem(run), |o| {
+        Ok(a.outputs_and_removed(method, o))
     })?;
+    let made = a.outputs(method, &out);
     let argv = lra_argv(&a, method, run, &out);
     checked_lra(cli, &argv)?;
     let summary = format!("lra {} of {}", value_name(&method), input.source(run));
@@ -1063,7 +1051,8 @@ fn push_note(reply: &mut [Content], note: &str) {
 }
 
 /// The reply to a finished `pinto lra` for `a`: for the contact effect, how
-/// many pooled pairs have an estimate and those with the smallest p, then
+/// many pooled pairs have an estimate by the estimator it names and those
+/// with its smallest p ([`super::lra_table_summary::effects_summary`]), then
 /// the command that made the tables (when known), the files and what to do
 /// next.
 fn lra_reply(
@@ -1120,46 +1109,6 @@ fn lra_reply(
         )]));
     }
     Ok(pieces)
-}
-
-/// A contact-effect table's pooled pairs in a few lines
-/// ([`effects_summary`]), and how to read it.
-fn table_summary(table: &Path) -> anyhow::Result<Value> {
-    let rows = read_pooled_effects(&table.to_string_lossy())
-        .map_err(|e| anyhow::anyhow!("{}: {e}", table.display()))?;
-    let mut r = effects_summary(&rows);
-    r["reading"] = "one row per pair and section (`all` pooled); warnings says why a pair has no \
-         estimate"
-        .into();
-    Ok(r)
-}
-
-/// The pooled pairs in a few lines: how many, how many have an estimate, and
-/// those with the smallest p (percent change with its 95% interval, and p).
-pub(super) fn effects_summary(rows: &[output::PooledEffect]) -> Value {
-    let ranked = rank_pooled(rows);
-    let top: Vec<Value> = ranked
-        .iter()
-        .take(TOP_PAIRS)
-        .map(|r| {
-            json!({
-                "ligand": r.ligand,
-                "receptor": r.receptor,
-                "change": percent_text(r.pct, r.pct_lo, r.pct_hi),
-                "p": sig(r.p),
-            })
-        })
-        .collect();
-    json!({ "pairs": rows.len(), "estimable": ranked.len(), "top": top })
-}
-
-/// A probability (a p) to three significant digits; null when there is none.
-fn sig(x: f64) -> Value {
-    format!("{x:.2e}")
-        .parse::<f64>()
-        .ok()
-        .filter(|x| x.is_finite())
-        .map_or(Value::Null, Value::from)
 }
 
 /// A share to two decimals, as the run's summary prints it.
@@ -1223,25 +1172,16 @@ pub(super) fn lra_merge(
     }
     let (run_key, kind) = shard::peek(&a.shards[0])?;
     let simulate = matches!(kind, shard::Kind::Simulate { .. });
-    // what a merge of this kind writes: the per-type-pair table too when the
-    // shards carry it, a single scenario's sidecar
+    // what a merge of this kind writes: a single scenario's sidecar too
     let outputs = |o: &str| match kind {
-        shard::Kind::Lra {
-            celltype,
-            link_community,
-        } => {
+        shard::Kind::Lra { link_community } => {
             let (table, curve) =
                 crate::lr_activity::ligand_effect::link_community_scope::table_and_thresholds_paths(
                     o,
                     &[],
                     link_community,
                 );
-            let mut made = vec![PathBuf::from(table), PathBuf::from(curve)];
-            if celltype {
-                let table = made[0].to_string_lossy().into_owned();
-                made.push(output::celltype_beside(&table).into());
-            }
-            made
+            vec![PathBuf::from(table), PathBuf::from(curve)]
         }
         shard::Kind::Simulate { one } => {
             let mut made = vec![PathBuf::from(lra_simulate_path(o))];
@@ -1309,8 +1249,7 @@ pub(super) fn lra_merge(
 }
 
 /// The reply to a finished `pinto lra merge`: a full run's ([`table_summary`]),
-/// with the command when known and the files, the per-type-pair table among
-/// them when the shards carried the baselines.
+/// with the command when known and the files.
 fn merge_reply(command: Option<&[String]>, made: &[PathBuf]) -> anyhow::Result<Vec<Content>> {
     let mut reply = table_summary(&made[0])?;
     if let Some(argv) = command {
@@ -1498,12 +1437,23 @@ const SIMULATE_READING: &str =
      {out}.lra-simulate.parquet has one row per run: dr is lra's adjusted effect (doubly \
      robust, effect_dr_p); marginal the correlation of response and contact ligand \
      (marginal_cor_p); unadj the difference in mean response, exposed minus unexposed, with \
-     no adjustment (effect_unadj_p); ipw the effect by overlap weights alone (effect_ipw_p); \
-     outcome by the outcome regression alone (effect_outcome_p); celltype, moran, contact \
-     and coexpr the co-expression baselines (CellPhoneDB/CellChat, SpatialDM, NICHES/COMMOT, \
-     lra's log odds; their _p columns). {out}.lra-simulate.by-stratum.parquet has one row \
-     per run and stratum (the whole tissue, each link community, each receiving cell type), \
-     each the row regular stratified lra writes, with the stratum's truths: causal (planted, \
+     no adjustment (effect_unadj_p); ipw the effect by overlap weights alone (effect_ipw_p: \
+     the Hajek overlap-weighted contrast, the overlap population's effect, not \
+     inverse-probability weighting despite its name); outcome by the outcome regression \
+     alone (effect_outcome_p), each with _se, _df and _p; the field methods cellphonedb (the \
+     cell-type test: CellChat's product score, mean ligand in the sender type times mean \
+     receptor in the receiver type, under CellPhoneDB's label permutation), spatialdm \
+     (bivariate Moran's I), niches (NICHES/COMMOT contact score) and coexpression \
+     (Jeffreys log odds), each with _se, _df and _p (one-sided), on the whole tissue here and \
+     on every stratum in the by-stratum table; cellphonedb, spatialdm and niches are tested \
+     on their permutation null's moments, so their _se and _df are NaN by definition; with a \
+     planted region its region_* columns are lra's effect on the region; the nested \
+     adjustment sets (effect_dr_section, effect_dr_spatial, effect_dr_identity) are on the \
+     whole tissue's line of the by-stratum table. {out}.lra-simulate.by-stratum.parquet has one \
+     row per run and stratum (the whole tissue, section all; the planted region, section \
+     region:<name>; each link community; each receiving cell type), each the row regular \
+     stratified lra writes, its local fdr over the pairs of one lra run (a call's planted \
+     and null pairs together), with the stratum's truths: causal (planted, \
      reached and identifiable), role, reached_share, sign, truth, truth_exposed.";
 
 #[cfg(test)]

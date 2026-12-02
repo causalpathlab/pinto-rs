@@ -1,11 +1,10 @@
 //! The text summaries printed after a run.
 
 use super::scenarios::scenario_groups;
+use super::Estimator;
 use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::rows::{EffectRow, Moments};
-use crate::lr_activity::ligand_effect::simulate::{
-    GroupKind, GroupRole, RegionRead, SimRow, StratumRead,
-};
+use crate::lr_activity::ligand_effect::simulate::{GroupKind, GroupRole, SimRow, StratumRead};
 
 /// Decimals to print a percent change and its interval with, from the
 /// largest of them: two under a percent (whole percents would read +0% to
@@ -55,18 +54,21 @@ pub fn percent_short(pct: f64, lo: f64, hi: f64) -> String {
     }
 }
 
-/// The few lines a run ends with: how many pooled pairs have an estimate,
-/// those with the smallest p, the table's path, and a
-/// pointer to `pinto lra simulate` when this run has no simulation.
+/// The few lines a run ends with: how many pooled pairs have an estimate
+/// by [`Estimator::default`], those with its smallest p, each line naming
+/// the estimator, the table's path, and a pointer to `pinto lra simulate`
+/// when this run has no simulation.
 pub fn console_summary(rows: &[EffectRow], path: &str, power_check: Option<&str>) -> String {
+    let estimator = Estimator::default();
     let pooled: Vec<PooledEffect> = rows
         .iter()
         .filter(|r| &*r.section == crate::lr_activity::ligand_effect::tissue::ALL_SECTIONS)
-        .map(PooledEffect::from)
+        .map(|r| PooledEffect::of_row(r, estimator))
         .collect();
     let ranked = rank_pooled(&pooled);
+    let column = estimator.column();
     let mut out = format!(
-        "lra: {} pairs, {} with an estimate\n",
+        "lra: {} pairs, {} with an {column} estimate\n",
         pooled.len(),
         ranked.len()
     );
@@ -84,7 +86,7 @@ pub fn console_summary(rows: &[EffectRow], path: &str, power_check: Option<&str>
         })
         .collect();
     if !top.is_empty() {
-        let first = "  smallest p (outcome regression): ";
+        let first = format!("  smallest {column} p: ");
         out += &format!("{first}{}\n", top[..top.len().min(3)].join("; "));
         if top.len() > 3 {
             // the rest under the first
@@ -92,7 +94,10 @@ pub fn console_summary(rows: &[EffectRow], path: &str, power_check: Option<&str>
             out += &format!("{under}{}\n", top[3..].join("; "));
         }
     }
-    out += &format!("  table: {path} (warnings say why a pair has no estimate)");
+    out += &format!(
+        "  table: {path} (effect_dr, effect_outcome, effect_ipw, effect_unadj side by side; \
+         warnings name each estimator without an estimate and why)"
+    );
     match power_check {
         Some(p) => out += &format!("\n  simulation: {p}"),
         None => {
@@ -106,10 +111,9 @@ pub fn console_summary(rows: &[EffectRow], path: &str, power_check: Option<&str>
 /// An estimate of the planted region's row read against that region's
 /// truths; NaN without a planted region. `vs_rest` shares them: nothing is
 /// planted outside the region.
-fn on_region(r: &SimRow, pick: fn(&RegionRead) -> Estimate) -> Read {
+fn on_region(r: &SimRow, pick: fn(&StratumRead) -> Estimate) -> Read {
     against(
-        r.region
-            .as_ref()
+        r.planted_region()
             .map(|g| (pick(g), g.truth, g.truth_exposed)),
     )
 }
@@ -153,12 +157,12 @@ const VIEWS: [(&str, View, Shown); 9] = [
     ("dr", |r| est(&r.estimate(), r), Shown::Always),
     (
         "region",
-        |r| on_region(r, |g| g.estimate),
+        |r| on_region(r, |g| g.estimate()),
         Shown::UnderRegion,
     ),
     (
         "vs_rest",
-        |r| on_region(r, |g| g.versus_rest),
+        |r| on_region(r, |g| g.row.effects.versus_rest),
         Shown::UnderRegion,
     ),
     ("unadj", |r| est(&r.unadj(), r), Shown::Always),
@@ -179,18 +183,22 @@ fn sim_legend() -> String {
          effect among the truly exposed; `se` the mean SE and `sd` the estimates' \
          spread across runs; `ratio` mean estimate / mean effect among the exposed. \
          Every run's estimate, SE, p and truths are in the tables. \
-         section/spatial/identity are the partial adjustments; `region` is the \
-         estimate on the planted region's row and `vs_rest` the region minus the \
-         rest, both against that region's truths. Under an effect planted in link \
+         section/spatial/identity are the partial adjustments (the by-stratum \
+         table's whole-tissue effect_dr_section, _spatial, _identity); `region` is the estimate on the \
+         planted region's row and `vs_rest` the region minus the rest, both \
+         against that region's truths. Under an effect planted in link \
          communities or cell types, every run is read on both kinds the input has, \
          each group fitted on its own as stratified lra fits it: `lc_` its link \
          communities, `type_` its receiver cell types (`_or` the outcome \
          regression), each read against the truths of its own arms and pooled by \
          role: `causal` the groups the effect was planted in, reached (some \
          competent receiver truly responds) and identifiable (a defined, nonzero \
-         truth); `reached` the others some of whose receivers respond (a cell type \
-         overlapping a causal link community, a community sharing receivers with a \
-         causal one); `untouched` those none of whose receivers respond. Each \
+         truth of the planted sign); `reached` the others some of whose receivers \
+         respond (a cell type overlapping a causal link community, a community \
+         sharing receivers with a causal one, or a group planted in and reached \
+         whose truth is not identifiable: zero, undefined or of the other sign); \
+         `untouched` those none of whose receivers respond (every group of a run \
+         with no effect drawn). Each \
          causal read is taken on its planted sign and each reached one on its \
          truth's before pooling, so effects of both signs (--effect-sign-mix) do \
          not cancel.\n",
@@ -304,13 +312,15 @@ pub fn sim_summary(rows: &[SimRow], planted: Option<&str>) -> String {
     out
 }
 
-/// A pooled row of `{out}.lra.parquet` as a summary reads it.
+/// A pooled row of `{out}.lra.parquet` as a summary reads it: one
+/// estimator's competent effect, its p and percent change with its 95%
+/// interval.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PooledEffect {
     pub ligand: Box<str>,
     pub receptor: Box<str>,
-    /// The headline, the outcome regression's effect (`effect_outcome`),
-    /// its p and percent change with its 95% interval.
+    /// The estimator read, which the summary names.
+    pub estimator: Estimator,
     pub effect: f64,
     pub p: f64,
     pub pct: f64,
@@ -318,15 +328,17 @@ pub struct PooledEffect {
     pub pct_hi: f64,
 }
 
-impl From<&EffectRow> for PooledEffect {
-    fn from(r: &EffectRow) -> Self {
-        let outcome = &r.effects.outcome;
-        let m = Moments::of(outcome);
+impl PooledEffect {
+    /// The row `r` as a summary reads it by `estimator`.
+    pub fn of_row(r: &EffectRow, estimator: Estimator) -> Self {
+        let e = estimator.of(&r.effects);
+        let m = Moments::of(&e);
         Self {
             ligand: r.ligand.clone(),
             receptor: r.receptor.clone(),
-            effect: outcome.theta,
-            p: outcome.p(),
+            estimator,
+            effect: e.theta,
+            p: e.p(),
             pct: m.pct,
             pct_lo: m.pct_lo,
             pct_hi: m.pct_hi,
@@ -334,14 +346,14 @@ impl From<&EffectRow> for PooledEffect {
     }
 }
 
-/// Whether a pooled row has an estimate: an effect and its p. What the run
-/// summary, `run_lra` and `view_lra` all count.
+/// Whether a pooled row has an estimate by the estimator read: an effect
+/// and its p. What the run summary, `run_lra` and `view_lra` all count.
 pub fn has_estimate(effect: f64, p: f64) -> bool {
     effect.is_finite() && p.is_finite()
 }
 
 /// The pooled rows ranked as the run summary ranks them: those with an
-/// estimate, by p.
+/// estimate by the estimator read, by its p.
 pub fn rank_pooled(rows: &[PooledEffect]) -> Vec<&PooledEffect> {
     let mut v: Vec<&PooledEffect> = rows
         .iter()

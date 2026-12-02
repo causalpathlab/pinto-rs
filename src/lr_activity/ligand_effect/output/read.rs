@@ -1,7 +1,8 @@
 //! Reading the tables back, for the viewer and for `pinto run`.
 
 use super::summary::PooledEffect;
-use super::write::{refuse_q_value_columns, sim_cols};
+use super::write::{refuse_q_value_columns, sim_cols, COEXPRESSION_LFDR_BEFORE_0_17_44};
+use super::Estimator;
 use crate::lr_activity::ligand_effect::simulate::{ConfoundShape, ConfounderKind, Scenario};
 
 /// The effect against one negative control: the effect minus the
@@ -42,19 +43,10 @@ pub struct PairRow {
     /// sorts by.
     pub key: (Box<str>, Box<str>),
     pub warnings: Box<str>,
-    /// The headline competent effect (log rate ratio), its SE and p, and
-    /// co-expression's local fdr (under the null fitted to the bulk).
-    pub effect: f64,
-    pub effect_dr_se: f64,
-    pub effect_dr_p: f64,
-    pub coexpr_lfdr: f64,
-    /// The headline as a percent change, `exp(effect) − 1`, with its 95%
-    /// interval.
-    pub pct: f64,
-    pub pct_lo: f64,
-    pub pct_hi: f64,
-    /// The headline exposure threshold τ: the one the counts and the
-    /// sensitivity fits read.
+    /// Co-expression's local fdr (under the null fitted to the bulk).
+    pub coexpression_lfdr: f64,
+    /// The pair's own exposure threshold τ (`exposure_threshold`): the one
+    /// the counts and the sensitivity fits read.
     pub threshold: f64,
     /// The threshold the average over thresholds leans on most, and its
     /// weight.
@@ -65,46 +57,14 @@ pub struct PairRow {
     pub n_receivers: usize,
     pub n_competent: usize,
     pub n_exposed: usize,
-    /// The competent effect by the outcome regression alone
-    /// (`effect_outcome`) and by overlap weights alone (`effect_ipw`), as
-    /// the table holds them (NaN where it does not).
+    /// The competent effect by each estimator, read alike from its column,
+    /// `_se`, `_p`, `_lo` and `_hi`, its percent change and interval mapped
+    /// from them: doubly robust (`effect_dr`), by the outcome regression
+    /// alone (`effect_outcome`) and by overlap weights alone (`effect_ipw`),
+    /// as the table holds them (NaN where it does not).
+    pub dr: EstimateRead,
     pub outcome: EstimateRead,
     pub ipw: EstimateRead,
-}
-
-/// Which estimate of a pair's competent effect is read: the headline,
-/// doubly robust (`effect_dr`), or one of its two parts.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    PartialEq,
-    Eq,
-    clap::ValueEnum,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum Estimator {
-    /// Doubly robust (augmented overlap weighting).
-    Dr,
-    /// The outcome regression: the headline.
-    #[default]
-    Outcome,
-    /// Overlap weighting alone.
-    Ipw,
-}
-
-impl Estimator {
-    /// The table's column of this estimate (`effect_dr`, ...).
-    pub fn column(self) -> &'static str {
-        match self {
-            Estimator::Dr => "effect_dr",
-            Estimator::Outcome => "effect_outcome",
-            Estimator::Ipw => "effect_ipw",
-        }
-    }
 }
 
 /// One estimate of a pair's competent effect (a log rate ratio), its SE,
@@ -133,14 +93,14 @@ impl EstimateRead {
 
     /// From a log rate ratio `effect` with its SE, p and interval.
     fn of_log_ratio(effect: f64, se: f64, p: f64, (lo, hi): (f64, f64)) -> Self {
-        let pct = |x: f64| 100.0 * x.exp_m1();
+        use crate::lr_activity::ligand_effect::rows::percent_change;
         Self {
             effect,
             se,
             p,
-            pct: pct(effect),
-            pct_lo: pct(lo),
-            pct_hi: pct(hi),
+            pct: percent_change(effect),
+            pct_lo: percent_change(lo),
+            pct_hi: percent_change(hi),
         }
     }
 }
@@ -154,30 +114,24 @@ impl PairRow {
     /// The estimate `estimator` reads.
     pub fn estimate(&self, estimator: Estimator) -> EstimateRead {
         match estimator {
-            Estimator::Dr => EstimateRead {
-                effect: self.effect,
-                se: self.effect_dr_se,
-                p: self.effect_dr_p,
-                pct: self.pct,
-                pct_lo: self.pct_lo,
-                pct_hi: self.pct_hi,
-            },
+            Estimator::Dr => self.dr,
             Estimator::Outcome => self.outcome,
             Estimator::Ipw => self.ipw,
         }
     }
-}
 
-impl From<&PairRow> for PooledEffect {
-    fn from(r: &PairRow) -> Self {
-        Self {
-            ligand: r.ligand.clone(),
-            receptor: r.receptor.clone(),
-            effect: r.outcome.effect,
-            p: r.outcome.p,
-            pct: r.outcome.pct,
-            pct_lo: r.outcome.pct_lo,
-            pct_hi: r.outcome.pct_hi,
+    /// The row as a summary reads it by `estimator`.
+    pub fn pooled_effect(&self, estimator: Estimator) -> PooledEffect {
+        let e = self.estimate(estimator);
+        PooledEffect {
+            ligand: self.ligand.clone(),
+            receptor: self.receptor.clone(),
+            estimator,
+            effect: e.effect,
+            p: e.p,
+            pct: e.pct,
+            pct_lo: e.pct_lo,
+            pct_hi: e.pct_hi,
         }
     }
 }
@@ -188,14 +142,19 @@ impl From<&PairRow> for PooledEffect {
 pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
     use legume_numeric::matrix::parquet::read_table_columns;
     let strings = ["section", "ligand", "receptor", "warnings", "q_scope"];
+    let names = legume_numeric::matrix::parquet::peek_parquet_field_names(path)?;
+    refuse_q_value_columns(names.iter().map(|n| &**n))?;
+    // a table before 0.17.44 names it as it was
+    let lfdr = if names
+        .iter()
+        .any(|n| &**n == COEXPRESSION_LFDR_BEFORE_0_17_44)
+    {
+        COEXPRESSION_LFDR_BEFORE_0_17_44
+    } else {
+        "coexpression_lfdr"
+    };
     let numbers = [
-        "effect_dr",
-        "effect_dr_se",
-        "effect_dr_p",
-        "coexpr_lfdr",
-        "effect_dr_pct",
-        "effect_dr_pct_lo",
-        "effect_dr_pct_hi",
+        lfdr,
         "exposure_threshold",
         "n_receivers",
         "n_competent",
@@ -209,31 +168,29 @@ pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
         .into_iter()
         .chain(CONTROLS.iter().flat_map(|c| [c.column, c.column_p]))
         .collect();
-    let names = legume_numeric::matrix::parquet::peek_parquet_field_names(path)?;
-    refuse_q_value_columns(names.iter().map(|n| &**n))?;
     let (s, mut x) = read_table_columns(path, &strings, &numbers)?;
-    // the headline's two parts, each with its SE, p and interval, read where
+    // every estimator alike, each with its SE, p and interval, read where
     // the table has them
-    const PARTS: [Estimator; 2] = [Estimator::Outcome, Estimator::Ipw];
+    const READ: [Estimator; 3] = [Estimator::Dr, Estimator::Outcome, Estimator::Ipw];
     const SUFFIXES: [&str; 5] = ["", "_se", "_p", "_lo", "_hi"];
-    let part_columns: Vec<String> = PARTS
+    let estimator_columns: Vec<String> = READ
         .iter()
         .flat_map(|e| SUFFIXES.map(|s| format!("{}{s}", e.column())))
         .collect();
-    let present: Vec<&str> = part_columns
+    let present: Vec<&str> = estimator_columns
         .iter()
         .map(String::as_str)
         .filter(|c| names.iter().any(|n| &**n == *c))
         .collect();
-    let (_, parts) = read_table_columns(path, &[], &present)?;
-    // each part column's place among those read, once: none where absent
-    let read_at: Vec<Option<usize>> = part_columns
+    let (_, estimates) = read_table_columns(path, &[], &present)?;
+    // each estimator column's place among those read, once: none where absent
+    let read_at: Vec<Option<usize>> = estimator_columns
         .iter()
         .map(|c| present.iter().position(|p| p == c))
         .collect();
-    let part = |e: Estimator, i: usize| {
-        let first = SUFFIXES.len() * PARTS.iter().position(|&p| p == e).expect("a part");
-        let value = |k: usize| read_at[first + k].map_or(f64::NAN, |at| parts[at][i]);
+    let estimate = |e: Estimator, i: usize| {
+        let first = SUFFIXES.len() * READ.iter().position(|&p| p == e).expect("an estimator");
+        let value = |k: usize| read_at[first + k].map_or(f64::NAN, |at| estimates[at][i]);
         EstimateRead::of_log_ratio(value(0), value(1), value(2), (value(3), value(4)))
     };
     let q_scope = s[4]
@@ -258,37 +215,32 @@ pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
             receptor: s[2][i].clone(),
             key: (s[1][i].to_uppercase().into(), s[2][i].to_uppercase().into()),
             warnings: s[3][i].clone(),
-            effect: x[0][i],
-            effect_dr_se: x[1][i],
-            effect_dr_p: x[2][i],
-            coexpr_lfdr: x[3][i],
-            pct: x[4][i],
-            pct_lo: x[5][i],
-            pct_hi: x[6][i],
-            threshold: x[7][i],
-            n_receivers: count(x[8][i]),
-            n_competent: count(x[9][i]),
-            n_exposed: count(x[10][i]),
+            coexpression_lfdr: x[0][i],
+            threshold: x[1][i],
+            n_receivers: count(x[2][i]),
+            n_competent: count(x[3][i]),
+            n_exposed: count(x[4][i]),
             tau_top: tau_top[i],
             tau_top_weight: tau_top_weight[i],
             controls: std::array::from_fn(|c| Control {
                 over: controls[c][0][i],
                 p: controls[c][1][i],
             }),
-            outcome: part(Estimator::Outcome, i),
-            ipw: part(Estimator::Ipw, i),
+            dr: estimate(Estimator::Dr, i),
+            outcome: estimate(Estimator::Outcome, i),
+            ipw: estimate(Estimator::Ipw, i),
         })
         .collect();
     Ok((rows, q_scope))
 }
 
 /// The pooled rows of `{out}.lra.parquet` (section `all`) as a summary
-/// reads them, in table order.
-pub fn read_pooled_effects(path: &str) -> anyhow::Result<Vec<PooledEffect>> {
+/// reads them by `estimator`, in table order.
+pub fn read_pooled_effects(path: &str, estimator: Estimator) -> anyhow::Result<Vec<PooledEffect>> {
     Ok(read_pair_rows(path)?
         .0
         .iter()
-        .map(PooledEffect::from)
+        .map(|r| r.pooled_effect(estimator))
         .collect())
 }
 
@@ -548,7 +500,9 @@ pub struct GroupNumbers {
 
 /// Each group's [`GroupNumbers`] at each effect size, for each kind of
 /// stratum the table of stratum reads at `path` has (cell types, link
-/// communities), by effect size then group; the table read once.
+/// communities), by effect size then group; the table read once. The whole
+/// tissue's and the planted region's lines (`link_community` `all`,
+/// `receiver_type` `*`) are no group's, and are left out.
 pub fn read_group_numbers(
     path: &str,
 ) -> anyhow::Result<
@@ -573,7 +527,8 @@ pub fn read_group_numbers(
             .with_context(|| format!("{path} is not a table this version of lra-simulate wrote"))?;
     let mut kinds = Vec::new();
     for (axis, kind) in GroupKind::ALL.into_iter().enumerate() {
-        // a stratum of another kind (or the whole tissue) reads `not_one` here
+        // a stratum of another kind (or the whole tissue, or the planted
+        // region) reads `not_one` here
         let (key, not_one) = (&strings[1 + axis], kind.stratum_column().1);
         let mut out: Vec<GroupNumbers> = Vec::new();
         for (i, role) in strings[0].iter().enumerate() {

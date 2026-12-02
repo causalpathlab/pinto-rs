@@ -81,6 +81,13 @@ pub struct SimCommunity {
     pub carrying: Contacts,
 }
 
+impl SimCommunity {
+    /// Its id among the run's link communities.
+    pub fn link_community(&self) -> Option<i64> {
+        self.view.community.link_community()
+    }
+}
+
 /// What every run of a call shares: the communities that can be fitted,
 /// largest first.
 pub struct SimCommunities {
@@ -198,7 +205,7 @@ impl SimCellTypes {
             .filter(|s| s.sender.is_none())
         {
             let code = i64::from(s.receiver);
-            let view = cell_type_scope(tissue, s, code, min_receivers)
+            let view = cell_type_scope(tissue, s, min_receivers)
                 .and_then(|scope| tissue.community_view(scope));
             let Some(view) = fitted_or_left_out(view)? else {
                 continue;
@@ -251,7 +258,8 @@ pub fn plant_link_communities(
     for size in community_sizes(pairs, community_of_pair) {
         let k = size.link_community;
         let inputs = community_inputs(pairs, community_of_pair, k, min_receivers)?;
-        let view = community_scope(&inputs, row_of, n).and_then(|s| tissue.community_view(s));
+        let view = community_scope(&inputs, row_of, &tissue.contacts)
+            .and_then(|s| tissue.community_view(s));
         let Some(view) = fitted_or_left_out(view)? else {
             continue;
         };

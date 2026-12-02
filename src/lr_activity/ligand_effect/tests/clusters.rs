@@ -96,14 +96,21 @@ fn effective_clusters_by_hand() {
     assert_eq!(df1, 1.0);
 }
 
-/// Widening scales the headline, the negative-control contrast and the
-/// contrast with the rest, never down; a jackknife whose replicates ran but
-/// gave no ratio says so.
+/// The refits' widening scales `effect_dr`, the negative-control contrast
+/// and the contrast with the rest, each by its own ratio, never down, and
+/// Under `--region-jackknife refit` a region row's effect and its two
+/// contrasts take the largest of the clustered SE, the estimator
+/// jackknife's and the clustered SE times the refit's own ratio: a ratio
+/// below 1 never narrows, and the refit widens the clustered SE, not one
+/// the estimator jackknife already widened; a ratio the refit could not
+/// give leaves no SE. The line's record follows.
 #[test]
-fn widening_covers_the_control_contrast_and_failure_is_flagged() {
+fn refit_widening_covers_each_contrast_by_its_own_ratio() {
     use crate::lr_activity::ligand_effect::effects::ScopeEffects;
     use crate::lr_activity::ligand_effect::inference::Estimate;
-    use crate::lr_activity::ligand_effect::jackknife::Jackknife;
+    use crate::lr_activity::ligand_effect::jackknife::{
+        EstimatorJackknife, LineJackknife, RefitJackknife,
+    };
     let est = |se: f64| Estimate {
         theta: 0.1,
         se,
@@ -113,32 +120,58 @@ fn widening_covers_the_control_contrast_and_failure_is_flagged() {
         ess: 80.0,
         df: 8.0,
     };
-    let mut e = ScopeEffects {
+    let base = ScopeEffects {
         competent: est(1.0),
         effect: est(2.0),
         versus_rest: est(3.0),
         ..ScopeEffects::zip_with(&[], |_| Estimate::nan(0, 0))
     };
-    Jackknife {
+    let refit = RefitJackknife {
         competent: 1.5,
+        contrast: 1.2,
         versus_rest: 0.5,
         replicates: 10,
-    }
-    .widen(&mut e);
+    };
+    let jackknife = |se: f64| EstimatorJackknife {
+        se_df: [(se, 6.0); 6],
+        replicates: 10,
+    };
+    // the estimator jackknife below every clustered SE: the refit decides
+    let mut e = base;
+    let record = jackknife(0.5).apply(&mut e, LineJackknife::RegionRefit(refit));
     assert_eq!(
         (e.competent.se, e.effect.se, e.versus_rest.se),
-        (1.5, 3.0, 3.0)
+        (1.5, 2.4, 3.0)
     );
-    let failed = Jackknife {
-        competent: f64::NAN,
-        ..Jackknife::NONE
+    assert_eq!((e.competent.df, e.effect.df), (6.0, 6.0));
+    assert_eq!((record.competent, record.versus_rest), (1.5, 1.0));
+    // the estimator jackknife above them: it decides, the refit's ratio is
+    // not applied on top of it
+    let mut e = base;
+    let record = jackknife(2.2).apply(&mut e, LineJackknife::RegionRefit(refit));
+    assert_eq!(
+        (e.competent.se, e.effect.se, e.versus_rest.se),
+        (2.2, 2.4, 3.0)
+    );
+    assert!((record.competent - 2.2).abs() < 1e-12);
+    // a region line without the refits: the larger of the two
+    let mut e = base;
+    jackknife(2.2).apply(&mut e, LineJackknife::RegionFloor);
+    assert_eq!(
+        (e.competent.se, e.effect.se, e.versus_rest.se),
+        (2.2, 2.2, 3.0)
+    );
+    // a refit asked for that could not give the contrast's ratio leaves
+    // the contrast without an SE, and says so; the others as before
+    let failed = RefitJackknife {
+        contrast: f64::NAN,
+        ..refit
     };
-    assert!(!failed.failed(), "never ran");
-    assert!(Jackknife {
-        replicates: 4,
-        ..failed
-    }
-    .failed());
+    let mut e = base;
+    let record = jackknife(0.5).apply(&mut e, LineJackknife::RegionRefit(failed));
+    assert!(e.effect.se.is_nan() && e.effect.theta.is_finite());
+    assert_eq!((e.competent.se, e.versus_rest.se), (1.5, 3.0));
+    assert_eq!(record.without_se, [false, false, false, false, true, false]);
 }
 
 /// A design's Grams are summed in a fixed order over its row chunks, so a
@@ -189,12 +222,17 @@ fn a_design_s_grams_are_the_same_bits_on_any_number_of_threads() {
 /// A tile's delete-one shift: its linearization's sum over one less its
 /// share. A dominant tile, whose sum is small against an estimate it
 /// largely made, moves the estimate most when deleted; one alone keeps its
-/// sum. Over tiles alike, the shifts' SD is the clustered (CR1) SD.
+/// sum. Over tiles alike, the shifts' SD is the clustered (CR1) SD. One tile
+/// holding everything leaves no estimate when deleted: no shift.
 #[test]
 fn a_dominant_tile_shifts_the_estimate_most() {
     use crate::lr_activity::ligand_effect::inference::deletion_shift;
     assert!((deletion_shift(0.1, 0.9) - 1.0).abs() < 1e-12);
-    assert_eq!(deletion_shift(0.3, 1.0), 0.3);
+    assert!(deletion_shift(0.3, 1.0).is_nan());
+    assert!(
+        deletion_shift(1e-17, 1.0 - 1e-16).is_nan(),
+        "one tile, to rounding"
+    );
     // ten alike tiles of share 1/10: CR1's C/(C−1) Σ s² either way
     let sums = [0.5, -0.3, 0.2, -0.1, 0.4, -0.6, 0.1, 0.2, -0.2, -0.2];
     let shifts: Vec<f64> = sums.iter().map(|&s| deletion_shift(s, 0.1)).collect();

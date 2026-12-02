@@ -6,13 +6,24 @@
 //! A stratum is a receiving cell type, alone or with a sending one:
 //!
 //! - receiver type `B` (sender `*`): `B`'s cells are the receivers, their
-//!   dose summed over every contact they have;
+//!   dose summed over every contact they have, so their contact count is
+//!   the design's and the exposure adds none of its own;
 //! - sender `A` → receiver `B`: `B`'s cells with a contact to an `A` cell
-//!   are the receivers, their dose summed over those contacts alone.
+//!   are the receivers, their dose summed over those contacts alone, whose
+//!   count the exposure carries beside the design's
+//!   ([`super::link_community_scope::CommunityScope::exposure_contact_count_differs`]).
 //!
 //! Each stratum is entered as a link community is
 //! ([`super::tissue::Tissue::enter_community`]): its receivers alone in the
 //! folds, the design and the scopes, its exposure through its own links.
+//! Its receivers are all of one type, so it has no `type:` lines (each
+//! would repeat its `all` line) and no per-type effect modifiers. The
+//! whole tissue's `type:B` line and the `* -> B` stratum's `all` line hold
+//! the same receivers and exposure but are different fits: the first is
+//! read from the shared fit over every receiver, with per-type effect
+//! modifiers; the second is `B`'s own fit over its receivers alone. Both
+//! lines' `stratum_kind` is `receiver_type` ([`super::rows::stratum_kind`]);
+//! the collected table's `sender_type` and `receiver_type` tell them apart.
 //! Every estimator of the table (the outcome regression, the doubly robust,
 //! overlap-weighted and unadjusted effects, the marginal correlation, the
 //! co-expression log odds and the partial adjustments, each with its SE)
@@ -21,11 +32,12 @@
 //! said so. The collected table holds the whole tissue's rows first
 //! (`sender_type` and `receiver_type` both `*`), then each stratum's.
 //!
-//! The permutation baselines (`--marginal-baselines`) describe the whole
-//! tissue, as for link communities: a stratum's rows carry none.
+//! Every field method ([`super::field_methods`]) is read on each stratum
+//! too: on its receivers and its contacts, the CellPhoneDB test on its own
+//! sender type → receiver type pair(s).
 
 use super::contacts::Contacts;
-use super::link_community_scope::CommunityScope;
+use super::link_community_scope::{CommunityScope, StratumKind};
 use super::output::collect::collect_tables;
 use super::pipeline::Prepared;
 use super::stratified::fit_stratum;
@@ -170,13 +182,11 @@ impl<'a> TypedRows<'a> {
             .find(|s| s.names(self.names) == *named)
     }
 
-    /// Stratum `s` as a scope of these rows (numbered `id` for its
-    /// messages): its receivers and the links their dose is summed over; an
-    /// error below `min_receivers` receivers.
+    /// Stratum `s` as a scope of these rows: its receivers and the links
+    /// their dose is summed over; an error below `min_receivers` receivers.
     pub fn scope(
         &self,
         s: CellTypeStratum,
-        id: i64,
         min_receivers: usize,
     ) -> anyhow::Result<CommunityScope> {
         let (codes, n) = (self.codes, self.codes.len());
@@ -193,9 +203,13 @@ impl<'a> TypedRows<'a> {
         let in_community: Vec<bool> = (0..n)
             .map(|i| codes[i] == s.receiver && exposure_contacts.degree(i) > 0)
             .collect();
-        CommunityScope::new(id, exposure_contacts, in_community, min_receivers, |n| {
-            format!("{} have {n} receivers", s.names(self.names).label())
-        })
+        CommunityScope::new(
+            (StratumKind::CellTypes(s), s.names(self.names).label()),
+            exposure_contacts,
+            in_community,
+            self.contacts,
+            min_receivers,
+        )
     }
 
     /// The scope of the stratum named `named`, a table's, which was fitted
@@ -205,7 +219,7 @@ impl<'a> TypedRows<'a> {
         let s = self
             .stratum_named(named)
             .ok_or_else(|| anyhow::anyhow!("{}: not among the run's cell types", named.label()))?;
-        self.scope(s, 0, 1)
+        self.scope(s, 1)
     }
 }
 
@@ -219,12 +233,11 @@ pub fn cell_type_strata(tissue: &Tissue) -> Vec<CellTypeStratum> {
 pub fn cell_type_scope(
     tissue: &Tissue,
     s: CellTypeStratum,
-    id: i64,
     min_receivers: usize,
 ) -> anyhow::Result<CommunityScope> {
     TypedRows::of(tissue)
         .ok_or_else(|| anyhow::anyhow!("cell-type strata need named cell types"))?
-        .scope(s, id, min_receivers)
+        .scope(s, min_receivers)
 }
 
 /// The tissue under the cell-type stratum `named`, as a table of it was
@@ -290,7 +303,7 @@ pub(super) fn run_cell_type_strata(
     for (k, s) in strata.iter().enumerate() {
         let named = s.names(&names);
         let label = named.label();
-        let scope = cell_type_scope(&prep.tissue, *s, k as i64, a.min_receivers);
+        let scope = cell_type_scope(&prep.tissue, *s, a.min_receivers);
         let settings = super::Settings {
             cell_type_stratum: Some(&named),
             ..a.clone()

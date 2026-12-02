@@ -1,7 +1,7 @@
 //! Which ligand-receptor pairs to test: the reference with the user's files on
 //! top, resolved to the data's genes and subunits.
 
-use super::targets::TargetSets;
+use super::targets::{ProgramsByGenes, TargetSets};
 use super::{reference, PairChoices, INTERNALS, LOG_TARGET};
 use crate::lr_activity::args::ReferenceSpecies;
 use crate::util::common::*;
@@ -125,7 +125,8 @@ pub(super) fn reference_pairs(
     sets.settle_gmt_names(&raw);
     let n_raw = raw.len();
     let specificity = sets.specificity();
-    let pairs = resolve_pairs(raw, gene_names, index, &sets, &specificity);
+    let programs = sets.by_panel_genes(|name| subunit_genes(name, gene_names, index));
+    let pairs = resolve_pairs(raw, gene_names, index, &programs, &specificity);
     anyhow::ensure!(
         !pairs.is_empty(),
         "no ligand-receptor pair has a usable response program: of the {n_raw} pairs \
@@ -161,7 +162,7 @@ pub(super) fn signalling_genes(all: &[Pair]) -> HashSet<usize> {
 
 /// Separators of a complex's subunits in a ligand or receptor name
 /// (`SUB1_SUB2`, `SUB1+SUB2`, `SUB1:SUB2`).
-const SUBUNIT_SEPARATORS: [char; 3] = ['_', '+', ':'];
+pub(super) const SUBUNIT_SEPARATORS: [char; 3] = ['_', '+', ':'];
 
 /// Gene-axis rows of a ligand or receptor name. A name that is itself a gene
 /// of the panel is that gene; any other name with a subunit separator is a
@@ -199,52 +200,64 @@ fn is_panel_gene(name: &str, gene_names: &[Box<str>], index: &GeneIndex) -> bool
     core == q || core.ends_with(&format!("_{q}"))
 }
 
-/// Resolve each listed pair's genes and program. Pairs whose ligand or
-/// receptor, or any subunit of a complex one, is missing, or whose
-/// program keeps fewer than `INTERNALS.min_targets` measured genes, are
-/// dropped with a count. Pairs that resolve to the same genes as an earlier
-/// one (spelling or case aside) are kept once.
+/// Resolve each listed pair's genes and program. A pair is its genes
+/// ([`subunit_genes`]): pairs that resolve to the same genes as an earlier
+/// one (case, subunit order or separator aside) are kept once, under the
+/// earlier spelling, and the program is found by those genes
+/// ([`ProgramsByGenes::for_pair`]), so whichever spelling is kept reads the
+/// same program. Pairs whose ligand or receptor, or any subunit of a
+/// complex one, is missing, or whose program keeps fewer than
+/// `INTERNALS.min_targets` measured genes, are dropped with a count.
 pub(super) fn resolve_pairs(
     raw: Vec<(Box<str>, Box<str>)>,
     gene_names: &[Box<str>],
     index: &GeneIndex,
-    sets: &TargetSets,
+    programs: &ProgramsByGenes,
     specificity: &HashMap<Box<str>, f32>,
 ) -> Vec<Pair> {
-    let mut receptors_of: HashMap<Box<str>, Vec<Box<str>>> = HashMap::default();
-    for (l, r) in &raw {
-        receptors_of
-            .entry(l.to_ascii_uppercase().into())
-            .or_default()
-            .push(r.clone());
+    let listed: Vec<_> = raw
+        .into_iter()
+        .map(|(l, r)| {
+            let genes = (
+                subunit_genes(&l, gene_names, index),
+                subunit_genes(&r, gene_names, index),
+            );
+            (l, r, genes)
+        })
+        .collect();
+    // Every receptor the list names for a ligand's genes, under any
+    // spelling of the ligand.
+    let mut receptors_of: HashMap<Vec<usize>, Vec<Box<str>>> = HashMap::default();
+    for (_, r, (lg, _)) in &listed {
+        if let Some(lg) = lg {
+            receptors_of.entry(lg.clone()).or_default().push(r.clone());
+        }
     }
-    let (mut no_gene, mut no_set, mut thin) = (0usize, 0usize, 0usize);
+    let (mut no_gene, mut no_set, mut thin, mut repeated) = (0usize, 0usize, 0usize, 0usize);
     let mut seen: HashSet<(Vec<usize>, Vec<usize>)> = HashSet::default();
     let mut out = Vec::new();
-    for (l, r) in raw {
-        let (Some(lg), Some(rg)) = (
-            subunit_genes(&l, gene_names, index),
-            subunit_genes(&r, gene_names, index),
-        ) else {
+    for (l, r, genes) in listed {
+        let (Some(lg), Some(rg)) = genes else {
             no_gene += 1;
             continue;
         };
         if !seen.insert((lg.clone(), rg.clone())) {
+            repeated += 1;
             continue;
         }
-        let others: Vec<&str> = receptors_of
-            .get(&*l.to_ascii_uppercase())
-            .map(|v| v.iter().map(|s| s.as_ref()).collect())
-            .unwrap_or_default();
-        // The program is purged of every receptor of the ligand and of
-        // every subunit of the ligand and those receptors.
-        let subunits: Vec<&str> = std::iter::once(l.as_ref())
-            .chain(others.iter().copied())
+        let others: &[Box<str>] = receptors_of.get(&lg).map_or(&[], Vec::as_slice);
+        // The program is purged of the ligand, the receptor, every receptor
+        // of the ligand and every subunit of the ligand and those receptors.
+        let subunits = std::iter::once(&l)
+            .chain(others)
             .flat_map(|x| x.split(SUBUNIT_SEPARATORS))
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty());
+        let banned: Vec<&str> = [l.as_ref(), r.as_ref()]
+            .into_iter()
+            .chain(others.iter().map(|s| s.as_ref()))
+            .chain(subunits)
             .collect();
-        let banned: Vec<&str> = others.iter().copied().chain(subunits).collect();
-        let Some((set, removed)) = sets.for_pair(&l, &r, &banned) else {
+        let Some((set, removed)) = programs.for_pair(&lg, &rg, &banned) else {
             no_set += 1;
             continue;
         };
@@ -281,6 +294,14 @@ pub(super) fn resolve_pairs(
              whose program has fewer than {} measured genes",
             out.len(),
             INTERNALS.min_targets
+        );
+    }
+    if repeated > 0 {
+        info!(
+            target: LOG_TARGET,
+            "Contact effect: {repeated} listed pairs name the genes of a pair listed before \
+             them (the same or another spelling); each is kept once, under its first \
+             spelling, with the program of its genes"
         );
     }
     out

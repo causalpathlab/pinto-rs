@@ -1,9 +1,10 @@
 //! Choices averaged rather than asked for, and what each pair reports
-//! beside its headline: the competence grid combined by Rubin's rules, the
+//! beside its own threshold's: the competence grid combined by Rubin's rules, the
 //! average over exposure thresholds, the threshold–response curve with
 //! its simultaneous band, the two-scale
 //! moments and the per-cell-type rows.
 
+use super::est;
 use super::{estimate_pair, fitted_effects, lattice};
 use crate::lr_activity::ligand_effect::averaging::{abf_average, abf_weights, combine};
 use crate::lr_activity::ligand_effect::curve::{curve_taus, sup_t_crit};
@@ -24,18 +25,6 @@ use rand::{RngExt, SeedableRng};
 use rand_distr::{Distribution, Poisson, StandardNormal};
 
 const SIDE: usize = 40;
-
-fn est(theta: f64, se: f64, df: f64) -> Estimate {
-    Estimate {
-        theta,
-        se,
-        n: 100,
-        n_treated: 40,
-        mean_h: 0.2,
-        ess: 80.0,
-        df,
-    }
-}
 
 struct World {
     tissue: Tissue,
@@ -231,10 +220,10 @@ fn competence_grid_combines_the_single_estimates() {
 
 // * The average over exposure thresholds
 
-/// The headline is the average of the curve's estimates, each with its own
+/// `effect_dr` is the average of the curve's estimates, each with its own
 /// fits, by their evidence; a fixed threshold is its own estimate.
 #[test]
-fn the_headline_averages_over_the_exposure_thresholds() {
+fn effect_dr_averages_over_the_exposure_thresholds() {
     let w = world(2, 0.3, false);
     let targets = [(1.0, w.response.as_slice())];
     let o = opts(&[0.1], true);
@@ -246,10 +235,9 @@ fn the_headline_averages_over_the_exposure_thresholds() {
     assert!((got.theta - want.theta).abs() < 1e-12, "{got:?} {want:?}");
     // Its SE is the tile jackknife's of the average, not the mixture's.
     assert!(got.se.is_finite() && got.se > 0.0, "{got:?}");
-    assert!(r.effects.abf.log10_bf.is_finite());
     assert!(r.curve.iter().any(|p| p.tau == r.effects.abf.top_tau));
     assert!(r.effects.abf.top_weight > 0.0 && r.effects.abf.top_weight <= 1.0);
-    // The sensitivity fits read the headline threshold alone.
+    // The sensitivity fits read the pair's own threshold alone.
     assert!(r.effects.steps[0].theta.is_finite());
 
     let fixed = EffectOpts {
@@ -282,7 +270,7 @@ fn curve_thresholds_are_increasing_and_leave_both_arms() {
         assert!(above >= 20 && a.len() - above >= 20);
         assert!((0.0..=1.0).contains(&q));
     }
-    // A headline outside the quartiles joins the grid.
+    // An own threshold outside the quartiles joins the grid.
     let taus = curve_taus(&a, 9.0, &all, 20);
     assert!(taus.iter().any(|&(t, _)| t == 9.0));
     // A strict arm minimum drops the high thresholds.
@@ -316,7 +304,7 @@ fn sup_t_critical_value_lies_between_pointwise_and_bonferroni() {
 }
 
 /// On a planted dose response the curve rises with τ, every band holds
-/// its pointwise interval, and the headline threshold is one of its points.
+/// its pointwise interval, and the pair's own threshold is one of its points.
 #[test]
 fn curve_rises_with_dose_and_band_covers_pointwise() {
     let w = world(3, 0.25, false);
@@ -333,7 +321,7 @@ fn curve_rises_with_dose_and_band_covers_pointwise() {
             "a band over several points is wider: {p:?}"
         );
     }
-    assert!(c.iter().any(|p| p.tau == r.threshold), "headline threshold");
+    assert!(c.iter().any(|p| p.tau == r.threshold), "own threshold");
     for w in c.windows(2) {
         assert!(
             w[1].effect.theta > w[0].effect.theta - w[0].effect.se,
@@ -349,15 +337,14 @@ fn curve_rises_with_dose_and_band_covers_pointwise() {
 fn moments_on_both_scales() {
     let e = est(0.2, 0.05, f64::INFINITY);
     let m = Moments::of(&e);
-    assert!((m.lo - (0.2 - Z_975 * 0.05)).abs() < 1e-9);
+    let (lo, hi) = (0.2 - Z_975 * 0.05, 0.2 + Z_975 * 0.05);
     assert!((m.pct - 100.0 * (0.2f64.exp() - 1.0)).abs() < 1e-9);
-    assert!((m.pct_sd - 100.0 * 0.2f64.exp() * 0.05).abs() < 1e-9);
-    assert!((m.pct_lo - 100.0 * m.lo.exp_m1()).abs() < 1e-9);
-    assert!((m.pct_hi - 100.0 * m.hi.exp_m1()).abs() < 1e-9);
+    assert!((m.pct_lo - 100.0 * lo.exp_m1()).abs() < 1e-9);
+    assert!((m.pct_hi - 100.0 * hi.exp_m1()).abs() < 1e-9);
     assert!(m.pct_lo < m.pct && m.pct < m.pct_hi);
     // Few clusters: the t reference widens the interval.
     let t = Moments::of(&est(0.2, 0.05, 5.0));
-    assert!(t.hi - t.lo > m.hi - m.lo);
+    assert!(t.pct_hi - t.pct_lo > m.pct_hi - m.pct_lo);
     assert!(Moments::of(&Estimate::nan(0, 0)).pct.is_nan());
 }
 
@@ -418,15 +405,20 @@ fn regions_add_one_row_each_but_unassigned() {
     );
 }
 
-/// The jackknife of a region row runs once per tile of the region's
-/// section and gives a finite ratio; it only ever widens.
+/// The refitting jackknife of a region row runs once per tile of the
+/// region's section and gives finite ratios; it only ever widens the
+/// region row's effect and contrasts, and leaves its other estimators.
 #[test]
-fn a_region_row_is_jackknifed_over_its_sections_tiles() {
+fn a_region_row_is_refitted_over_its_sections_tiles() {
+    use crate::lr_activity::args::RegionJackknife;
     use crate::lr_activity::ligand_effect::contacts::competence;
-    use crate::lr_activity::ligand_effect::jackknife::{jackknife, PairFit};
+    use crate::lr_activity::ligand_effect::jackknife::{region_refit_jackknife, PairFit};
     let (w, rows) = regions_world();
     let targets = [(1.0, w.response.as_slice())];
-    let o = opts(&[0.1], false);
+    let o = EffectOpts {
+        region_jackknife: RegionJackknife::Refit,
+        ..opts(&[0.1], false)
+    };
     let detected: Vec<bool> = w.receptor.iter().map(|&r| r > 0.0).collect();
     let levels = vec![competence(&w.tissue.identity_bin, &detected, 0.1)];
     let x = Exposure::build(&w.tissue, &w.ligand, &o);
@@ -438,18 +430,30 @@ fn a_region_row_is_jackknifed_over_its_sections_tiles() {
         opts: &o,
     };
     let region = &w.tissue.scope_rows[1];
-    let j = jackknife(Rows::cells(&w.tissue), &w.tissue, region, &fit).unwrap();
+    let j = region_refit_jackknife(Rows::cells(&w.tissue), &w.tissue, region, &fit).unwrap();
     assert_eq!(
         j.replicates,
         w.tissue.cf.n_clusters(),
         "one section: every tile"
     );
     assert!(j.competent.is_finite() && j.competent > 0.0, "{j:?}");
+    assert!(j.contrast.is_finite() && j.contrast > 0.0, "{j:?}");
     assert!(j.versus_rest.is_finite(), "{j:?}");
-    let mut e = rows[1].effects;
-    let before = e.competent.se;
-    j.widen(&mut e);
-    assert!(e.competent.se >= before);
+    // the region row under refit: the effect and its contrasts never
+    // narrower than without it, every other estimator as it was
+    let refitted = estimate_pair(&w.tissue, &data(w, &targets), &o).unwrap();
+    let (a, b) = (&rows[1].effects, &refitted[1].effects);
+    for (x, y) in [
+        (a.competent, b.competent),
+        (a.effect, b.effect),
+        (a.versus_rest, b.versus_rest),
+    ] {
+        assert!(y.se >= x.se && y.theta == x.theta, "{x:?} {y:?}");
+    }
+    for (x, y) in [(a.ipw, b.ipw), (a.outcome, b.outcome), (a.unadj, b.unadj)] {
+        assert_eq!(x.se.to_bits(), y.se.to_bits());
+    }
+    assert!(refitted[1].jackknife.competent >= rows[1].jackknife.competent);
 }
 
 // * Skipped fits
@@ -470,8 +474,11 @@ fn hopeless_pairs_skip_the_fits_with_the_guards_counts() {
     let head = rows[0].effects.competent;
     assert!(head.theta.is_nan());
     assert!(rows[0].effects.incompetent.theta.is_nan(), "no fit ran");
-    assert!(rows[0].effects.near_determined.is_nan(), "no main fit");
     assert!(rows[0].curve.iter().all(|c| c.effect.theta.is_nan()));
+    // The unadjusted difference needs no fit: its jackknife runs anyway.
+    let unadj = rows[0].effects.unadj;
+    assert!(unadj.theta.is_finite() && unadj.se.is_finite(), "{unadj:?}");
+    assert!(!rows[0].jackknife.without_se[3], "{:?}", rows[0].jackknife);
 
     // The fitted guard's counts at the middle threshold, which decides.
     use crate::lr_activity::ligand_effect::contacts::competence;
@@ -501,9 +508,11 @@ fn hopeless_pairs_skip_the_fits_with_the_guards_counts() {
         &mut rows,
         crate::lr_activity::ligand_effect::INTERNALS.min_arm,
     );
-    assert!(rows[0].effect_dr_p.is_nan());
+    assert!(rows[0].effects.competent.p().is_nan());
     assert!(
-        rows[0].warnings.starts_with("not estimable: thin arm"),
+        rows[0]
+            .warnings
+            .starts_with("effect_dr, effect_ipw, effect_outcome not estimable: thin arm"),
         "{}",
         rows[0].warnings
     );
@@ -513,7 +522,9 @@ fn hopeless_pairs_skip_the_fits_with_the_guards_counts() {
 /// Every row (every column of the contact-effect table, the curve rows
 /// included) of a pair with its hopeless fits skipped, beside the same pair
 /// with every fit run
-/// ([`crate::lr_activity::ligand_effect::options::EffectOpts::fit_thin`]).
+/// ([`crate::lr_activity::ligand_effect::options::EffectOpts::fit_thin`]),
+/// but the overlap diagnostics: a fit the guard refuses keeps its own
+/// (`mean_h`, `ess`), which a skipped fit never had.
 fn skipped_and_fitted(w: &World, o: &EffectOpts) -> (String, String) {
     let targets = [(1.0, w.response.as_slice())];
     let run = |fit_thin: bool| {
@@ -523,7 +534,13 @@ fn skipped_and_fitted(w: &World, o: &EffectOpts) -> (String, String) {
             &mut rows,
             crate::lr_activity::ligand_effect::INTERNALS.min_arm,
         );
-        format!("{rows:#?}")
+        let diagnostic = |line: &str| {
+            let field = line.trim_start();
+            field.starts_with("mean_h:") || field.starts_with("ess:")
+        };
+        let text = format!("{rows:#?}");
+        let kept: Vec<&str> = text.lines().filter(|l| !diagnostic(l)).collect();
+        kept.join("\n")
     };
     (run(false), run(true))
 }
@@ -558,7 +575,7 @@ fn skipped_fits_change_no_output() {
 /// A thin competent arm skips the fits: the receptor-negative control checks
 /// an estimate the pair does not have.
 #[test]
-fn a_thin_headline_drops_its_controls() {
+fn a_thin_competent_arm_drops_its_controls() {
     let mut w = world(8, 0.3, false);
     w.receptor = w
         .receptor
@@ -639,8 +656,8 @@ fn threshold_weights_do_not_depend_on_the_response_units() {
     ];
     let scaled = parts.map(|e| est(1000.0 * e.theta, 1000.0 * e.se, e.df));
     let scale = EffectOpts::default().abf_prior_scale;
-    let (a, _) = abf_weights(&parts, scale);
-    let (b, _) = abf_weights(&scaled, scale);
+    let a = abf_weights(&parts, scale);
+    let b = abf_weights(&scaled, scale);
     assert_eq!((a.len(), b.len()), (parts.len(), parts.len()));
     for ((ka, wa), (kb, wb)) in a.iter().zip(&b) {
         assert_eq!(ka, kb);
@@ -670,7 +687,7 @@ fn threshold_weights_follow_the_relative_prior() {
         .collect();
     let top = log_bf.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let total: f64 = log_bf.iter().map(|l| (l - top).exp()).sum();
-    let (w, _) = abf_weights(&parts, c);
+    let w = abf_weights(&parts, c);
     assert_eq!(w.len(), parts.len());
     for ((k, got), l) in w.iter().zip(&log_bf) {
         let want = (l - top).exp() / total;
@@ -687,12 +704,11 @@ fn a_zero_standard_error_leaves_the_weights_finite() {
         est(0.0, 0.0, 30.0),
         est(0.3, 0.1, 30.0),
     ];
-    let (w, log10_bf) = abf_weights(&parts, 10.0);
+    let w = abf_weights(&parts, 10.0);
     assert!(
         !w.is_empty() && w.iter().all(|&(_, x)| x.is_finite()),
         "{w:?}"
     );
-    assert!(log10_bf.is_finite(), "{log10_bf}");
     assert!(abf_average(&parts, 10.0).theta.is_finite());
 }
 
@@ -762,8 +778,14 @@ fn a_ligands_shared_propensity_is_each_pairs_own() {
         let mut out: Vec<Vec<EffectRow>> = vec![Vec::new(), Vec::new()];
         for (i, &k) in order.iter().enumerate() {
             let before = share.fits();
-            out[k] =
-                estimate_pair_shared(&w.tissue, &pairs[k], &o, &share, Sensitivity::ALL).unwrap();
+            out[k] = estimate_pair_shared(
+                &w.tissue,
+                &pairs[k],
+                &o,
+                &share,
+                LinesFor::ContactEffectTable,
+            )
+            .unwrap();
             if i == 0 {
                 assert!(share.fits() > 0, "the first pair fits the ligand's bases");
             } else {
@@ -795,37 +817,67 @@ fn a_ligands_shared_propensity_is_each_pairs_own() {
     }
 }
 
-/// `--region-jackknife no-refit` gives the clustered SE back: the
-/// replicates' plumbing adds nothing, and what `refit` adds on top is the
-/// nuisance error.
+/// A null draw's lines carry lra's estimators exactly as the table's lines
+/// do, each with its jackknife SE and df, and nothing the null table does
+/// not hold: no field method, `marginal_cor`, sensitivity fit or
+/// threshold–response curve is read.
 #[test]
-fn a_jackknife_without_refits_is_the_clustered_se() {
-    use crate::lr_activity::args::RegionJackknife;
-    use crate::lr_activity::ligand_effect::contacts::competence;
-    use crate::lr_activity::ligand_effect::jackknife::{jackknife, PairFit};
-    let (w, _) = regions_world();
+fn a_null_draws_lines_carry_lras_estimators_alone() {
+    use crate::lr_activity::ligand_effect::field_methods::FieldMethodResults;
+    use crate::lr_activity::ligand_effect::fits::LigandShare;
+    use crate::lr_activity::ligand_effect::null_draws::NULL_ESTIMATORS;
+    let w = plain_world();
     let targets = [(1.0, w.response.as_slice())];
-    let detected: Vec<bool> = w.receptor.iter().map(|&r| r > 0.0).collect();
-    let levels = vec![competence(&w.tissue.identity_bin, &detected, 0.1)];
-    let r = Response::build(&w.tissue, &targets);
-    let region = &w.tissue.scope_rows[1];
-    let ratio = |kind: RegionJackknife| {
-        let o = EffectOpts {
-            region_jackknife: kind,
-            ..opts(&[0.1], false)
-        };
-        let x = Exposure::build(&w.tissue, &w.ligand, &o);
-        let fit = PairFit {
-            ex: &x,
-            responses: std::slice::from_ref(&r),
-            levels: &levels,
-            opts: &o,
-        };
-        jackknife(Rows::cells(&w.tissue), &w.tissue, region, &fit).unwrap()
+    let o = opts(&[0.1], true);
+    let pair = data(w, &targets);
+    let estimate = |lines: LinesFor| {
+        estimate_pair_shared(&w.tissue, &pair, &o, &LigandShare::default(), lines).unwrap()
     };
-    let no_refit = ratio(RegionJackknife::NoRefit);
-    let refit = ratio(RegionJackknife::Refit);
-    assert_eq!(no_refit.replicates, refit.replicates);
-    assert!((0.9..1.1).contains(&no_refit.competent), "{no_refit:?}");
-    assert!(refit.competent >= 0.9 * no_refit.competent, "{refit:?}");
+    let table = estimate(LinesFor::ContactEffectTable);
+    let draw = estimate(LinesFor::NullDraw);
+    assert_eq!(table.len(), draw.len());
+    let pooled = &table[0];
+    assert!(pooled.effects.competent.theta.is_finite() && !pooled.curve.is_empty());
+    assert!(pooled
+        .field_methods
+        .coexpression_log_odds
+        .statistic
+        .is_finite());
+    assert!(pooled.marginal_cor.theta.is_finite());
+    let none = format!("{:?}", FieldMethodResults::NONE);
+    for (t, d) in table.iter().zip(&draw) {
+        for (name, of) in NULL_ESTIMATORS {
+            let bits = |r: &EffectRow| {
+                let e = of(r);
+                [e.theta, e.se, e.df].map(f64::to_bits)
+            };
+            assert_eq!(bits(t), bits(d), "{name} on {}", t.section);
+        }
+        assert_eq!(format!("{:?}", d.field_methods), none, "{}", d.section);
+        assert!(d.curve.is_empty() && d.marginal_cor.theta.is_nan());
+        let sensitivity = d.effects.steps.iter().chain([&d.effects.nospill]);
+        assert!(sensitivity.into_iter().all(|e| e.theta.is_nan()));
+    }
+}
+
+/// Every line reads the estimator jackknife and records it alike: the
+/// pooled line's ratio is finite, and a region line's effect and contrasts
+/// take it as a floor under their clustered SE under `--region-jackknife
+/// no-refit`, never narrowed, over every tile of its section.
+#[test]
+fn every_line_records_its_jackknife_and_region_lines_are_never_narrowed() {
+    let (w, rows) = regions_world();
+    assert!(
+        rows[0].jackknife.competent.is_finite(),
+        "{:?}",
+        rows[0].jackknife
+    );
+    assert!(rows[0].jackknife.replicates > 0);
+    for r in &rows[1..] {
+        let j = r.jackknife;
+        assert_eq!(j.replicates, w.tissue.cf.n_clusters(), "{}", r.section);
+        assert!(j.competent >= 1.0, "{}: {j:?}", r.section);
+        assert!(j.versus_rest >= 1.0, "{}: {j:?}", r.section);
+        assert!(!j.without_se.iter().any(|&x| x), "{}: {j:?}", r.section);
+    }
 }

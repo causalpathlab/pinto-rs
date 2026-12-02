@@ -7,9 +7,18 @@
 //!   confounders use the mean.
 //! - [`median_contact_length`]: the unit for tiles and smooths, by
 //!   [`upper_median`](crate::util::common::upper_median).
-//! - [`competence`]: whether a receiver's cell type expresses the receptor,
-//!   read from its identity bin rather than its own count, which the
-//!   ligand itself could change.
+//! - [`competence`]: whether a receiver is receptor-competent. It is
+//!   competent when, among the rows in its identity bin, the share
+//!   detecting the receptor (a count above 0) is at least the competence
+//!   threshold. The identity bin groups receivers by the signs of their
+//!   scores on the leading singular directions of a random projection of
+//!   their expression, every pair's signalling and program genes left out
+//!   ([`super::tissue::identity_bins`]); it is not the run's cell types
+//!   (`--cell-types` or a lupin round), which competence never reads. The
+//!   receiver's own receptor count, which the ligand itself could change,
+//!   counts only through that share: a receiver without the receptor
+//!   detected is competent in a bin that detects it often enough, and one
+//!   with it detected is not in a bin that does not.
 
 use crate::util::common::*;
 
@@ -92,8 +101,9 @@ pub fn median_contact_length(
         .collect()
 }
 
-/// `true` where the share of cells in a row's identity bin detecting the
-/// receptor is at least `threshold`.
+/// `true` for each row whose identity bin (`bin`, per row) has a share of
+/// rows with the receptor `detected` of at least `threshold`: receptor
+/// competence, a property of the bin, not of the row's own detection.
 pub fn competence(bin: &[usize], detected: &[bool], threshold: f64) -> Vec<bool> {
     competence_grid(bin, detected, &[threshold])
         .pop()

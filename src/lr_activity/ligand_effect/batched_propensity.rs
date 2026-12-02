@@ -19,9 +19,11 @@
 //! A step for a block of tasks is two matrix products over the rows in f32,
 //! `η = X B` and `g = Xᵀ (t − p)`, and one solve with the shared factor: the
 //! rows are never held per task, only per block ([`BLOCK`] tasks), and a task
-//! that has converged leaves the block. Convergence is glmnet's criterion at
-//! a propensity's tolerance: the largest change of a coefficient's weighted
-//! contribution, `¼ G_jj Δβ_j²`, below [`THRESH`] of the null deviance.
+//! that has converged leaves the block. Convergence is glmnet's criterion:
+//! the largest change of a coefficient's weighted contribution,
+//! `¼ G_jj Δβ_j²`, below [`THRESH`] times the null model's negative
+//! log-likelihood (half the null deviance); [`THRESH`] says how far from
+//! the optimum that leaves the coefficients and probabilities.
 
 use super::crossfit::{CrossFit, DesignView};
 use super::memory::pair_memory_budget;
@@ -39,9 +41,30 @@ fn block_bytes_per_row(own: usize) -> usize {
     BLOCK * (own + 1 + 1 + 1) * 4
 }
 
-/// Convergence, as a fraction of the null deviance (glmnet's `thresh`, whose
-/// default is 1e-7): a propensity is read for its fitted probabilities,
-/// which this leaves settled to about the fourth decimal.
+/// Convergence: a task stops once its last step's largest weighted change
+/// `¼ G_jj Δβ_j²` ([`TaskSystem::weighted_change`]) is below `THRESH` times
+/// the null model's negative log-likelihood on the fold's training rows,
+/// `m H(q₀)` (`m` rows, `H` the binary entropy in nats of their exposure
+/// share `q₀`; half the null deviance). glmnet's `thresh` has this form,
+/// its default 1e-7, 1000 times tighter.
+///
+/// What that leaves. For a column of unit variance `G_jj ≈ m`, so the last
+/// step moved each coefficient by less than `2 √(THRESH H(q₀))`, that is
+/// `0.02 √H(q₀)`, at most 0.017 on the logit scale per SD. The bound's
+/// curvature ¼ exceeds the likelihood's, `e(1 − e)`, so a step covers only
+/// about `4 w̄` of the distance left (`w̄` the training rows' mean
+/// `e(1 − e)`, at most `q₀(1 − q₀)`), and the coefficients stop about
+/// `(1 − 4 w̄) / (4 w̄)` last steps short of the optimum: about 0.04 logit
+/// per SD at a 5% exposure share, more for rarer exposures. On the
+/// probability scale that is about `w̄` times as much,
+/// `0.005 √H(q₀) (1 − 4 w̄)`, at most about 0.004 per coefficient, and a
+/// receiver's linear predictor adds up every coefficient's shortfall times
+/// its column value. The fitted probabilities are settled to about the
+/// second or third decimal, not the fourth. These figures take every
+/// direction at the mean weight `w̄`: a direction carried by receivers of
+/// smaller `e(1 − e)` contracts more slowly and stops further short. A fold
+/// fit that reaches [`MAX_STEPS`] stops unconverged; the run log's timing
+/// summary counts those fits.
 const THRESH: f64 = 1e-4;
 
 /// Bound steps a task may take at most.
@@ -319,7 +342,8 @@ impl TaskSystem {
         penalize_diagonal(&mut c, 0, fold.lambda, fold.m);
         let schur = factor_spd(c)?;
         let curvature = (0..q).map(|j| ss[(j, j)]).collect();
-        // The null deviance of the training rows, and the marginal log-odds.
+        // The null model's negative log-likelihood on the training rows (half
+        // its deviance), and the marginal log-odds.
         let treated: f64 = task
             .t
             .iter()
@@ -327,7 +351,7 @@ impl TaskSystem {
             .map(|(&t, &w)| (t as u8 as f32 * w) as f64)
             .sum();
         let q0 = (treated / fold.m.max(1.0)).clamp(1e-9, 1.0 - 1e-9);
-        let null_deviance = -fold.m * (q0 * q0.ln() + (1.0 - q0) * (1.0 - q0).ln());
+        let null_negative_log_likelihood = -fold.m * (q0 * q0.ln() + (1.0 - q0) * (1.0 - q0).ln());
         let mut start = DVector::<f64>::zeros(p + q);
         start[0] = (q0 / (1.0 - q0)).ln();
         Ok(Self {
@@ -336,7 +360,7 @@ impl TaskSystem {
             schur,
             curvature,
             start,
-            thr: THRESH * null_deviance.max(f64::MIN_POSITIVE),
+            thr: THRESH * null_negative_log_likelihood.max(f64::MIN_POSITIVE),
         })
     }
 

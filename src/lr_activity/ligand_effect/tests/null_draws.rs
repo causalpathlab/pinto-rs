@@ -56,7 +56,6 @@ fn run(dir: &Path, out: &str, manifest: &Path, shard: Option<Shard>) {
     let choices = TestRunChoices {
         only: &[],
         shard,
-        marginal_baselines: false,
         link_community: None,
         null_permutations: 2,
         tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
@@ -95,6 +94,11 @@ fn a_run_with_null_permutations_writes_records_and_merges_its_null_table() {
     );
     assert!(x[0].iter().all(|&d| d == 0.0 || d == 1.0));
     assert!(x[1].iter().any(|v| v.is_finite()), "some draw is estimable");
+    use super::stratum_kind::{assert_every_line_names_its_stratum_kind, kind_set};
+    assert_eq!(
+        assert_every_line_names_its_stratum_kind(&null, &["section"]),
+        kind_set(&["whole", "section", "receiver_type"])
+    );
     let lra = PintoMetadata::read(&manifest).unwrap().outputs.lra;
     assert_eq!(
         lra.null.as_deref(),

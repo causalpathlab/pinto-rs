@@ -56,7 +56,6 @@ fn the_doubly_robust_effects_average_to_lras_estimate_at_the_threshold() {
     let full = TestRunChoices {
         only: &[],
         shard: None,
-        marginal_baselines: false,
         link_community: None,
         null_permutations: 0,
         tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
@@ -97,7 +96,7 @@ fn the_doubly_robust_effects_average_to_lras_estimate_at_the_threshold() {
         receiver_outcomes(inp, Some(row.threshold), &[])
     })
     .unwrap();
-    assert_close(overlap_weighted_dr(&reads), at.effect, "at the headline τ");
+    assert_close(overlap_weighted_dr(&reads), at.effect, "at the own τ");
     // and at the τ the viewer draws, where the average leans most
     let at_top = curve
         .iter()
@@ -197,7 +196,6 @@ fn a_link_community_table_draws_only_its_own_responders() {
     let choices = |link_community| TestRunChoices {
         only: &only,
         shard: None,
-        marginal_baselines: false,
         link_community,
         null_permutations: 0,
         tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
@@ -243,7 +241,6 @@ fn a_run_on_narrower_tiles_records_them_and_its_refit_matches_it() {
     let full = TestRunChoices {
         only: &[],
         shard: None,
-        marginal_baselines: false,
         link_community: None,
         null_permutations: 0,
         tile_width: 3.2,

@@ -7,8 +7,8 @@ use super::crossfit::{CrossFit, DesignView};
 use super::fits::{arms_open, fit_main, thin_subset, Fit, Rows, ThresholdFits};
 use super::inference::jackknife_sd;
 use super::inference::Estimate;
-use super::jackknife::Replicates;
-use super::options::{EffectOpts, NEAR_DETERMINED_H};
+use super::jackknife::{slot, Replicates};
+use super::options::EffectOpts;
 use super::overlap::{difference, outcome_estimate, subset_estimate, OverlapTerms};
 use super::propensity_influence::PropensityInfluence;
 use super::response::Response;
@@ -18,10 +18,15 @@ use nalgebra::DMatrix;
 /// Every estimand in one scope.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct ScopeEffects {
-    /// the contrast: competent effect − incompetent effect; not the headline
-    /// (see the module doc).
+    /// The contrast (`effect_dr_contrast`): doubly robust competent effect
+    /// − incompetent effect, between cell types as much as receptor states
+    /// (see [`super::estimate`]).
     pub effect: Estimate,
-    /// The competent effect, the headline.
+    /// The competent effect, doubly robust (`effect_dr`, augmented overlap
+    /// weighting): consistent if either the outcome model or the propensity
+    /// is right. The estimate the other fitted ones are read beside: the
+    /// guard decides on it, and `ipw` and `outcome` are read only where it
+    /// passes.
     pub competent: Estimate,
     /// The unadjusted difference: over the competent receivers `C`, the mean
     /// response of the exposed minus the mean response of the unexposed,
@@ -30,14 +35,32 @@ pub struct ScopeEffects {
     ///
     /// every receiver weighted 1 ([`arm_contrast`] with unit weights). Nothing
     /// is adjusted for: no cell type, space, depth or bleed covariates, no
-    /// weights and no outcome model. Its SE is clustered by tile, and like the
-    /// headline it is averaged over exposure thresholds. It is the answer a
-    /// comparison without adjustment would give, the reference the adjusted
-    /// estimates are read against.
+    /// weights and no outcome model. Its SE is its delete-one-tile jackknife
+    /// SE ([`super::jackknife::EstimatorJackknife`]), read whether or not the
+    /// fits ran, and like every estimator it is averaged over exposure
+    /// thresholds. An analysis (one threshold, competence level and
+    /// weighting) with an arm inside a single tile has no SE and enters no
+    /// average ([`super::inference::usable`]); a line where every analysis
+    /// has one reports no estimate, and says so in `warnings`. It is the
+    /// answer a comparison without adjustment would give, the reference the
+    /// adjusted estimates are read against.
     pub unadj: Estimate,
-    /// The competent effect by overlap weights alone ([`arm_contrast`]).
+    /// The competent effect by overlap weights alone, no outcome model
+    /// (`effect_ipw`, [`arm_contrast`] with each receiver's own arm's
+    /// overlap weight, `1 − e` exposed and `e` unexposed): the Hájek
+    /// (arm-normalized) overlap-weighted contrast of Li, Morgan &
+    /// Zaslavsky (2018, JASA 113:390), which targets the overlap population
+    /// (ATO) as `effect_dr` does; despite its name not inverse-probability
+    /// weighting (`1/e`, `1/(1 − e)`, the whole population). Consistent if
+    /// the propensity is right. With its delete-one-tile jackknife SE; an
+    /// analysis with an arm inside a single tile enters no average, and a
+    /// line where every analysis has one reports no estimate, as for
+    /// `effect_unadj`.
     pub ipw: Estimate,
-    /// The competent effect by the outcome regression alone ([`outcome_estimate`]).
+    /// The competent effect by the outcome regression alone
+    /// (`effect_outcome`, [`outcome_estimate`]): `m₁ − m₀` averaged under
+    /// the overlap weights, no residual correction; consistent if the
+    /// outcome model is right.
     pub outcome: Estimate,
     pub incompetent: Estimate,
     /// The competent effect in this scope minus that on every other
@@ -54,12 +77,6 @@ pub struct ScopeEffects {
     /// The competent effect without the neighbour-response and bleed covariates (pooled
     /// only; NaN elsewhere).
     pub nospill: Estimate,
-    /// Share of the scope's competent rows whose
-    /// overlap weight is below [`super::options::NEAR_DETERMINED_H`] in the main fit; NaN
-    /// without competent rows or without the main fit, which is skipped
-    /// when the competent subset leaves an arm thin ([`super::fits::Reads`]), on every
-    /// path alike.
-    pub near_determined: f64,
     /// The evidence behind the average of `competent` over thresholds
     /// ([`super::averaging::abf_average`]).
     pub abf: AbfSummary,
@@ -80,22 +97,16 @@ impl ScopeEffects {
             versus_rest: nan,
             steps: [nan; 3],
             nospill: nan,
-            near_determined: f64::NAN,
             abf: AbfSummary::NONE,
         }
     }
 
     /// Several analyzes of one scope combined estimand by estimand with
-    /// `f`; the near-determined share is their mean over the finite ones.
+    /// `f`.
     pub fn zip_with(parts: &[ScopeEffects], f: impl Fn(&[Estimate]) -> Estimate) -> Self {
         let pick = |g: &dyn Fn(&ScopeEffects) -> Estimate| -> Estimate {
             f(&parts.iter().map(g).collect::<Vec<_>>())
         };
-        let near: Vec<f64> = parts
-            .iter()
-            .map(|p| p.near_determined)
-            .filter(|x| x.is_finite())
-            .collect();
         Self {
             effect: pick(&|e| e.effect),
             competent: pick(&|e| e.competent),
@@ -111,11 +122,6 @@ impl ScopeEffects {
             ],
             nospill: pick(&|e| e.nospill),
             abf: AbfSummary::NONE,
-            near_determined: if near.is_empty() {
-                f64::NAN
-            } else {
-                near.iter().sum::<f64>() / near.len() as f64
-            },
         }
     }
 }
@@ -157,12 +163,6 @@ impl Sensitivity {
         nospill: false,
         steps: false,
     };
-    /// The adjustment steps alone: what the simulator reads, having no
-    /// spillover for the no-spill fit to measure.
-    pub const STEPS: Self = Self {
-        nospill: false,
-        steps: true,
-    };
 }
 
 /// The estimands on `rows` for each competence threshold
@@ -172,7 +172,7 @@ impl Sensitivity {
 /// ([`super::fits::ThresholdFits::with_steps`]). The sensitivity fits `sens`
 /// asks for serve the pooled scope (the first). A fit none of whose subsets has
 /// both arms at `min_arm` is skipped ([`super::fits::Reads`]); without the main
-/// fit, the near-determined shares are NaN and `h` is empty.
+/// fit, only the unadjusted difference is read.
 pub fn effects_on(
     rows: Rows<'_>,
     fits: &ThresholdFits<'_>,
@@ -182,10 +182,11 @@ pub fn effects_on(
 ) -> anyhow::Result<Effects> {
     let terms = ResponseFits::run(rows, fits, r, sens, opts)?;
     let t = &fits.exposure.t;
-    // Per scope, whether the competent effect has an estimate: the middle
-    // threshold ([`super::fits::Reads`]).
+    // Per scope, whether its competent receivers fill both arms at the
+    // middle competence threshold, which decides whether the competent
+    // effect is read ([`super::fits::Reads`]).
     let middle = &fits.levels[fits.levels.len() / 2];
-    let headline: Vec<bool> = rows
+    let competent_arms_open: Vec<bool> = rows
         .scope_rows
         .iter()
         .map(|inside| arms_open(inside, t, middle, opts))
@@ -211,7 +212,7 @@ pub fn effects_on(
     let levels = fits
         .levels
         .iter()
-        .map(|competent| reader.level(rows.scope_rows, competent, &headline))
+        .map(|competent| reader.level(rows.scope_rows, competent, &competent_arms_open))
         .collect();
     let arm_weight = match terms.main {
         Some(m) if fits.reads.competent => m.arm_weight,
@@ -301,13 +302,15 @@ struct ScopeReader<'a> {
 }
 
 impl ScopeReader<'_> {
-    /// Every scope at the competence level `competent`; the pooled scope is the
-    /// first, and its competent effect's cluster sums are kept.
+    /// Every scope at the competence level `competent`, each read where
+    /// `competent_arms_open` says its competent receivers fill both arms at
+    /// the middle competence threshold; the pooled scope is the first, and
+    /// its competent effect's cluster sums are kept.
     fn level(
         &self,
         scope_rows: &[Vec<u32>],
         competent: &[bool],
-        headline: &[bool],
+        competent_arms_open: &[bool],
     ) -> LevelEffects {
         let mut pooled_sums = Vec::new();
         let mut replicates = Vec::new();
@@ -318,7 +321,7 @@ impl ScopeReader<'_> {
             .map(|(k, inside)| {
                 let rest = (k > 0).then(|| Rest {
                     rows: complement(&scope_rows[0], inside),
-                    open: headline[0],
+                    open: competent_arms_open[0],
                 });
                 let jackknife = self.tiles.map(|t| ScopeJackknife {
                     tiles: t[k].as_slice(),
@@ -327,7 +330,7 @@ impl ScopeReader<'_> {
                 let (effects, sums, reps) = self.scope(
                     inside,
                     competent,
-                    headline[k],
+                    competent_arms_open[k],
                     k == 0,
                     rest.as_ref(),
                     jackknife,
@@ -350,7 +353,8 @@ impl ScopeReader<'_> {
 
     /// Every estimand on the rows `inside`, with the cluster sums of the
     /// competent effect and, deleting each of `jackknife`'s tiles, the estimators'
-    /// jackknife replicates; `open` says the scope has a headline, and the
+    /// jackknife replicates; `open` says the scope's competent receivers
+    /// fill both arms at the middle competence threshold, and the
     /// sensitivity estimands are read on the `pooled` scope alone.
     fn scope(
         &self,
@@ -390,10 +394,6 @@ impl ScopeReader<'_> {
             ),
             _ => (nan, nan),
         };
-        let near_determined = match main {
-            Some(m) if open && !comp.is_empty() => near_determined_share(m, &comp),
-            _ => f64::NAN,
-        };
         let (steps, nospill) = if pooled {
             self.sensitivity(open, &comp, nan)
         } else {
@@ -409,45 +409,50 @@ impl ScopeReader<'_> {
             versus_rest,
             steps,
             nospill,
-            near_determined,
             abf: AbfSummary::NONE,
         };
         let reps = jackknife.map(|ScopeJackknife { tiles, moved }| {
             let mut r = self.replicates(&effects, &comp, tiles, moved);
-            r.0[4] = self.contrast_replicates(
+            (r.values[slot::CONTRAST], r.carrying[slot::CONTRAST]) = self.contrast_replicates(
                 &effects.effect,
-                &comp,
-                &incomp,
+                (&comp, &incomp),
                 tiles,
                 moved.map(|m| &m[3]),
             );
-            r.0[5] = match &others {
-                Some(others) => self.contrast_replicates(
+            if let Some(others) = &others {
+                (r.values[slot::VS_REST], r.carrying[slot::VS_REST]) = self.contrast_replicates(
                     &effects.versus_rest,
-                    &comp,
-                    others,
+                    (&comp, others),
                     self.tiles.map_or(&[][..], |t| &t[0]),
                     moved.map(|m| &m[4]),
-                ),
-                None => Vec::new(),
-            };
+                );
+            }
             r
         });
         if let Some(r) = &reps {
             // The outcome regression's SE at this threshold, which weighs its
             // thresholds, is its own jackknife's: with the fits taken as known
             // it leaves out the coefficients' error.
-            (effects.outcome.se, effects.outcome.df) = jackknife_sd(&r.0[2]);
+            (effects.outcome.se, effects.outcome.df) = jackknife_sd(
+                &r.values[slot::OUTCOME],
+                effects.outcome.theta,
+                &r.carrying[slot::OUTCOME],
+            );
         }
         (effects, sums, reps)
     }
 
     /// [`Replicates`] of `e`, the estimates on the competent rows `comp`,
     /// each tile of `tiles` deleted: every estimator a ratio of per-tile
-    /// sums, the full sum less the tile's, the fits held. The outcome
-    /// regression's coefficients move by the tile's leave-out solve
-    /// ([`super::overlap::OutcomeInfluence`]). NaN where the headline has no
-    /// estimate or a deletion leaves a denominator empty.
+    /// sums, the full sum less the tile's, the fits held; a tile carries
+    /// them where it holds a row of `comp`. The outcome regression's
+    /// coefficients move by the tile's leave-out solve
+    /// ([`super::overlap::OutcomeInfluence`]), and the fitted estimators by
+    /// the propensity's (`moved`). The unadjusted difference needs no fit
+    /// and is read whether or not the fits ran; the fitted ones are NaN
+    /// where the doubly robust effect has no estimate. NaN where a deletion
+    /// leaves a
+    /// denominator empty.
     fn replicates(
         &self,
         e: &ScopeEffects,
@@ -456,39 +461,38 @@ impl ScopeReader<'_> {
         moved: Option<&[Vec<f64>; 5]>,
     ) -> Replicates {
         let g = tiles.len();
-        let main = self.terms.main.as_ref();
-        let Some(m) = main.filter(|_| e.competent.theta.is_finite()) else {
-            return Replicates(std::array::from_fn(|j| {
-                vec![f64::NAN; if j < 4 { g } else { 0 }]
-            }));
-        };
-        let mut at = vec![usize::MAX; self.cf.n_clusters()];
-        for (j, &c) in tiles.iter().enumerate() {
-            at[c as usize] = j;
-        }
+        let fitted = self
+            .terms
+            .main
+            .as_ref()
+            .filter(|_| e.competent.theta.is_finite());
+        let at = tile_positions(tiles, self.cf);
         // Per tile: Σh, Σnum, Σh(m₁ − m₀), and each arm's weight and
-        // weighted response under the overlap weights and under weight 1.
+        // weighted response under the overlap weights (the fitted
+        // estimators', 0 without the fits) and under weight 1.
         let mut sums = vec![[0.0f64; 11]; g];
+        let mut carrying = vec![false; g];
         for &i in comp {
             let i = i as usize;
-            let Some(s) = sums.get_mut(at[self.cf.cluster[i] as usize]) else {
+            let j = at[self.cf.cluster[i] as usize];
+            let Some(s) = sums.get_mut(j) else {
                 continue;
             };
-            let (w, y) = (m.arm_weight[i], self.y[i]);
+            carrying[j] = true;
+            let y = self.y[i];
             let arm = if self.t[i] { 3 } else { 5 };
-            s[0] += m.h[i];
-            s[1] += m.num[i];
-            s[2] += m.outcome[i];
-            s[arm] += w;
-            s[arm + 1] += w * y;
             s[arm + 4] += 1.0;
             s[arm + 5] += y;
+            if let Some(m) = fitted {
+                let w = m.arm_weight[i];
+                s[0] += m.h[i];
+                s[1] += m.num[i];
+                s[2] += m.outcome[i];
+                s[arm] += w;
+                s[arm + 1] += w * y;
+            }
         }
         let total: [f64; 11] = std::array::from_fn(|k| sums.iter().map(|s| s[k]).sum());
-        let weights = m
-            .influence
-            .as_ref()
-            .map(|inf| inf.weights(&m.h, comp, self.cf));
         let contrast = |r: &[f64; 11], a: usize| {
             let (w1, w0) = (r[a], r[a + 2]);
             if w1 > 1e-12 && w0 > 1e-12 {
@@ -497,21 +501,43 @@ impl ScopeReader<'_> {
                 f64::NAN
             }
         };
-        let moved_by = |k: usize, j: usize| moved.map_or(0.0, |s| s[k][tiles[j] as usize]);
-        let mut out: [Vec<f64>; 6] = std::array::from_fn(|_| Vec::with_capacity(g));
-        for (j, s) in sums.iter().enumerate() {
+        let mut values: [Vec<f64>; 6] = std::array::from_fn(|_| Vec::with_capacity(g));
+        for s in &sums {
             let r: [f64; 11] = std::array::from_fn(|k| total[k] - s[k]);
-            let shift = match (&m.influence, &weights) {
-                (Some(inf), Some(w)) => inf.shift(w, tiles[j]),
-                _ => 0.0,
-            };
-            let ratio = |x: f64| if r[0] > 1e-12 { x / r[0] } else { f64::NAN };
-            out[0].push(ratio(r[1]) + moved_by(0, j));
-            out[1].push(contrast(&r, 3) + moved_by(1, j));
-            out[2].push(ratio(r[2] + shift) + moved_by(2, j));
-            out[3].push(contrast(&r, 7));
+            values[slot::UNADJ].push(contrast(&r, 7));
         }
-        Replicates(out)
+        match fitted {
+            Some(m) => {
+                let weights = m
+                    .influence
+                    .as_ref()
+                    .map(|inf| inf.weights(&m.h, comp, self.cf));
+                let moved_by = |k: usize, j: usize| moved.map_or(0.0, |s| s[k][tiles[j] as usize]);
+                for (j, s) in sums.iter().enumerate() {
+                    let r: [f64; 11] = std::array::from_fn(|k| total[k] - s[k]);
+                    let shift = match (&m.influence, &weights) {
+                        (Some(inf), Some(w)) => inf.shift(w, tiles[j]),
+                        _ => 0.0,
+                    };
+                    let ratio = |x: f64| if r[0] > 1e-12 { x / r[0] } else { f64::NAN };
+                    values[slot::DR].push(ratio(r[1]) + moved_by(0, j));
+                    values[slot::IPW].push(contrast(&r, 3) + moved_by(1, j));
+                    values[slot::OUTCOME].push(ratio(r[2] + shift) + moved_by(2, j));
+                }
+            }
+            None => {
+                for v in &mut values[slot::DR..slot::UNADJ] {
+                    *v = vec![f64::NAN; g];
+                }
+            }
+        }
+        Replicates {
+            values,
+            carrying: std::array::from_fn(|j| match slot::COMPETENT_EFFECT.contains(&j) {
+                true => carrying.clone(),
+                false => Vec::new(),
+            }),
+        }
     }
 
     /// Each scope's tile shifts through the propensity's coefficients
@@ -649,28 +675,37 @@ impl ScopeReader<'_> {
     }
 
     /// The replicates of `e`, the augmented estimate on `a` less that on `b`
-    /// ([`difference`]), each tile of `tiles` deleted; NaN without `e`.
+    /// ([`difference`]), each tile of `tiles` deleted, and whether each tile
+    /// holds a row of either side; NaN without `e`.
     fn contrast_replicates(
         &self,
         e: &Estimate,
-        a: &[u32],
-        b: &[u32],
+        (a, b): (&[u32], &[u32]),
         tiles: &[u32],
         moved: Option<&Vec<f64>>,
-    ) -> Vec<f64> {
+    ) -> (Vec<f64>, Vec<bool>) {
+        let at = tile_positions(tiles, self.cf);
+        let mut carrying = vec![false; tiles.len()];
+        for &i in a.iter().chain(b) {
+            if let Some(c) = carrying.get_mut(at[self.cf.cluster[i as usize] as usize]) {
+                *c = true;
+            }
+        }
         let Some(m) = self.terms.main.as_ref().filter(|_| e.theta.is_finite()) else {
-            return vec![f64::NAN; tiles.len()];
+            return (vec![f64::NAN; tiles.len()], carrying);
         };
         let ra = ratio_replicates(&m.num, &m.h, a, tiles, self.cf);
         let rb = ratio_replicates(&m.num, &m.h, b, tiles, self.cf);
         // the propensity moves both sides: one shift of their difference
-        (ra.iter().zip(&rb).zip(tiles))
+        let values = (ra.iter().zip(&rb).zip(tiles))
             .map(|((x, y), &c)| x - y + moved.map_or(0.0, |s| s[c as usize]))
-            .collect()
+            .collect();
+        (values, carrying)
     }
 
     /// A subset's estimate from `terms`, or the guard's verdict on it when the
-    /// fit was skipped or the scope has no headline.
+    /// fit was skipped or the scope's competent receivers leave an arm
+    /// thin at the middle competence threshold.
     fn subset(
         &self,
         terms: Option<&OverlapTerms>,
@@ -711,10 +746,7 @@ fn ratio_replicates(
     tiles: &[u32],
     cf: &CrossFit,
 ) -> Vec<f64> {
-    let mut at = vec![usize::MAX; cf.n_clusters()];
-    for (j, &c) in tiles.iter().enumerate() {
-        at[c as usize] = j;
-    }
+    let at = tile_positions(tiles, cf);
     let mut sums = vec![[0.0f64; 2]; tiles.len()];
     let (mut sn, mut sh) = (0.0, 0.0);
     for &i in rows {
@@ -738,6 +770,15 @@ fn ratio_replicates(
         .collect()
 }
 
+/// Each tile's position in `tiles`, `usize::MAX` for a tile not in it.
+fn tile_positions(tiles: &[u32], cf: &CrossFit) -> Vec<usize> {
+    let mut at = vec![usize::MAX; cf.n_clusters()];
+    for (j, &c) in tiles.iter().enumerate() {
+        at[c as usize] = j;
+    }
+    at
+}
+
 /// The most a chunk of scopes' propensity sensitivities holds
 /// ([`ScopeReader::propensity_moves`]).
 const SENSITIVITY_BYTES: usize = 64 << 20;
@@ -751,8 +792,9 @@ struct ScopeJackknife<'a> {
     moved: Option<&'a [Vec<f64>; 5]>,
 }
 
-/// The pooled rows outside a scope, and whether the pooled scope has a
-/// headline, which decides whether their estimate is read.
+/// The pooled rows outside a scope, and whether the pooled scope's
+/// competent receivers fill both arms at the middle competence threshold,
+/// which decides whether their estimate is read.
 struct Rest {
     rows: Vec<u32>,
     open: bool,
@@ -770,16 +812,6 @@ pub(super) fn complement(all: &[u32], inside: &[u32]) -> Vec<u32> {
             !(j < inside.len() && inside[j] == i)
         })
         .collect()
-}
-
-/// Share of the rows `comp` whose overlap weight is below
-/// [`NEAR_DETERMINED_H`]; `comp` is not empty.
-fn near_determined_share(terms: &OverlapTerms, comp: &[u32]) -> f64 {
-    let near = comp
-        .iter()
-        .filter(|&&i| terms.h[i as usize] < NEAR_DETERMINED_H)
-        .count();
-    near as f64 / comp.len() as f64
 }
 
 /// Each analysis combined into one by Rubin's rules,

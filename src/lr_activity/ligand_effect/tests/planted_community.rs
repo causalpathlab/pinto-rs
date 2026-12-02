@@ -63,7 +63,7 @@ fn the_communities_come_largest_first_each_carrying_a_share_of_its_links() {
     let ids: Vec<i64> = all
         .communities
         .iter()
-        .map(|c| c.view.community.link_community)
+        .filter_map(|c| c.link_community())
         .collect();
     assert_eq!(ids, [1, 2, 3], "largest first");
     for c in &all.communities {

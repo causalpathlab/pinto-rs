@@ -16,9 +16,7 @@
 //! tables a run without `--shard` writes, its p-values and co-expression's
 //! local fdr over every pair, recording them in the run's manifest.
 
-use super::baselines::TypeSource;
 use super::null_draws::NullRow;
-use super::output::CelltypeRow;
 use super::reference::hex;
 use super::rows::EffectRow;
 use crate::util::metadata::LraOptions;
@@ -27,7 +25,7 @@ use sha2::Digest;
 use std::path::PathBuf;
 
 /// The shard file's layout; a merge refuses any other.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 /// Shard `index` (0-based) of `count`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,8 +114,8 @@ pub struct TableRecord {
     pub manifest: PathBuf,
     pub from_run: bool,
     pub abf_prior_scale: f64,
-    /// [`super::Settings::options`] with the identity's left-out genes and
-    /// the baselines' type source filled in.
+    /// [`super::Settings::options`] with the identity's left-out genes filled
+    /// in.
     pub options: LraOptions,
     pub reference_record: Option<PathBuf>,
     /// Pairs the full analysis would estimate.
@@ -210,19 +208,15 @@ impl Contents {
 pub struct ShardFile {
     pub header: Header,
     pub record: TableRecord,
-    /// Each of the shard's pairs: its place in the full list, its rows
-    /// before [`super::report::report`], and with `--marginal-baselines`
-    /// its cell-type rows.
+    /// Each of the shard's pairs: its place in the full list, and its table
+    /// lines before [`super::report::report`], every method on each.
     pub pairs: Vec<ShardPair>,
-    /// With `--marginal-baselines`, where the cell types came from.
-    pub celltype_source: Option<TypeSource>,
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct ShardPair {
     pub index: usize,
     pub rows: Vec<EffectRow>,
-    pub celltype: Vec<CelltypeRow>,
     /// With `--null-permutations`, the pair's null rows.
     #[serde(default)]
     pub null: Vec<NullRow>,
@@ -346,12 +340,8 @@ pub fn write(path: &str, file: &Contents) -> anyhow::Result<()> {
 /// What a shard file is of, as a merge of it writes.
 #[cfg(feature = "view")]
 pub enum Kind {
-    /// `pinto lra`, with the cell-type rows (`--marginal-baselines`) or not,
-    /// of the marginal run or of a `--link-community`.
-    Lra {
-        celltype: bool,
-        link_community: Option<i64>,
-    },
+    /// `pinto lra`, of the marginal run or of a `--link-community`.
+    Lra { link_community: Option<i64> },
     /// `pinto lra simulate`, one scenario (`--one`) or the built-in grid.
     Simulate { one: bool },
 }
@@ -363,7 +353,6 @@ pub fn peek(path: &str) -> anyhow::Result<(String, Kind)> {
         Contents::Lra(f) => (
             f.header.run_key,
             Kind::Lra {
-                celltype: f.celltype_source.is_some(),
                 link_community: f.record.options.link_community,
             },
         ),
@@ -441,15 +430,13 @@ pub fn read_set(paths: &[String]) -> anyhow::Result<Vec<Contents>> {
     Ok(files.into_iter().map(|(_, f)| f).collect())
 }
 
-/// Every shard of a `pinto lra` run, put together: the pair rows and
-/// cell-type rows of every pair in pair order.
+/// Every shard of a `pinto lra` run, put together: every pair's table
+/// lines in pair order.
 pub struct Merged {
     pub run_key: String,
     pub record: TableRecord,
     pub count: usize,
     pub rows: Vec<EffectRow>,
-    /// With `--marginal-baselines`, every pair's cell-type rows.
-    pub celltype: Option<Vec<CelltypeRow>>,
     /// With `--null-permutations`, every pair's null rows.
     pub null: Option<Vec<NullRow>>,
 }
@@ -468,7 +455,6 @@ pub fn merge_lra(files: Vec<Contents>) -> anyhow::Result<Merged> {
         .collect::<anyhow::Result<_>>()?;
     let run_key = files[0].header.run_key.clone();
     let record = files[0].record.clone();
-    let source = files[0].celltype_source;
     let mut pairs: Vec<ShardPair> = files.into_iter().flat_map(|f| f.pairs).collect();
     pairs.sort_by_key(|p| p.index);
     anyhow::ensure!(
@@ -482,22 +468,11 @@ pub fn merge_lra(files: Vec<Contents>) -> anyhow::Result<Merged> {
         .options
         .null_permutations
         .map(|_| pairs.iter_mut().flat_map(|p| p.null.drain(..)).collect());
-    let celltype = source.map(|s| {
-        pairs
-            .into_iter()
-            .flat_map(|p| p.celltype)
-            .map(|r| CelltypeRow {
-                labels: s.name(),
-                ..r
-            })
-            .collect()
-    });
     Ok(Merged {
         run_key,
         record,
         count,
         rows,
-        celltype,
         null,
     })
 }

@@ -1,8 +1,9 @@
 use super::*;
 use crate::built_cli as cli;
-use crate::lr_activity::ligand_effect::output::SimRun;
+use crate::lr_activity::ligand_effect::output::{read_pooled_effects, Estimator, SimRun};
 use crate::lr_activity::ligand_effect::simulate::Scenario;
 use crate::lr_activity::lra_outputs;
+use crate::run::lra_table_summary::effects_summary;
 use legume_numeric::matrix::parquet::{write_named_table, Column};
 
 fn lra_args(v: Value) -> LraToolArgs {
@@ -157,6 +158,11 @@ fn run_lra_stratifies_by_link_community_by_default() {
     let plain = tempfile::tempdir().unwrap();
     let without = crate::run::lra_link_communities::run_with_link_communities(plain.path(), false);
     assert!(!made(json!({"run": without})).contains(&by_community));
+    // nor one whose link-community table is gone, as `pinto lra` falls back
+    let moved = tempfile::tempdir().unwrap();
+    let gone = crate::run::lra_link_communities::run_with_link_communities(moved.path(), true);
+    std::fs::remove_file(moved.path().join("run.link_community.parquet")).unwrap();
+    assert!(!made(json!({"run": gone})).contains(&by_community));
     // --marginal-only reaches the command line, and refuses a community
     let a = lra_args(json!({"run": run, "marginal_only": true}));
     let argv = lra_argv(&a, LraMethod::ContactEffect, Some(&run), "/p/out");
@@ -166,6 +172,26 @@ fn run_lra_stratifies_by_link_community_by_default() {
     let argv = lra_argv(&both, LraMethod::ContactEffect, Some(&run), "o");
     let said = checked_lra(&cli(), &argv).unwrap_err().to_string();
     assert!(said.contains("--marginal-only"), "{said}");
+}
+
+/// A full run removes an earlier run's collected tables, so an out holding
+/// them is refused like one holding its outputs, though it does not write
+/// them; a call of one scope removes none.
+#[test]
+fn a_full_run_guards_the_collected_tables_it_removes() {
+    use crate::lr_activity::ligand_effect::stratified::collected_table_paths;
+    let collected = collected_table_paths("o").map(PathBuf::from);
+    let full = lra_args(json!({"run": "r", "marginal_only": true}));
+    let (written, guarded) = (
+        full.outputs(LraMethod::ContactEffect, "o"),
+        full.outputs_and_removed(LraMethod::ContactEffect, "o"),
+    );
+    for p in &collected {
+        assert!(!written.contains(p) && guarded.contains(p), "{p:?}");
+    }
+    let one = lra_args(json!({"run": "r", "only": ["LIGA1"]}));
+    let guarded = one.outputs_and_removed(LraMethod::ContactEffect, "o");
+    assert!(collected.iter().all(|p| !guarded.contains(p)));
 }
 
 #[test]
@@ -414,54 +440,17 @@ fn run_lra_reads_data_files_and_passes_the_rest_of_the_flags() {
     checked(&cli(), &argv).unwrap();
 }
 
-/// `marginal_baselines` and `marginal_permutations` reach `pinto lra` as
-/// its flags, which it takes, and the per-type-pair table is among what the
-/// run writes; without them neither flag nor table.
+/// The removed `marginal_baselines` and `marginal_permutations` are refused
+/// by name: every table line carries the field methods without asking.
 #[test]
-fn run_lra_passes_the_marginal_baselines() {
-    let a = lra_args(json!({
-        "run": "r",
-        "marginal_baselines": true,
-        "marginal_permutations": 500,
-    }));
-    let argv = lra_argv(&a, LraMethod::ContactEffect, Some("r.pinto.json"), "o");
-    let tail = &argv[argv.len() - 2..];
-    assert_eq!(
-        tail,
-        ["--marginal-baselines", "--marginal-permutations=500"]
-    );
-    checked(&cli(), &argv).unwrap();
-    let made = a.outputs(LraMethod::ContactEffect, "o");
-    assert_eq!(made.last().unwrap(), Path::new("o.lra.celltype.parquet"));
-    let bare = lra_args(json!({"run": "r"}));
-    let argv = lra_argv(&bare, LraMethod::ContactEffect, Some("r.pinto.json"), "o");
-    assert!(
-        !argv.iter().any(|w| w.starts_with("--marginal")),
-        "{argv:?}"
-    );
-    // Permutations without the baselines are not passed on (run_lra
-    // refuses them, as pinto lra does).
-    let alone = lra_args(json!({"run": "r", "marginal_permutations": 500}));
-    let argv = lra_argv(&alone, LraMethod::ContactEffect, Some("r.pinto.json"), "o");
-    assert!(
-        !argv.iter().any(|w| w.starts_with("--marginal")),
-        "{argv:?}"
-    );
-    assert_eq!(
-        bare.outputs(LraMethod::ContactEffect, "o"),
-        lra_outputs(LraMethod::ContactEffect, "o", &[])
-    );
-    // A subset's table sits beside the subset.
-    let only = lra_args(json!({"run": "r", "only": ["L1"], "marginal_baselines": true}));
-    let made = only.outputs(LraMethod::ContactEffect, "o");
-    let table = made[0].to_string_lossy().into_owned();
-    assert_eq!(
-        made.last().unwrap().to_string_lossy(),
-        format!(
-            "{}.celltype.parquet",
-            table.strip_suffix(".parquet").unwrap()
-        )
-    );
+fn run_lra_refuses_the_removed_marginal_baselines() {
+    for removed in ["marginal_baselines", "marginal_permutations"] {
+        let e = crate::mcp::parse::<LraToolArgs>(json!({"run": "r", removed: true}))
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(e.contains(removed), "{removed}: {e}");
+    }
 }
 
 // * Reading finished tables
@@ -530,7 +519,6 @@ fn a_finished_table_answers_only_the_options_that_made_it() {
         (json!({"species": "mouse"}), "species"),
         (json!({"region": "regions.tsv"}), "region"),
         (json!({"seed": 3}), "seed"),
-        (json!({"marginal_baselines": true}), "marginal_baselines"),
     ] {
         let e = made_as(extra.clone()).unwrap_err().to_string();
         assert!(
@@ -551,37 +539,6 @@ fn a_finished_table_answers_only_the_options_that_made_it() {
     let elsewhere = lra_outputs(LraMethod::ContactEffect, "elsewhere", &[]);
     let a = lra_args(json!({"run": run, "species": "mouse"}));
     assert!(!made_as_asked(&a, LraMethod::ContactEffect, Path::new(&run), &elsewhere).unwrap());
-}
-
-/// A table made with the baselines answers a call asking for them, with
-/// their permutations, and none other.
-#[test]
-fn a_table_with_the_baselines_answers_a_call_for_them() {
-    let dir = tempfile::tempdir().unwrap();
-    let (run, made) = recorded_run(
-        dir.path(),
-        LraOptions {
-            marginal_baselines: Some("cell-types".into()),
-            marginal_permutations: Some(crate::lr_activity::ligand_effect::PERMUTATIONS),
-            ..LraOptions::default()
-        },
-    );
-    let made_as = |v: Value| {
-        made_as_asked(
-            &lra_args(v),
-            LraMethod::ContactEffect,
-            Path::new(&run),
-            &made,
-        )
-    };
-    assert!(made_as(json!({"run": run, "marginal_baselines": true})).unwrap());
-    for v in [
-        json!({"run": run}),
-        json!({"run": run, "marginal_baselines": true, "marginal_permutations": 500}),
-    ] {
-        let e = made_as(v.clone()).unwrap_err().to_string();
-        assert!(e.contains("marginal"), "{v}: {e}");
-    }
 }
 
 /// The power check a reply suggests reads the pairs and programs the
@@ -669,10 +626,9 @@ fn write_effects(path: &str) {
     let receptor = s(&["RECE1", "RECG1", "RECH1", "RECE1"]);
     let effect = [0.3f32, 0.01, f32::NAN, 0.4];
     let p = [3.21e-5f32, 0.4, f32::NAN, 1e-4];
-    let pct = [35.0f32, 1.0, f32::NAN, 49.0];
     let lo = [20.0f32, -5.0, f32::NAN, 10.0];
     let hi = [51.0f32, 7.0, f32::NAN, 90.0];
-    // the outcome regression, the headline: the same, its interval as log rate ratios
+    // the intervals as percent changes, written as log rate ratios
     let log = |v: [f32; 4]| v.map(|x| (1.0 + x / 100.0).ln());
     let (log_lo, log_hi) = (log(lo), log(hi));
     let names = s(&["0", "1", "2", "3"]);
@@ -696,9 +652,8 @@ fn write_effects(path: &str) {
             ("n_exposed".into(), Column::F32(&zero)),
             ("effect_dr".into(), Column::F32(&effect)),
             ("effect_dr_p".into(), Column::F32(&p)),
-            ("effect_dr_pct".into(), Column::F32(&pct)),
-            ("effect_dr_pct_lo".into(), Column::F32(&lo)),
-            ("effect_dr_pct_hi".into(), Column::F32(&hi)),
+            ("effect_dr_lo".into(), Column::F32(&log_lo)),
+            ("effect_dr_hi".into(), Column::F32(&log_hi)),
             ("effect_outcome".into(), Column::F32(&effect)),
             ("effect_outcome_se".into(), Column::F32(&zero)),
             ("effect_outcome_p".into(), Column::F32(&p)),
@@ -719,10 +674,14 @@ fn the_lra_reply_counts_pairs_and_ranks_them_by_p() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("o.lra.parquet");
     write_effects(path.to_str().unwrap());
-    let rows = read_pooled_effects(path.to_str().unwrap()).unwrap();
+    let rows = read_pooled_effects(path.to_str().unwrap(), Estimator::default()).unwrap();
     assert_eq!(rows.len(), 3, "pooled rows only");
-    let v = effects_summary(&rows);
+    let v = effects_summary(&rows, Estimator::default());
     assert_eq!(v["pairs"], 3);
+    assert_eq!(
+        v["estimate"], "effect_outcome",
+        "the reply names what it reads"
+    );
     assert_eq!(v["estimable"], 2);
     // The estimable pairs, smallest p first.
     let top = v["top"].as_array().unwrap();

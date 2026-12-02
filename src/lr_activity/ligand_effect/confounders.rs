@@ -19,11 +19,30 @@
 //! a smooth at contact scale would absorb the exposure itself. Composition,
 //! identity and depth vary at the fine scale, so they are measured
 //! directly instead. Sections do not share a coordinate frame, so each has
-//! smooth columns of its own, and the sections split the frequencies of one
-//! ([`freq_per_section`]) so the matrix does not widen with them. Link
-//! communities are deliberately absent: they are built from expression that
-//! includes the ligand and the targets, so conditioning on them could open a
-//! collider path.
+//! smooth columns of its own: the sections split one set of `n_freq`
+//! frequencies per scale, with at least [`MIN_SECTION_FREQ`] each
+//! ([`freq_per_section`]), so the smooth block stays at `n_freq` columns per
+//! scale up to `n_freq / MIN_SECTION_FREQ` sections and then grows by
+//! `MIN_SECTION_FREQ` columns per section and scale.
+//!
+//! Each section's smooth at a length scale `ℓ` is a random Fourier basis of
+//! that fixed rank ([`fourier_features`]), not a field of known resolution:
+//! its resolution falls as the section's area over `ℓ²` grows and as the
+//! sections grow in number. A section 500 contact lengths across holds
+//! about 3,900 patches of side `ℓ` = 8 against 16 to 64 columns, so a
+//! regional confounder that varies over a few `ℓ` there is only partly
+//! absorbed, and what is left biases every estimate as confounding does,
+//! the full design's too. `pinto lra simulate` with `--set
+//! confounder=bumps` (not `fourier`, which shares this basis) and
+//! `confound_scale` near the smooth's scales measures how much on a given
+//! tissue.
+//!
+//! Link communities are deliberately absent from the shared adjustment: they
+//! are built from expression that can include the ligand, the receptor and
+//! the targets, so conditioning on them could open a collider path. A
+//! link-community stratum (`--link-community`, or the default stratified
+//! run) still selects its receivers and its exposure links by that
+//! membership, which is that conditioning ([`super::link_community_scope`]).
 //!
 //! The identity projection is computed with ligand, receptor and target
 //! genes weighted out, so a receiver's identity is not partly its outcome.
@@ -46,6 +65,9 @@ use rand_distr::{Distribution, StandardNormal, Uniform};
 /// length `scale × unit[section]`: `√2 cos(ω·s / ℓ + b)`, with `ω` standard
 /// normal and `b` uniform on `[0, 2π)`. A feature runs over every section,
 /// scaled by each section's unit; [`build`] keeps it within one at a time.
+/// `n_freq` features are a rank-`n_freq` random approximation, whatever the
+/// section's extent: they follow a field over a section a few `ℓ` across
+/// closely and one over a section many `ℓ` across coarsely.
 pub fn fourier_features(
     coords: &[(f32, f32)],
     section: &[u32],
@@ -84,8 +106,13 @@ pub fn fourier_features(
 const MIN_SECTION_FREQ: usize = 16;
 
 /// Frequencies of each section's smooth field at one scale: `n_freq` split
-/// across the sections, so the columns stay near `n_freq` per scale, and at
-/// least [`MIN_SECTION_FREQ`] (or `n_freq`, if smaller) each.
+/// across the sections, at least [`MIN_SECTION_FREQ`] (or `n_freq`, if
+/// smaller) each. The smooth block thus holds `n_freq` columns per scale up
+/// to `n_freq / MIN_SECTION_FREQ` sections, and `MIN_SECTION_FREQ` per
+/// section beyond (20 sections at the defaults: 320 columns per scale, not
+/// 64). Not capped: fewer than [`MIN_SECTION_FREQ`] would give each section
+/// too coarse a field to adjust for. Each section's field is the coarser for
+/// it, its rank fixed whatever its extent ([`fourier_features`]).
 pub fn freq_per_section(n_freq: usize, n_sections: usize) -> usize {
     (n_freq / n_sections.max(1))
         .max(MIN_SECTION_FREQ)

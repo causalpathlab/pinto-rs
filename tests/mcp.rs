@@ -708,18 +708,12 @@ fn an_agent_sets_up_a_ligand_receptor_analysis() {
             "{tool}: {msg}"
         );
     }
-    // Permutations of baselines not asked for, or with a co-expression
-    // method, are refused before anything runs.
-    let msg = c.fails(
-        "run_lra",
-        json!({"run": run, "out": "y", "marginal_permutations": 500}),
-    );
-    assert!(msg.contains("marginal_baselines"), "{msg}");
-    let msg = c.fails(
-        "run_lra",
-        json!({"run": run, "out": "y", "method": "coexpression-test", "marginal_baselines": true}),
-    );
-    assert!(msg.contains("--marginal-baselines applies to"), "{msg}");
+    // The removed baselines flags are refused by name before anything runs:
+    // every table line carries the field methods without them.
+    for removed in ["marginal_baselines", "marginal_permutations"] {
+        let msg = c.fails("run_lra", json!({"run": run, "out": "y", removed: true}));
+        assert!(msg.contains(removed), "{msg}");
+    }
     assert!(!dir.path().join("y.lr_activity.parquet").exists());
 }
 

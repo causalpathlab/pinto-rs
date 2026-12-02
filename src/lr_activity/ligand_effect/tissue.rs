@@ -9,15 +9,18 @@
 //! (receiver and neighbour identity, and when cell types are given the
 //! receiver's type and the share of each type among its neighbours, and
 //! when regions are given the receiver's region within its section); the
-//! full design adds depth. Each is a column prefix of the one standardized
-//! matrix and owns only its small per-fold Grams.
+//! full design adds depth and contact count (the confounder groups after
+//! identity, in the order [`confounders::build`] lays them out). Each is a
+//! column prefix of the one standardized matrix and owns only its small
+//! per-fold Grams.
 
 use super::confounders::{self, ConfounderInputs, Group};
 use super::contacts::{median_contact_length, Contacts};
-use super::crossfit::{CrossFit, Design, DesignPrefix};
+use super::crossfit::{CrossFit, Design, DesignPrefix, MIN_TILES_PER_FOLD};
 use super::folds::spatial_folds;
 use super::link_community_scope::{
-    community_scope, restrict_folds_to_community, CommunityScope, LinkCommunityInputs,
+    community_scope, restrict_folds_to_community, warn_of_few_tiles, CommunityScope,
+    LinkCommunityInputs, StratumKind,
 };
 use super::receivers::{receiver_contacts, size_factors};
 use super::INTERNALS;
@@ -39,6 +42,10 @@ pub enum Scope {
     CellType(u32),
     Region(u32),
 }
+
+/// Each scope with its row label, pooled first, as [`Tissue::scopes`] holds
+/// them.
+pub type LabelledScopes = Vec<(Box<str>, Scope)>;
 
 /// Settings that shape the tissue, shared by estimation and simulation.
 #[derive(Clone, Debug)]
@@ -84,27 +91,28 @@ pub struct Tissue {
     pub steps: Vec<AdjustmentStep>,
     /// Depth over the median depth.
     pub size_factor: Vec<f64>,
-    /// Identity bin of each row, for competence.
+    /// Identity bin of each row ([`identity_bins`]), which receptor
+    /// competence is read from ([`super::contacts::competence`]).
     pub identity_bin: Vec<usize>,
     /// Cell-type code of each row, when given ([`TissueInputs::cell_type`]).
     pub cell_type: Option<Vec<u32>>,
     /// Name of each cell-type code. Empty unless set after [`Tissue::build`]
     /// ([`Tissue::with_cell_type_names`]); with names, every pair also gets
-    /// one row per receiver cell type (`section` = `type:<name>`).
+    /// one row per receiver cell type (`section` = `type:<name>`), never for
+    /// [`UNASSIGNED`], which is no type.
     pub cell_type_names: Vec<Box<str>>,
-    /// With named cell types, one indicator per receiver type but the
-    /// largest: the outcome model's effect modifiers beside competence, so
-    /// its effect `m₁ − m₀` is each type's own and a `type:` row's outcome
-    /// regression reads that type's effect, not the pooled one
-    /// ([`cell_type_modifiers`]). Empty without named types.
+    /// With named cell types, one indicator per type among the fitted
+    /// receivers but their most common: the outcome model's effect
+    /// modifiers beside competence, so its effect `m₁ − m₀` is each type's
+    /// own and a `type:` row's outcome regression reads that type's effect,
+    /// not the pooled one ([`cell_type_modifiers`]). Unlabelled receivers
+    /// ([`UNASSIGNED`]) are a level of their own here, so they never pool
+    /// into a named type's effect. Empty without named types.
     pub type_modifiers: Vec<Vec<f64>>,
     /// Where each pair's estimands are summed, with their row labels
     /// ([`Tissue::scopes`]), pooled first, and each scope's rows.
     pub scopes: Vec<(Box<str>, Scope)>,
     pub scope_rows: Vec<Vec<u32>>,
-    /// Each row's dominant-neighbour identity bin
-    /// ([`dominant_neighbour_bin`]).
-    pub neighbour_bin: Vec<usize>,
     /// Region code of each row and the regions' names, when given
     /// ([`TissueInputs::region`]); every pair then gets one row per named
     /// region (`section` = `region:<name>`).
@@ -123,9 +131,8 @@ pub struct FitParts {
     pub steps: Vec<AdjustmentStep>,
     pub scopes: Vec<(Box<str>, Scope)>,
     pub scope_rows: Vec<Vec<u32>>,
-    /// The outcome model's per-type effect modifiers
-    /// ([`Tissue::type_modifiers`]) that vary among these receivers: none
-    /// within one receiving type, where each would be constant.
+    /// The outcome model's per-type effect modifiers over these receivers
+    /// ([`cell_type_modifiers`]): none within one receiving type.
     pub type_modifiers: Vec<Vec<f64>>,
 }
 
@@ -240,17 +247,14 @@ impl Tissue {
         // tiles until every fold gets at least `MIN_TILES_PER_FOLD`, down to
         // `MIN_TILE` contact lengths; below that the tiles stop separating
         // neighbourhoods and the variance clusters stop meaning anything.
-        const MIN_TILES_PER_FOLD: usize = 8;
+        // Decided on the whole tissue, so every stratum read from it shares
+        // its tiles and can hold fewer in a fold ([`warn_of_few_tiles`]).
         const MIN_TILE: f64 = super::MIN_TILE_WIDTH;
         let mut tile = opts.tile;
         let cf = loop {
             let side: Vec<f64> = unit.iter().map(|u| u * tile).collect();
             let cf = spatial_folds(&coords, &section, &side, opts.folds, opts.seed);
-            let mut tiles_in = vec![HashSet::<u32>::default(); opts.folds];
-            for (&f, &c) in cf.fold.iter().zip(&cf.cluster) {
-                tiles_in[f as usize].insert(c);
-            }
-            if tiles_in.iter().all(|t| t.len() >= MIN_TILES_PER_FOLD) {
+            if cf.fewest_tiles_per_fold() >= MIN_TILES_PER_FOLD {
                 break cf;
             }
             anyhow::ensure!(
@@ -276,10 +280,14 @@ impl Tissue {
         let community = inp
             .link_community
             .as_ref()
-            .map(|lc| community_scope(lc, &row_of, cell.len()))
+            .map(|lc| community_scope(lc, &row_of, &contacts))
             .transpose()?;
         let cf = match &community {
-            Some(c) => restrict_folds_to_community(&cf, c)?,
+            Some(c) => {
+                let restricted = restrict_folds_to_community(&cf, c)?;
+                warn_of_few_tiles(&restricted, c);
+                restricted
+            }
             None => cf,
         };
 
@@ -340,7 +348,6 @@ impl Tissue {
             design.p()
         );
 
-        let neighbour_bin = dominant_neighbour_bin(&contacts, &identity_bin);
         let mut tissue = Self {
             cell,
             coords,
@@ -359,7 +366,6 @@ impl Tissue {
             type_modifiers: Vec::new(),
             scopes: Vec::new(),
             scope_rows: Vec::new(),
-            neighbour_bin,
             region,
             community,
         };
@@ -369,7 +375,10 @@ impl Tissue {
 
     /// The scopes of every pair with their row labels: pooled, each section
     /// when there are several, each receiver cell type when types are
-    /// named, and each named region; and each scope's rows.
+    /// named (never [`UNASSIGNED`], which is no type: its cells count in
+    /// every pooled, section and region row), and each named region (never
+    /// [`UNASSIGNED`] either); and each scope's rows, as reported
+    /// ([`reported_scopes`]), under a stratum among its receivers alone.
     fn set_scopes(&mut self) {
         let mut out: Vec<(Box<str>, Scope)> = vec![(ALL_SECTIONS.into(), Scope::All)];
         if self.section_names.len() > 1 {
@@ -383,43 +392,44 @@ impl Tissue {
                 &self.cell_type_names,
                 "type",
                 Scope::CellType,
-                false,
             ));
         }
         if let Some((codes, names)) = &self.region {
-            out.extend(labelled_scopes(codes, names, "region", Scope::Region, true));
+            out.extend(labelled_scopes(codes, names, "region", Scope::Region));
         }
         let scopes: Vec<Scope> = out.iter().map(|(_, s)| *s).collect();
-        self.scope_rows = scope_rows(
+        let rows = scope_rows(
             &scopes,
             &self.section,
             self.cell_type.as_deref(),
             self.region.as_ref().map(|(r, _)| r.as_slice()),
         );
-        self.scopes = out;
-        // `--link-community`: every scope over the community's receivers only;
-        // a scope none of them is in has nothing to report and is dropped
-        if let Some(community) = &self.community {
-            for rows in &mut self.scope_rows {
-                rows.retain(|&row| community.in_community[row as usize]);
-            }
-            let mut kept = self.scope_rows.iter().map(|rows| !rows.is_empty());
-            self.scopes.retain(|_| kept.next().unwrap_or(false));
-            self.scope_rows.retain(|rows| !rows.is_empty());
+        (self.scopes, self.scope_rows) = reported_scopes(&out, &rows, self.community.as_ref());
+    }
+
+    /// The outcome model's per-type effect modifiers over the receivers
+    /// `fitted` ([`cell_type_modifiers`]); none without named cell types.
+    fn type_modifiers_over(&self, fitted: &[u32]) -> Vec<Vec<f64>> {
+        match (&self.cell_type, self.cell_type_names.is_empty()) {
+            (Some(codes), false) => cell_type_modifiers(codes, fitted),
+            _ => Vec::new(),
         }
     }
 
-    /// The tissue's folds, design and scopes under link community
-    /// `community`, as [`Tissue::build`] with it would make them from the same
-    /// inputs: the rows outside it out of every fold (the design's Grams on
-    /// those folds, its matrix shared) and of every scope. The tissue itself
-    /// is left whole, so runs reading it at once can each read the community
-    /// too; nothing is read again.
+    /// The tissue's folds, design, scopes and per-type effect modifiers under
+    /// the stratum `community` (a link community or a cell-type stratum), as
+    /// [`Tissue::build`] with it would make them from the same inputs: the
+    /// rows outside it out of every fold (the design's Grams on those folds,
+    /// its matrix shared) and of every scope ([`reported_scopes`]), the
+    /// modifiers those of its receivers. The tissue itself is left whole, so
+    /// runs reading it at once can each read the stratum too; nothing is read
+    /// again.
     pub fn community_view(&self, community: CommunityScope) -> anyhow::Result<CommunityView> {
         anyhow::ensure!(
             self.community.is_none(),
-            "the tissue is under link community {} already",
-            community.link_community
+            "{}: the tissue is under {} already",
+            community.name,
+            self.community.as_ref().map_or("", |c| c.name.as_str())
         );
         let cf = restrict_folds_to_community(&self.cf, &community)?;
         let design = self.design.with_folds(&cf);
@@ -431,27 +441,9 @@ impl Tissue {
                 design: design.prefix(s.design.p()),
             })
             .collect();
-        // every scope over the community's receivers only; a scope none of
-        // them is in has nothing to report and is dropped
-        let (scopes, scope_rows) = self
-            .scopes
-            .iter()
-            .zip(&self.scope_rows)
-            .map(|(scope, rows)| {
-                let inside = rows
-                    .iter()
-                    .copied()
-                    .filter(|&row| community.in_community[row as usize])
-                    .collect::<Vec<u32>>();
-                (scope.clone(), inside)
-            })
-            .filter(|(_, rows)| !rows.is_empty())
-            .unzip();
-        let varies = |m: &&Vec<f64>| {
-            let mut seen = community.receiver_rows.iter().map(|&i| m[i as usize]);
-            seen.next().is_some_and(|first| seen.any(|v| v != first))
-        };
-        let type_modifiers = self.type_modifiers.iter().filter(varies).cloned().collect();
+        let (scopes, scope_rows) =
+            reported_scopes(&self.scopes, &self.scope_rows, Some(&community));
+        let type_modifiers = self.type_modifiers_over(&community.receiver_rows);
         Ok(CommunityView {
             community,
             parts: FitParts {
@@ -523,10 +515,16 @@ impl Tissue {
     /// The rows of region `code`'s scope; an error when it has none (no
     /// `--region`, or the region has no named row).
     pub fn region_rows(&self, code: u32) -> anyhow::Result<&[u32]> {
+        self.region_scope(code).map(|(_, rows)| rows)
+    }
+
+    /// Region `code`'s line label (`region:<name>`) and its scope's rows;
+    /// an error when it has none ([`Self::region_rows`]).
+    pub fn region_scope(&self, code: u32) -> anyhow::Result<(&str, &[u32])> {
         self.scopes
             .iter()
             .position(|(_, s)| *s == Scope::Region(code))
-            .map(|k| self.scope_rows[k].as_slice())
+            .map(|k| (&*self.scopes[k].0, self.scope_rows[k].as_slice()))
             .ok_or_else(|| anyhow::anyhow!("region code {code} has no row in this tissue"))
     }
 
@@ -540,12 +538,18 @@ impl Tissue {
     }
 
     /// Name the cell-type codes given in [`TissueInputs::cell_type`]
-    /// (`names[code]`), which turns on the per-type rows. Ignored without
-    /// cell types.
+    /// (`names[code]`), which turns on the per-type rows and the per-type
+    /// effect modifiers over the receivers fitted: every row, or under
+    /// `--link-community` the community's receivers, as
+    /// [`Tissue::community_view`] makes them. Ignored without cell types.
     pub fn with_cell_type_names(mut self, names: Vec<Box<str>>) -> Self {
-        if let Some(codes) = &self.cell_type {
-            self.type_modifiers = cell_type_modifiers(codes);
+        if self.cell_type.is_some() {
             self.cell_type_names = names;
+            let fitted: Vec<u32> = match &self.community {
+                Some(community) => community.receiver_rows.clone(),
+                None => (0..self.n() as u32).collect(),
+            };
+            self.type_modifiers = self.type_modifiers_over(&fitted);
             self.set_scopes();
         }
         self
@@ -601,15 +605,45 @@ pub fn section_label(name: &str) -> Box<str> {
     }
 }
 
+/// The scopes a pair reports of `scopes` (with their rows `scope_rows`)
+/// under `stratum` (`None`: the whole tissue): each over the stratum's
+/// receivers, a scope none of them is in dropped (it has nothing to
+/// report). Within a cell-type stratum, whose receivers are all of one type
+/// and whose own type pair every line's field methods test, a `type:` scope
+/// could only repeat the pooled line, so none is reported.
+fn reported_scopes(
+    scopes: &[(Box<str>, Scope)],
+    scope_rows: &[Vec<u32>],
+    stratum: Option<&CommunityScope>,
+) -> (LabelledScopes, Vec<Vec<u32>>) {
+    let one_receiving_type = stratum.is_some_and(|s| matches!(s.kind, StratumKind::CellTypes(_)));
+    scopes
+        .iter()
+        .zip(scope_rows)
+        .filter(|((_, scope), _)| !(one_receiving_type && matches!(scope, Scope::CellType(_))))
+        .map(|(scope, rows)| {
+            let inside: Vec<u32> = match stratum {
+                Some(s) => rows
+                    .iter()
+                    .copied()
+                    .filter(|&r| s.in_community[r as usize])
+                    .collect(),
+                None => rows.clone(),
+            };
+            (scope.clone(), inside)
+        })
+        .filter(|(_, rows)| !rows.is_empty())
+        .unzip()
+}
+
 /// One row per label present in `codes`, ascending by code: `prefix:name`
-/// with its scope, a code without a name read as its number, and the
-/// [`UNASSIGNED`] label left out when `skip_unassigned`.
+/// with its scope, a code without a name read as its number, the
+/// [`UNASSIGNED`] label (cells with none) left out.
 fn labelled_scopes(
     codes: &[u32],
     names: &[Box<str>],
     prefix: &str,
     scope: fn(u32) -> Scope,
-    skip_unassigned: bool,
 ) -> Vec<(Box<str>, Scope)> {
     let mut present = codes.to_vec();
     present.sort_unstable();
@@ -620,20 +654,24 @@ fn labelled_scopes(
             let name = names
                 .get(c as usize)
                 .map_or_else(|| c.to_string(), |n| n.to_string());
-            (!skip_unassigned || name != UNASSIGNED)
-                .then(|| (format!("{prefix}:{name}").into(), scope(c)))
+            (name != UNASSIGNED).then(|| (format!("{prefix}:{name}").into(), scope(c)))
         })
         .collect()
 }
 
-/// One indicator per cell type among `codes` but the most common (the
-/// reference, its effect the outcome model's own `T` term; ties to the
-/// smaller code), in code order: the outcome model's per-type effect
-/// modifiers. None with fewer than two types.
-pub fn cell_type_modifiers(codes: &[u32]) -> Vec<Vec<f64>> {
+/// The outcome model's per-type effect modifiers over the receivers
+/// `fitted` (rows of `codes`, each row's cell-type code): one indicator per
+/// type among them but their most common (the reference, its effect the
+/// outcome model's own `T` term; ties to the smaller code), in code order,
+/// each written over every row. Built from the fitted receivers alone, so a
+/// type none of them has gets no column and the reference is one they have:
+/// no indicator is constant on the rows fitted, and none is the sum of the
+/// others. None with fewer than two types among them. `--link-community K`
+/// and the stratified run's community K fit the same modifiers so.
+pub fn cell_type_modifiers(codes: &[u32], fitted: &[u32]) -> Vec<Vec<f64>> {
     let mut count: std::collections::BTreeMap<u32, usize> = Default::default();
-    for &c in codes {
-        *count.entry(c).or_default() += 1;
+    for &row in fitted {
+        *count.entry(codes[row as usize]).or_default() += 1;
     }
     let reference = count
         .iter()
@@ -673,26 +711,6 @@ pub fn scope_rows(
         }
     }
     out
-}
-
-/// Each row's dominant-neighbour identity bin: the most common bin among
-/// its contacts, ties to the smaller bin; `usize::MAX` without contacts.
-fn dominant_neighbour_bin(contacts: &Contacts, identity_bin: &[usize]) -> Vec<usize> {
-    contacts
-        .adj
-        .par_iter()
-        .map(|adj| {
-            let mut b: Vec<usize> = adj.iter().map(|&j| identity_bin[j as usize]).collect();
-            b.sort_unstable();
-            let (mut best, mut best_len) = (usize::MAX, 0usize);
-            for run in b.chunk_by(|x, y| x == y) {
-                if run.len() > best_len {
-                    (best, best_len) = (run[0], run.len());
-                }
-            }
-            best
-        })
-        .collect()
 }
 
 /// The receivers' identity projection and its bins (`identity_bits` of

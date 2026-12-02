@@ -1,9 +1,7 @@
 //! One simulated run's result, and the methods compared across runs.
 
 use super::scenario::Scenario;
-use crate::lr_activity::ligand_effect::baselines::Baselines;
 use crate::lr_activity::ligand_effect::inference::Estimate;
-use crate::lr_activity::ligand_effect::jackknife::Jackknife;
 use crate::lr_activity::ligand_effect::rows::EffectRow;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -14,18 +12,14 @@ pub struct SimRow {
     /// Share of competent receivers whose seen exposure is not their true
     /// exposure.
     pub misclassified: f64,
-    /// The co-expression baselines on the seen ligand and the receptor.
-    pub baselines: Baselines,
-    /// Wall time of the whole run and of its baselines, in seconds.
+    /// Wall time of the whole run, in seconds.
     pub seconds: f64,
-    pub baseline_seconds: f64,
-    /// The estimate read on the planted region's row, when the effect was
-    /// planted in one ([`Scenario::region`]).
-    pub region: Option<RegionRead>,
     /// The run read on each stratum, as stratified `lra` reads it: the whole
     /// tissue first (the pooled row as regular `lra` writes it, with its
-    /// truths; every pooled estimate is read from it), then under an effect
-    /// planted in groups each link community the run has
+    /// truths; every pooled estimate is read from it), then the planted
+    /// region's row when the effect was planted in one ([`Scenario::region`];
+    /// its `region:<name>` row as regular `lra --region` writes it, with the
+    /// region's truths), then each link community the run reads
     /// ([`super::SimCommunities`]) and each receiver cell type it names
     /// ([`super::SimCellTypes`]).
     pub strata: Vec<StratumRead>,
@@ -39,65 +33,60 @@ pub struct SimRow {
     pub field_sha256: Option<Box<str>>,
 }
 
-/// The estimate and its truths on one region's row: the same
-/// fit as the pooled row, summed over the region's receivers.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
-pub struct RegionRead {
-    pub truth: f64,
-    pub truth_exposed: f64,
-    pub estimate: Estimate,
-    /// The region's effect minus the rest's
-    /// ([`crate::lr_activity::ligand_effect::effects::ScopeEffects::versus_rest`]);
-    /// with the effect planted in the region alone, its truth is the region's.
-    pub versus_rest: Estimate,
-    /// The jackknife ratios the region row's SEs were widened by.
-    pub jackknife: Jackknife,
-}
-
 /// A run read on one stratum, against the truths of its own arms, as
-/// stratified `lra` fits it: the whole tissue, a link community as `--link-community K` reads
-/// it (its exposure through K's links, its receivers alone fitted), or a
-/// receiver cell type within its stratum (its cells with a contact alone
-/// fitted, their exposure through every contact). Every run with an effect
-/// planted in groups is read on both kinds the input has, whichever kind
-/// the effect was planted in.
+/// stratified `lra` fits it: the whole tissue; the planted region, its row
+/// of the pooled fit summed over the region's receivers, as `lra --region`
+/// reads a region; a link community as `--link-community K` reads it (its
+/// exposure through K's links, its receivers alone fitted); or a receiver
+/// cell type within its stratum (its cells with a contact alone fitted,
+/// their exposure through every contact). Every run with an effect planted
+/// in groups is read on both kinds the input has, whichever kind the effect
+/// was planted in.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct StratumRead {
-    /// Which stratum: the whole tissue, a link community or a cell type.
-    pub stratum: Stratum,
+    /// Which stratum: the whole tissue, the planted region, a link
+    /// community or a cell type.
+    pub stratum: StratumKey,
     /// The planted effect's sign in it: +1 or −1 where the effect was
     /// planted in it (`--effect-sign-mix`), 0 where not, among the groups of
     /// the kind it was planted in; 0 for every group of the other kind. On
     /// the whole tissue, a planted pair's pooled truth's sign (1 where that
-    /// truth is 0 or undefined), and 0 for a null pair.
+    /// truth is 0 or undefined); on the planted region, +1 (a region's
+    /// effect is planted raising the response); 0 on both for a null pair.
     pub sign: f64,
     pub truth: f64,
     pub truth_exposed: f64,
     /// The share of its competent receivers that truly respond to the
     /// planted effect, whichever kind of group it was planted in: 0 for a
-    /// group the effect never reaches.
+    /// stratum the effect never reaches, and for every stratum of a null
+    /// run (no effect drawn, so no receiver responds to one).
     pub reached_share: f64,
     /// The row regular stratified `lra` writes for the stratum
     /// ([`crate::lr_activity::ligand_effect::estimate::stratum_row`]): every
-    /// estimator and baseline it reports, its p-values filled when the
-    /// table is written.
+    /// method it reports (lra's estimators, the sensitivity fits on the
+    /// whole tissue, the field methods) and its tile-jackknife record, its
+    /// local fdr filled when the table is written.
     pub row: EffectRow,
 }
 
 /// A stratum a run is read on, as stratified `lra` keys it.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stratum {
+pub enum StratumKey {
     Whole,
+    /// The region the effect was planted in, by its code
+    /// ([`Scenario::region`]).
+    PlantedRegion(u32),
     LinkCommunity(i64),
     /// A receiver cell type, by its code.
     CellType(i64),
 }
 
-impl Stratum {
-    /// The kind of group it is; `None` for the whole tissue.
+impl StratumKey {
+    /// The kind of group it is; `None` for the whole tissue and the planted
+    /// region, which are read on their own lines, not pooled by role.
     pub fn kind(self) -> Option<GroupKind> {
         match self {
-            Self::Whole => None,
+            Self::Whole | Self::PlantedRegion(_) => None,
             Self::LinkCommunity(_) => Some(GroupKind::LinkCommunity),
             Self::CellType(_) => Some(GroupKind::CellType),
         }
@@ -234,8 +223,16 @@ impl SimRow {
     pub fn whole(&self) -> &StratumRead {
         self.strata
             .iter()
-            .find(|s| s.stratum == Stratum::Whole)
+            .find(|s| s.stratum == StratumKey::Whole)
             .expect("a simulate row holds its whole-tissue read")
+    }
+
+    /// The run read on the planted region's row, with that region's truths;
+    /// `None` when the effect was not planted in a region.
+    pub fn planted_region(&self) -> Option<&StratumRead> {
+        self.strata
+            .iter()
+            .find(|s| matches!(s.stratum, StratumKey::PlantedRegion(_)))
     }
 
     /// What the estimate targets: the realized effect contrasted between the
@@ -252,7 +249,8 @@ impl SimRow {
         self.whole().truth_exposed
     }
 
-    /// The doubly robust estimate, the pooled headline.
+    /// The doubly robust competent effect (`effect_dr`) on the whole
+    /// tissue's line.
     pub fn estimate(&self) -> Estimate {
         self.whole().row.effects.competent
     }

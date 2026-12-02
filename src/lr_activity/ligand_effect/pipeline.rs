@@ -1,19 +1,17 @@
 //! The commands from input to tables: `pinto lra` and `pinto lra simulate`.
 
-use super::baselines::{marginals, Baselines, CellTypeTest, TypeLabels};
-use super::effects::Sensitivity;
-use super::estimate::{estimate_pair_shared, PairData};
+use super::estimate::{estimate_pair_shared, LinesFor, PairData};
 use super::fits::LigandShare;
 use super::genes::GeneStore;
 use super::ligand_propensities::ligand_shares;
-use super::memory::{ligand_memory, pair_memory, pair_memory_budget, pair_workers, run_bounded};
+use super::memory::{ligand_chunks, ligand_memory, pair_memory, pair_workers, run_bounded};
 use super::null_draws::NullRow;
 use super::options::EffectOpts;
 use super::overlap::NuisanceOpts;
 use super::pairs::{pair_genes, reference_pairs, scarcest_subunit, signalling_genes, Pair};
 use super::shard::{self, TableRecord};
 use super::simulate::{self, default_grid, simulate, SimBase, SimShared};
-use super::tissue::{identity_bins, Tissue, TissueInputs, TissueOpts, ALL_SECTIONS};
+use super::tissue::{identity_bins, Tissue, TissueInputs, TissueOpts};
 use super::{
     contacts, only, options, output, receivers, report, rows, timing, Internals, RunInputs,
     Settings, INTERNALS, LOG_TARGET,
@@ -378,7 +376,7 @@ fn ligands_at_once(prep: &Prepared, ligands: usize) -> usize {
 
 /// Each pair of `groups` (each a ligand's pairs) estimated on its ligand's
 /// counts `counts` (the real ones, or a null draw's), the ligands in chunks
-/// ([`ligands_together`]): every propensity a chunk's pairs will read is
+/// ([`ligand_chunks`]): every propensity a chunk's pairs will read is
 /// fitted first, all its ligands together ([`ligand_shares`]), then its
 /// pairs run, one ligand's after another on one worker, ligands side by
 /// side. Each pair's index with its rows.
@@ -394,15 +392,15 @@ fn estimate_in_chunks(
     prep: &Prepared,
     groups: &[Vec<usize>],
     counts: impl Fn(&[usize]) -> Vec<f64> + Sync,
-    sensitivity: Sensitivity,
+    lines: LinesFor,
     pb: &Progress,
 ) -> anyhow::Result<Vec<(usize, Vec<rows::EffectRow>)>> {
     let concurrent = ligands_at_once(prep, groups.len());
     let mut by_pair = Vec::with_capacity(prep.pairs.len());
-    for chunk in groups.chunks(ligands_together(prep)) {
+    for chunk in ligand_chunks(groups, &prep.tissue, prep.memory_budget) {
         let chunk: Vec<&Vec<usize>> = chunk.iter().collect();
         let lig: Vec<Vec<f64>> = chunk.par_iter().map(|g| counts(g)).collect();
-        let shares = ligand_shares(prep, &chunk, &lig, sensitivity)?;
+        let shares = ligand_shares(prep, &chunk, &lig, lines.sensitivity())?;
         let work: Vec<LigandWork<'_>> = (chunk.into_iter().zip(&lig).zip(&shares))
             .map(|((group, lig), share)| LigandWork { group, lig, share })
             .collect();
@@ -413,7 +411,7 @@ fn estimate_in_chunks(
                 group
                     .iter()
                     .map(|&k| {
-                        let out = estimate_one(prep, &prep.pairs[k], lig, share, sensitivity);
+                        let out = estimate_one(prep, &prep.pairs[k], lig, share, lines);
                         pb.inc();
                         (k, out)
                     })
@@ -424,21 +422,6 @@ fn estimate_in_chunks(
     Ok(by_pair)
 }
 
-/// Most ligands whose propensities are fitted in one batched solve: enough
-/// for large matrix products.
-const LIGANDS_TOGETHER: usize = 48;
-
-/// Ligands fitted together: [`LIGANDS_TOGETHER`], fewer when half the memory
-/// budget would not hold them, each holding until its pairs are done its
-/// share's propensities, its own columns
-/// ([`super::fits::ligand_col_count`]) and its exposures (one
-/// receiver-length vector's worth) ([`ligand_memory`]).
-fn ligands_together(prep: &Prepared) -> usize {
-    let own = super::fits::ligand_col_count(&prep.tissue);
-    let per_ligand = ligand_memory(own + 1, own, &prep.tissue);
-    (pair_memory_budget(prep.memory_budget) / 2 / per_ligand.max(1)).clamp(1, LIGANDS_TOGETHER)
-}
-
 /// The pairs grouped by ligand (its genes, so a complex is one ligand), each
 /// group in pair order.
 fn ligand_groups(pairs: &[Pair]) -> Vec<Vec<usize>> {
@@ -447,27 +430,26 @@ fn ligand_groups(pairs: &[Pair]) -> Vec<Vec<usize>> {
 }
 
 /// One pair's rows on the ligand counts `lig` (its own, or a null draw's),
-/// its propensities its ligand's, from `share`, with the sensitivity fits
-/// `sensitivity` names; a pair that fails
-/// is warned about and has none.
+/// its propensities its ligand's, from `share`, each carrying what `lines`
+/// asks for ([`LinesFor`]); a pair that fails is warned about and has none.
 fn estimate_one(
     prep: &Prepared,
     p: &Pair,
     lig: &[f64],
     share: &LigandShare,
-    sensitivity: Sensitivity,
+    lines: LinesFor,
 ) -> Vec<rows::EffectRow> {
     let rec = prep.receptor_counts(p);
     let (plain, specific) = prep.program_weightings(p);
     let data = prep.pair_data(p, lig, &rec, (&plain, &specific));
-    estimate_pair_shared(&prep.tissue, &data, &prep.eopts, share, sensitivity).unwrap_or_else(|e| {
+    estimate_pair_shared(&prep.tissue, &data, &prep.eopts, share, lines).unwrap_or_else(|e| {
         warn!(target: LOG_TARGET, "{}-{}: {e}", p.ligand, p.receptor);
         Vec::new()
     })
 }
 
 /// Each pair's rows, in pair order. The ligands go in chunks
-/// ([`ligands_together`]): every propensity a chunk's pairs will read is
+/// ([`ligand_chunks`]): every propensity a chunk's pairs will read is
 /// fitted first, all ligands together ([`super::ligand_propensities`]), then
 /// the pairs run, one ligand's after another on one worker, ligands side by
 /// side.
@@ -483,7 +465,7 @@ fn estimate_pairs(prep: &Prepared) -> anyhow::Result<Vec<Vec<rows::EffectRow>>> 
     }
     let t_pairs = std::time::Instant::now();
     let real = |group: &[usize]| prep.ligand_counts(&prep.pairs[group[0]]);
-    let mut by_pair = estimate_in_chunks(prep, &groups, real, Sensitivity::ALL, &pb)?;
+    let mut by_pair = estimate_in_chunks(prep, &groups, real, LinesFor::ContactEffectTable, &pb)?;
     by_pair.sort_by_key(|(k, _)| *k);
     let rows: Vec<Vec<rows::EffectRow>> = by_pair.into_iter().map(|(_, r)| r).collect();
     pb.finish();
@@ -497,79 +479,8 @@ fn estimate_pairs(prep: &Prepared) -> anyhow::Result<Vec<Vec<rows::EffectRow>>> 
     Ok(rows)
 }
 
-/// `--marginal-baselines`: what the run's pairs were scored against.
-struct Marginal {
-    labels: TypeLabels,
-    /// Each pair's baselines and cell-type test, in pair order.
-    tests: Vec<(Baselines, CellTypeTest)>,
-}
-
-/// A pair's own seed, from its names, so that a `--only` subset scores a
-/// pair as the full run does. FNV-1a, which no Rust release changes.
-fn pair_seed(seed: u64, p: &Pair) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in p.ligand.bytes().chain([0]).chain(p.receptor.bytes()) {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-    }
-    legume_numeric::matrix::rand_util::mix_seed(seed, h)
-}
-
-/// Every pair's co-expression baselines over the whole tissue
-/// ([`marginals`]), on the run's cell types when it has any, else on the
-/// identity bins, each permutation test on up to `permutations`.
-fn marginal_baselines(prep: &Prepared, permutations: usize, seed: u64) -> Marginal {
-    let labels = TypeLabels::of(&prep.tissue);
-    info!(
-        target: LOG_TARGET,
-        "Marginal baselines on {}, up to {permutations} permutations",
-        labels.note(&prep.tissue)
-    );
-    let pb = Progress::new(prep.pairs.len(), "marginal baselines");
-    let t0 = std::time::Instant::now();
-    let tests = prep
-        .pairs
-        .par_iter()
-        .map(|p| {
-            let (l, r) = (prep.ligand_counts(p), prep.receptor_counts(p));
-            let out = marginals(
-                &prep.tissue,
-                &l,
-                &r,
-                pair_seed(seed, p),
-                &labels,
-                permutations,
-                // the per-type-pair table's p and q need every permutation
-                false,
-            );
-            pb.inc();
-            out
-        })
-        .collect();
-    pb.finish();
-    info!(
-        target: LOG_TARGET,
-        "Marginal baselines of {} pairs in {:.0}s",
-        prep.pairs.len(),
-        t0.elapsed().as_secs_f64()
-    );
-    Marginal { labels, tests }
-}
-
-/// Put each pair's baselines on its pooled row.
-fn attach_marginals(rows: &mut [rows::EffectRow], prep: &Prepared, m: &Marginal) {
-    let by_pair: HashMap<(&str, &str), &Baselines> = prep
-        .pairs
-        .iter()
-        .zip(&m.tests)
-        .map(|(p, (b, _))| ((&*p.ligand, &*p.receptor), b))
-        .collect();
-    for r in rows.iter_mut().filter(|r| &*r.section == ALL_SECTIONS) {
-        r.marginal = by_pair.get(&(&*r.ligand, &*r.receptor)).map(|&&b| b);
-    }
-}
-
 /// What the run's tables are recorded with ([`shard::TableRecord`]).
-fn table_record(a: &Settings<'_>, prep: &Prepared, marginal: Option<&Marginal>) -> TableRecord {
+fn table_record(a: &Settings<'_>, prep: &Prepared) -> TableRecord {
     TableRecord {
         // absolute, so a merge run from another folder finds it
         manifest: std::path::absolute(a.manifest).unwrap_or_else(|_| a.manifest.to_path_buf()),
@@ -579,7 +490,6 @@ fn table_record(a: &Settings<'_>, prep: &Prepared, marginal: Option<&Marginal>) 
         // receivers as they were without the files that decided them.
         options: crate::util::metadata::LraOptions {
             identity_excluded: prep.identity_excluded.clone(),
-            marginal_baselines: marginal.map(|m| m.labels.source.name().into()),
             ..a.options()
         },
         reference_record: prep.reference_record.clone(),
@@ -587,15 +497,6 @@ fn table_record(a: &Settings<'_>, prep: &Prepared, marginal: Option<&Marginal>) 
         tissue: prep.tissue_key.clone(),
         cell_type_stratum: a.cell_type_stratum.cloned(),
     }
-}
-
-/// Each pair's cell-type rows (`--marginal-baselines`), in pair order.
-fn celltype_rows(prep: &Prepared, m: &Marginal) -> Vec<Vec<output::CelltypeRow>> {
-    prep.pairs
-        .iter()
-        .zip(&m.tests)
-        .map(|(p, (_, t))| output::celltype_rows(&p.ligand, &p.receptor, t, &m.labels))
-        .collect()
 }
 
 /// Record the tables in the manifest: a `--only` run (`only`, of `n_pairs`
@@ -607,13 +508,12 @@ fn record_tables(
     n_pairs: usize,
     path: &str,
     thresholds_path: &str,
-    celltype: Option<&str>,
     null: Option<&str>,
 ) -> anyhow::Result<()> {
     let recorded = |p: &str| crate::lr_activity::recorded(Path::new(p));
     let options = record.options.clone();
     let (table, thresholds) = (recorded(path), recorded(thresholds_path));
-    let (celltype, null) = (celltype.map(recorded), null.map(recorded));
+    let null = null.map(recorded);
     if only.is_empty() && options.link_community.is_none() && options.cell_type_stratum.is_none() {
         let reference = record
             .reference_record
@@ -625,7 +525,6 @@ fn record_tables(
             |o| {
                 o.table = Some(table);
                 o.thresholds = Some(thresholds);
-                o.celltype = celltype;
                 o.null = null;
                 o.record_options(options);
                 o.reference = reference;
@@ -638,7 +537,6 @@ fn record_tables(
             of: record.n_all,
             table,
             thresholds,
-            celltype,
             null,
             options: Some(options),
         };
@@ -651,15 +549,14 @@ fn record_tables(
 }
 
 /// Write the effect and thresholds tables of `rows` (`n_pairs` pairs) under
-/// `out` (with `celltype` the per-type-pair table) and record them; the
-/// effect table's path and the local fdrs' scope.
+/// `out` and record them; the effect table's path and the local fdrs'
+/// scope.
 fn write_tables(
     out: &str,
     only: &[Box<str>],
     record: &TableRecord,
     n_pairs: usize,
     rows: &[rows::EffectRow],
-    celltype: Option<&[output::CelltypeRow]>,
     null: Option<&[NullRow]>,
 ) -> anyhow::Result<(String, String)> {
     let link_community = record.options.link_community;
@@ -672,41 +569,28 @@ fn write_tables(
         Some(s) => format!("co-expression lfdr fitted within {}", s.label()),
         None => super::link_community_scope::q_scope(only, n_pairs, record.n_all, link_community),
     };
-    output::write_effects(&path, rows, &q_scope, celltype.is_some())?;
+    output::write_effects(&path, rows, &q_scope)?;
     output::write_thresholds(&thresholds_path, rows)?;
-    // an older run's curve table beside the table no longer matches it
-    crate::util::staging::remove_file_if_present(output::curve_beside(&path))?;
-    let celltype_path = output::celltype_beside(&path);
-    if let Some(table) = celltype {
-        output::write_celltype(&celltype_path, table)?;
-        info!(
-            target: LOG_TARGET,
-            "Wrote {} tested type pairs to {}",
-            table.len(),
-            crate::util::staging::final_str(&celltype_path)
-        );
+    // an older run's tables beside the table no longer match it
+    for retired in output::retired_beside(&path) {
+        crate::util::staging::remove_file_if_present(retired)?;
     }
-    let celltype = celltype.map(|_| celltype_path.as_str());
     let null_path = output::null_beside(&path);
-    if let Some(null) = null {
-        output::write_null(&null_path, null)?;
-        info!(
-            target: LOG_TARGET,
-            "Wrote {} null estimates to {}",
-            null.len(),
-            crate::util::staging::final_str(&null_path)
-        );
+    match null {
+        Some(null) => {
+            output::write_null(&null_path, null)?;
+            info!(
+                target: LOG_TARGET,
+                "Wrote {} null estimates to {}",
+                null.len(),
+                crate::util::staging::final_str(&null_path)
+            );
+        }
+        // an earlier run's null draws are not this table's
+        None => crate::util::staging::remove_file_if_present(&null_path)?,
     }
     let null = null.map(|_| null_path.as_str());
-    record_tables(
-        record,
-        only,
-        n_pairs,
-        &path,
-        &thresholds_path,
-        celltype,
-        null,
-    )?;
+    record_tables(record, only, n_pairs, &path, &thresholds_path, null)?;
     Ok((path, q_scope))
 }
 
@@ -737,13 +621,11 @@ fn write_shard(
     s: shard::Shard,
     prep: &Prepared,
     by_pair: Vec<Vec<rows::EffectRow>>,
-    marginal: Option<&Marginal>,
     mut null: Option<Vec<Vec<NullRow>>>,
 ) -> anyhow::Result<()> {
-    let record = table_record(a, prep, marginal);
+    let record = table_record(a, prep);
     let names = prep.all_names.iter().map(|(l, r)| (&**l, &**r));
     let run_key = shard::run_key(&record, names);
-    let mut celltype = marginal.map(|m| celltype_rows(prep, m));
     let pairs = by_pair
         .into_iter()
         .zip(&prep.index_in_all)
@@ -751,10 +633,6 @@ fn write_shard(
         .map(|(k, (rows, &index))| shard::ShardPair {
             index,
             rows,
-            celltype: celltype
-                .as_mut()
-                .map(|c| std::mem::take(&mut c[k]))
-                .unwrap_or_default(),
             null: null
                 .as_mut()
                 .map(|n| std::mem::take(&mut n[k]))
@@ -765,7 +643,6 @@ fn write_shard(
         header: shard::Header::new(s, run_key),
         record,
         pairs,
-        celltype_source: marginal.map(|m| m.labels.source),
     }));
     let path = super::link_community_scope::shard_path(a.out, s, a.link_community);
     shard::write(&path, &file)?;
@@ -786,39 +663,22 @@ pub fn run(inp: &RunInputs<'_>) -> anyhow::Result<()> {
 /// (its tissue under `inp`'s link community, if any).
 pub(super) fn run_prepared(inp: &RunInputs<'_>, prep: &Prepared) -> anyhow::Result<()> {
     let a = &inp.settings;
-    let mut by_pair = estimate_pairs(prep)?;
-    let marginal = a.marginal.map(|n| marginal_baselines(prep, n, a.seed));
-    if let Some(m) = &marginal {
-        for rows in &mut by_pair {
-            attach_marginals(rows, prep, m);
-        }
-    }
+    let by_pair = estimate_pairs(prep)?;
     let null = (a.null_permutations > 0)
         .then(|| null::estimate_null_draws(prep, a.null_permutations, a.seed))
         .transpose()?;
     if let Some(s) = a.shard {
-        return write_shard(a, s, prep, by_pair, marginal.as_ref(), null);
+        return write_shard(a, s, prep, by_pair, null);
     }
-    let record = table_record(a, prep, marginal.as_ref());
-    let celltype: Option<Vec<output::CelltypeRow>> = marginal
-        .as_ref()
-        .map(|m| celltype_rows(prep, m).into_iter().flatten().collect());
+    let record = table_record(a, prep);
     let rows = by_pair.into_iter().flatten().collect();
     let null = null.map(|n| n.into_iter().flatten().collect());
-    finish(
-        a.out,
-        a.only,
-        &record,
-        prep.pairs.len(),
-        rows,
-        celltype,
-        null,
-    )?;
+    finish(a.out, a.only, &record, prep.pairs.len(), rows, null)?;
     Ok(())
 }
 
 /// Every estimated pair's `rows` (`n_pairs` pairs) judged across pairs
-/// ([`report::report`]), written under `out` with `celltype` and recorded
+/// ([`report::report`]), written under `out` and recorded
 /// ([`write_tables`]), and the run's closing lines: what a run and a merge
 /// end with alike. The effect table's path.
 fn finish(
@@ -827,19 +687,10 @@ fn finish(
     record: &TableRecord,
     n_pairs: usize,
     mut rows: Vec<rows::EffectRow>,
-    celltype: Option<Vec<output::CelltypeRow>>,
     null: Option<Vec<NullRow>>,
 ) -> anyhow::Result<String> {
     report::report(&mut rows, INTERNALS.min_arm);
-    let (path, q_scope) = write_tables(
-        out,
-        only,
-        record,
-        n_pairs,
-        &rows,
-        celltype.as_deref(),
-        null.as_deref(),
-    )?;
+    let (path, q_scope) = write_tables(out, only, record, n_pairs, &rows, null.as_deref())?;
     // a cell-type stratum ends in the run's by-cell-type summary
     if record.cell_type_stratum.is_none() {
         print_run_summary(&record.manifest, only, &rows, &path, &q_scope);
@@ -877,7 +728,6 @@ pub fn merge(shards: &[String], out: &str) -> anyhow::Result<()> {
         mut record,
         count,
         rows,
-        celltype,
         null,
     } = shard::merge_lra(files)?;
     if !record.from_run {
@@ -890,7 +740,7 @@ pub fn merge(shards: &[String], out: &str) -> anyhow::Result<()> {
         record.n_all,
         rows.len()
     );
-    finish(out, &[], &record, record.n_all, rows, celltype, null)?;
+    finish(out, &[], &record, record.n_all, rows, null)?;
     // which shards made these tables, for a later call to check
     let text = serde_json::to_string_pretty(&serde_json::json!({
         "run_key": run_key,

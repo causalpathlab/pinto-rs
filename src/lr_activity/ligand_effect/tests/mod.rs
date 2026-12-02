@@ -1,16 +1,17 @@
 mod adjustment;
 mod averaging;
-mod baselines;
 mod batched_propensity;
 mod benchmark;
 mod cell_type_strata;
 mod clusters;
 mod combining;
 mod covariates;
+mod exposure_thresholds;
+mod field_methods;
 mod interface;
 mod link_community;
 mod marginal_run;
-mod marginals;
+mod memory;
 mod null_draws;
 mod only;
 mod overlap;
@@ -27,7 +28,9 @@ mod reporting;
 mod simulate;
 mod single_scenario;
 mod stratified;
+mod stratum_kind;
 mod targets;
+mod tile_jackknife;
 
 // * Shared helpers
 
@@ -142,6 +145,24 @@ pub(super) fn type_names() -> Vec<Box<str>> {
 }
 
 /// The rows where `mask` holds, ascending.
+/// An estimate `theta` with SE `se` and `df` degrees of freedom, of 100
+/// receivers, 40 exposed.
+pub(super) fn est(
+    theta: f64,
+    se: f64,
+    df: f64,
+) -> crate::lr_activity::ligand_effect::inference::Estimate {
+    crate::lr_activity::ligand_effect::inference::Estimate {
+        theta,
+        se,
+        n: 100,
+        n_treated: 40,
+        mean_h: 0.2,
+        ess: 80.0,
+        df,
+    }
+}
+
 pub(super) fn rows_of(mask: &[bool]) -> Vec<u32> {
     (0..mask.len() as u32)
         .filter(|&i| mask[i as usize])
@@ -153,7 +174,7 @@ pub(super) fn lra_path(out: &str) -> String {
     super::link_community_scope::table_and_thresholds_paths(out, &[], None).0
 }
 
-use crate::lr_activity::ligand_effect::simulate::{GroupKind, Stratum, StratumRead};
+use crate::lr_activity::ligand_effect::simulate::{GroupKind, StratumKey, StratumRead};
 
 /// A run's reads on its receiver cell types.
 fn type_reads(r: &SimRow) -> Vec<&StratumRead> {
@@ -168,7 +189,9 @@ fn community_reads(r: &SimRow) -> Vec<&StratumRead> {
 /// A group read's link community or cell type code.
 fn code(r: &StratumRead) -> i64 {
     match r.stratum {
-        Stratum::LinkCommunity(k) | Stratum::CellType(k) => k,
-        Stratum::Whole => panic!("the whole tissue is no group"),
+        StratumKey::LinkCommunity(k) | StratumKey::CellType(k) => k,
+        StratumKey::Whole | StratumKey::PlantedRegion(_) => {
+            panic!("the whole tissue and the planted region are no group")
+        }
     }
 }

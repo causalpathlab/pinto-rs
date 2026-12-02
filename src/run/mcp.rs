@@ -983,9 +983,8 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
              their response program, compared with similar cells that do not (method \
              contact-effect, the default)? Writes {out}.lra.parquet and {out}.lra.thresholds.parquet \
              and records the table in the run's manifest (slot lra.table); with \
-             marginal_baselines also {out}.lra.celltype.parquet (slot lra.celltype); with only, \
-             a few pairs to {out}.lra.only-<tag>.parquet (and .thresholds.parquet, and \
-             .celltype.parquet with marginal_baselines; slot lra.subsets). By default, on a \
+             only, a few pairs to {out}.lra.only-<tag>.parquet (and .thresholds.parquet; slot \
+             lra.subsets). By default, on a \
              run with link communities, it also estimates through each link community (as \
              link_community K would, those with fewer than min_receivers left out), each \
              community's tables beside, all collected into {out}.lra.by-link-community.parquet \
@@ -997,14 +996,14 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
              shard I of the pairs to {out}.lra.shard-I-of-N.cbor (no table, nothing in the \
              manifest), each shard its own job, then run_lra_merge writes the tables; with cluster_shards N, \
              nothing runs: it writes a legume benchmark spec of N shards and their merge for \
-             legume-mcp to run on a cluster. The \
-             co-expression methods \
-             need an lc run and lr_pairs. Runs as a background job unless asked (tens of minutes \
-             on a large whole tissue; job_status shows how many pairs are done); the reply when done holds how many pairs have an \
-             estimate, those with the smallest p (percent change with its 95% CI, p) and the files. Called again with the \
-             same run and out once done, it reads the tables instead of running; a call asking \
-             for other options than those the manifest records for them is refused. Never \
-             written over.",
+             legume-mcp to run on a cluster. method coexpression-test and coexpression-scores need an lc run \
+             and lr_pairs; contact-effect's field methods (co-expression log odds among them) need neither. Runs \
+             as a background job unless asked (tens of minutes on a large whole tissue; job_status shows how many \
+             pairs are done); the reply when done holds how many pairs have an estimate by the estimator it names \
+             (estimate: effect_outcome; effect_dr, effect_outcome and effect_ipw stand side by side, none above \
+             another), those with its smallest p (percent change with its 95% CI, p) and the files. Called again \
+             with the same run and out once done, it reads the tables instead of running; a call asking for \
+             other options than those the manifest records for them is refused. Never written over.",
             with_lra_input(cli, "lra", json!({
                 "type": "object",
                 "properties": {
@@ -1021,8 +1020,6 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
                     "min_receivers": lra("min_receivers", json!({"type": "integer", "minimum": 1})),
                     "n_permutations": lra("n_permutations", json!({"type": "integer", "minimum": 1})),
                     "min_gene_count": lra("min_gene_count", json!({"type": "number"})),
-                    "marginal_baselines": lra("marginal_baselines", json!({"type": "boolean"})),
-                    "marginal_permutations": lra("marginal_permutations", json!({"type": "integer", "minimum": 1})),
                     "null_permutations": lra("null_permutations", json!({"type": "integer", "minimum": 1})),
                     "cluster_shards": {"type": "integer", "minimum": 1, "description": "Run nothing here: write {out}.lra.cluster.json, a legume benchmark spec running this call as that many shards (--shard) on a cluster and merging them, and reply with the legume-mcp calls that run it (benchmark_plan, benchmark_start, benchmark_status)"},
                     "background": background(),
@@ -1034,10 +1031,9 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
             "run_lra_simulate",
             "Power and calibration check for run_lra on this tissue (pinto lra simulate --from \
              run): plants ligand effects of known size on the real tissue, with and without \
-             hidden spatial confounders, and reports per scenario each method's share of runs \
-             rejecting at 5% (type I error where nothing is planted, power elsewhere) beside \
-             the co-expression baselines, the estimable share, and the means over the \
-             confounded nulls and the planted effects. Writes {out}.lra-simulate.parquet and \
+             hidden spatial confounders, and reports the numbers per run and method, with no \
+             calls: each estimate, SE, df and p beside the planted truths, lra's estimators \
+             and the field methods alike. Writes {out}.lra-simulate.parquet and \
              records it in the run's manifest (slot lra.simulate). With one, set, pairs or \
              null_pairs it runs one scenario instead of the built-in grid: its effect planted on pairs \
              pairs and withheld on null_pairs others under the same hidden field, writing \
@@ -1084,12 +1080,11 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
              shard file ({out}.lra.shard-I-of-N.cbor, in any order), checks they are the run's N \
              shards (the same settings and pairs, each shard once, every pair once), and writes \
              the tables a run_lra without shard writes, {out}.lra.parquet and \
-             {out}.lra.thresholds.parquet (and {out}.lra.celltype.parquet when the shards ran \
-             marginal_baselines), the p-values and co-expression's local fdr over every pair, recorded in the \
+             {out}.lra.thresholds.parquet, the p-values and co-expression's local fdr over every pair, recorded in the \
              run's manifest (else {out}.pinto.json). Runs as a background job unless asked; the \
-             reply when done is run_lra's: how many pairs have an estimate, those with the \
-             smallest p and the files. Called again with the same out once done, it reads the \
-             tables instead of running. Never written over.",
+             reply when done is run_lra's: how many pairs have an estimate by the estimator it names, those \
+             with its smallest p and the files. Called again with the same out once done, it reads the tables \
+             instead of running. Never written over.",
             json!({
                 "type": "object",
                 "properties": {

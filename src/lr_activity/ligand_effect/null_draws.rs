@@ -26,8 +26,11 @@ use rand::SeedableRng;
 /// Reads one estimator's estimate off a row.
 type EstimatorOfRow = fn(&EffectRow) -> Estimate;
 
-/// The estimators a null draw reports: the doubly robust and the outcome
-/// regression (the headline), so either can be read against its null.
+/// The estimators a null draw reports, by their names in the null table's
+/// `estimator` column: `dr`, the doubly robust competent effect (the
+/// table's `effect_dr`), and `outcome`, the outcome regression (the
+/// table's `effect_outcome`), each with its delete-one-tile jackknife SE,
+/// df and p as the table has them, so either can be read against its null.
 pub const NULL_ESTIMATORS: [(&str, EstimatorOfRow); 2] = [
     ("dr", |r| r.effects.competent),
     ("outcome", |r| r.effects.outcome),
@@ -37,6 +40,8 @@ pub const NULL_ESTIMATORS: [(&str, EstimatorOfRow); 2] = [
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct NullRow {
     pub section: Box<str>,
+    /// The table line's `stratum_kind` ([`super::rows::stratum_kind`]).
+    pub stratum_kind: Box<str>,
     pub ligand: Box<str>,
     pub receptor: Box<str>,
     /// `permutation`.
@@ -80,6 +85,7 @@ pub fn null_rows(rows: &[EffectRow], draw: u32) -> Vec<NullRow> {
         .flat_map(|r| {
             NULL_ESTIMATORS.iter().map(move |(name, of)| NullRow {
                 section: r.section.clone(),
+                stratum_kind: r.stratum_kind.clone(),
                 ligand: r.ligand.clone(),
                 receptor: r.receptor.clone(),
                 null: "permutation".into(),
