@@ -1,6 +1,6 @@
 //! The effective number of variance clusters a t reference is read on.
 
-use crate::lr_activity::ligand_effect::inference::{clustered_sd, effective_clusters};
+use crate::lr_activity::ligand_effect::inference::{effective_clusters, tile_deletion_sd};
 use rand::rngs::SmallRng;
 use rand::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
@@ -20,13 +20,13 @@ fn effective_clusters_count_the_clusters_the_variance_rests_on() {
         .collect();
     let c = effective_clusters(&few);
     assert!((2.0..=9.0).contains(&c), "{c}");
-    let (_, df) = clustered_sd(&few);
+    let (_, df) = tile_deletion_sd(&few);
     assert!(df < 9.0, "df {df}, not the 52 of C - 1");
     // Never above the clusters that carry any, never below two.
     assert_eq!(effective_clusters(&[1.0, 1.0, 0.0]), 2.0);
     assert_eq!(effective_clusters(&[5.0, 1e-9]), 2.0);
     assert!(effective_clusters(&[1.0, 0.0]).is_nan());
-    assert!(clustered_sd(&[1.0]).1.is_nan());
+    assert!(tile_deletion_sd(&[1.0]).1.is_nan());
 }
 
 /// A tile left out is in no fold, and the design's Grams are those of the
@@ -75,21 +75,25 @@ fn jackknife_se_by_hand() {
 }
 
 /// Worked by hand. Ten tiles with sums 4, 1, 1, 1, 1, 1, 1, 1, 1, 1:
-/// Σ s² = 16 + 9 = 25, Σ s⁴ = 256 + 9 = 265, so C_eff = 3 · 625 / 265
-/// = 7.0755 and the t reference has 6.0755 degrees of freedom, where the
-/// old rule, every carrying tile less one, gave 9. The SE is unchanged:
-/// sqrt(25 · 10 / 9) = 5.2705. Three equal sums give 3 · 81 / 27 = 9,
-/// clamped to the 3 tiles: df 2, as before.
+/// Σ s² = 16 + 9 = 25, Σ s⁴ = 256 + 9 = 265, so C_eff = 3 · 625 / 265 − 2
+/// = 5.0755 and the t reference has 4.0755 degrees of freedom, where the
+/// old rule, every carrying tile less one, gave 9. Taken as shifts, the
+/// SD is the jackknife's sqrt(9 / 10 · 25) = 4.7434. Three equal sums give 3 · 81 / 27 − 2 = 7,
+/// clamped to the 3 tiles: df 2, as before. One tile carrying nearly all
+/// gives 3 − 2 = 1, held at 2: df 1, Satterthwaite's, not the 2 of the
+/// rule without the − 2.
 #[test]
 fn effective_clusters_by_hand() {
     let sums = [4.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
     let c = effective_clusters(&sums);
-    assert!((c - 1875.0 / 265.0).abs() < 1e-12, "{c}");
-    let (sd, df) = clustered_sd(&sums);
-    assert!((df - (1875.0 / 265.0 - 1.0)).abs() < 1e-12, "{df}");
-    assert!((sd - (25.0f64 * 10.0 / 9.0).sqrt()).abs() < 1e-12, "{sd}");
-    let (_, df3) = clustered_sd(&[3.0, 3.0, 3.0]);
+    assert!((c - (1875.0 / 265.0 - 2.0)).abs() < 1e-12, "{c}");
+    let (sd, df) = tile_deletion_sd(&sums);
+    assert!((df - (1875.0 / 265.0 - 3.0)).abs() < 1e-12, "{df}");
+    assert!((sd - (9.0f64 / 10.0 * 25.0).sqrt()).abs() < 1e-12, "{sd}");
+    let (_, df3) = tile_deletion_sd(&[3.0, 3.0, 3.0]);
     assert_eq!(df3, 2.0);
+    let (_, df1) = tile_deletion_sd(&[10.0, 1e-3, 1e-3, 1e-3]);
+    assert_eq!(df1, 1.0);
 }
 
 /// Widening scales the headline, the negative-control contrast and the
@@ -180,4 +184,20 @@ fn a_design_s_grams_are_the_same_bits_on_any_number_of_threads() {
             "{differ} Gram entries differ on {threads} threads"
         );
     }
+}
+
+/// A tile's delete-one shift: its linearization's sum over one less its
+/// share. A dominant tile, whose sum is small against an estimate it
+/// largely made, moves the estimate most when deleted; one alone keeps its
+/// sum. Over tiles alike, the shifts' SD is the clustered (CR1) SD.
+#[test]
+fn a_dominant_tile_shifts_the_estimate_most() {
+    use crate::lr_activity::ligand_effect::inference::deletion_shift;
+    assert!((deletion_shift(0.1, 0.9) - 1.0).abs() < 1e-12);
+    assert_eq!(deletion_shift(0.3, 1.0), 0.3);
+    // ten alike tiles of share 1/10: CR1's C/(C−1) Σ s² either way
+    let sums = [0.5, -0.3, 0.2, -0.1, 0.4, -0.6, 0.1, 0.2, -0.2, -0.2];
+    let shifts: Vec<f64> = sums.iter().map(|&s| deletion_shift(s, 0.1)).collect();
+    let cr1 = (10.0 / 9.0 * sums.iter().map(|s| s * s).sum::<f64>()).sqrt();
+    assert!((tile_deletion_sd(&shifts).0 - cr1).abs() < 1e-12);
 }

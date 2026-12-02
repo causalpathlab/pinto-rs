@@ -1,10 +1,10 @@
 //! The text summaries printed after a run.
 
-use super::compare::{comparison, is_null, scenario_groups};
+use super::scenarios::scenario_groups;
 use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::rows::{EffectRow, Moments};
 use crate::lr_activity::ligand_effect::simulate::{
-    GroupKind, GroupRead, GroupRole, RegionRead, SimRow,
+    GroupKind, GroupRole, RegionRead, SimRow, StratumRead,
 };
 
 /// Decimals to print a percent change and its interval with, from the
@@ -57,7 +57,7 @@ pub fn percent_short(pct: f64, lo: f64, hi: f64) -> String {
 
 /// The few lines a run ends with: how many pooled pairs have an estimate,
 /// those with the smallest p, the table's path, and a
-/// pointer to `pinto lra simulate` when this run has no power check.
+/// pointer to `pinto lra simulate` when this run has no simulation.
 pub fn console_summary(rows: &[EffectRow], path: &str, power_check: Option<&str>) -> String {
     let pooled: Vec<PooledEffect> = rows
         .iter()
@@ -94,25 +94,13 @@ pub fn console_summary(rows: &[EffectRow], path: &str, power_check: Option<&str>
     }
     out += &format!("  table: {path} (warnings say why a pair has no estimate)");
     match power_check {
-        Some(p) => out += &format!("\n  power check: {p}"),
+        Some(p) => out += &format!("\n  simulation: {p}"),
         None => {
-            out += "\n  no power check for this tissue yet: run `pinto lra simulate` with the \
-                    same input to see which effect sizes it can detect"
+            out += "\n  no simulation for this tissue yet: `pinto lra simulate` with the same \
+                    input plants effects of known size here, to read lra's estimates against"
         }
     }
     out
-}
-
-/// The share of `v` that holds, or `-` for none to take it over.
-fn share(v: &[bool]) -> String {
-    if v.is_empty() {
-        "-".into()
-    } else {
-        format!(
-            "{:.2}",
-            v.iter().filter(|&&b| b).count() as f64 / v.len() as f64
-        )
-    }
 }
 
 /// An estimate of the planted region's row read against that region's
@@ -130,19 +118,18 @@ fn on_region(r: &SimRow, pick: fn(&RegionRead) -> Estimate) -> Read {
 /// none.
 fn against(read: Option<(Estimate, f64, f64)>) -> Read {
     let nan = f64::NAN;
-    read.map_or((nan, nan, nan, nan, nan), |(e, truth, truth_exposed)| {
-        (e.theta, e.se, e.crit(), truth, truth_exposed)
+    read.map_or((nan, nan, nan, nan), |(e, truth, truth_exposed)| {
+        (e.theta, e.se, truth, truth_exposed)
     })
 }
 
 /// An estimate read against the pooled row's truths.
 fn est(e: &Estimate, r: &SimRow) -> Read {
-    (e.theta, e.se, e.crit(), r.truth, r.truth_exposed)
+    (e.theta, e.se, r.truth(), r.truth_exposed())
 }
 
-/// (estimate, se, two-sided 5% critical value of its t reference, truth,
-/// truth among the exposed).
-type Read = (f64, f64, f64, f64, f64);
+/// (estimate, se, truth, truth among the exposed).
+type Read = (f64, f64, f64, f64);
 type View = fn(&SimRow) -> Read;
 
 /// What a line of a scenario needs to be shown.
@@ -154,17 +141,16 @@ enum Shown {
 }
 
 /// The lines pooling every run's group reads by their role
-/// ([`GroupRole`]): power on the causal groups, read on each effect's sign;
-/// what reaches the groups some of whose receivers respond; type I error on
-/// the untouched. A group line: its name and the estimate it reads.
-type GroupView = (&'static str, fn(&GroupRead) -> Estimate);
+/// ([`GroupRole`]), each read on its effect's sign. A group line: its name
+/// and the estimate it reads.
+type GroupView = (&'static str, fn(&StratumRead) -> Estimate);
 
 const GROUP_VIEWS: [GroupView; 2] = [("", |c| c.estimate()), ("_or", |c| c.outcome())];
 
 /// The lines of a scenario, in print order, each with what it needs to be
 /// shown.
 const VIEWS: [(&str, View, Shown); 9] = [
-    ("dr", |r| est(&r.estimate, r), Shown::Always),
+    ("dr", |r| est(&r.estimate(), r), Shown::Always),
     (
         "region",
         |r| on_region(r, |g| g.estimate),
@@ -175,27 +161,43 @@ const VIEWS: [(&str, View, Shown); 9] = [
         |r| on_region(r, |g| g.versus_rest),
         Shown::UnderRegion,
     ),
-    ("unadj", |r| est(&r.unadj, r), Shown::Always),
-    ("ipw", |r| est(&r.ipw, r), Shown::Always),
-    ("outcome", |r| est(&r.outcome, r), Shown::Always),
-    ("section", |r| est(&r.steps[0], r), Shown::Always),
-    ("spatial", |r| est(&r.steps[1], r), Shown::Always),
-    ("identity", |r| est(&r.steps[2], r), Shown::Always),
+    ("unadj", |r| est(&r.unadj(), r), Shown::Always),
+    ("ipw", |r| est(&r.ipw(), r), Shown::Always),
+    ("outcome", |r| est(&r.outcome(), r), Shown::Always),
+    ("section", |r| est(&r.steps()[0], r), Shown::Always),
+    ("spatial", |r| est(&r.steps()[1], r), Shown::Always),
+    ("identity", |r| est(&r.steps()[2], r), Shown::Always),
 ];
 
 /// What the columns mean, and the column headings.
 fn sim_legend() -> String {
     let mut out = String::from(
-        "`truth` is the realized effect contrasted between the arms the estimator \
-         sees, averaged over thresholds by its weights; `_x` columns use the mean \
-         effect among the truly exposed. \
-         `estim` is the share of runs with a reported estimate; `reject` the share \
-         significant at 5%: type I error where nothing is planted, power elsewhere; `atten` mean estimate / mean effect among the \
-         exposed under a planted effect. section/spatial/identity are the partial adjustments; `region` is the estimate on the planted region's row and `vs_rest` the region minus the rest, both against that region's truths; under an effect planted in link communities or cell types, every run is read on both kinds the input has, each group fitted on its own as stratified lra fits it: `lc_` its link communities, `type_` its receiver cell types (`_or` the outcome regression), each read against the truths of its own arms and pooled by role: `causal` the groups the effect was planted in, reached (some competent receiver truly responds) and identifiable (a defined, nonzero truth) (power), `reached` the others some of whose receivers respond (reach: a cell type overlapping a causal link community, a community sharing receivers with a causal one), `untouched` those none of whose receivers respond (type I error); each causal read is taken on its planted sign and each reached one on its truth's before pooling, so effects of both signs (--effect-sign-mix) do not cancel.\n",
+        "Numbers only, over the runs with an estimate: `estim` the share of runs with \
+         one; `mean` the mean estimate and `truth` the mean truth (the realized effect \
+         contrasted between the arms the estimator sees, averaged over thresholds by \
+         its weights); `bias` mean estimate minus truth and `bias_x` minus the mean \
+         effect among the truly exposed; `se` the mean SE and `sd` the estimates' \
+         spread across runs; `ratio` mean estimate / mean effect among the exposed. \
+         Every run's estimate, SE, p and truths are in the tables. \
+         section/spatial/identity are the partial adjustments; `region` is the \
+         estimate on the planted region's row and `vs_rest` the region minus the \
+         rest, both against that region's truths. Under an effect planted in link \
+         communities or cell types, every run is read on both kinds the input has, \
+         each group fitted on its own as stratified lra fits it: `lc_` its link \
+         communities, `type_` its receiver cell types (`_or` the outcome \
+         regression), each read against the truths of its own arms and pooled by \
+         role: `causal` the groups the effect was planted in, reached (some \
+         competent receiver truly responds) and identifiable (a defined, nonzero \
+         truth); `reached` the others some of whose receivers respond (a cell type \
+         overlapping a causal link community, a community sharing receivers with a \
+         causal one); `untouched` those none of whose receivers respond. Each \
+         causal read is taken on its planted sign and each reached one on its \
+         truth's before pooling, so effects of both signs (--effect-sign-mix) do \
+         not cancel.\n",
     );
     out += &format!(
-        "  {:<15} {:>5}  {:>7} {:>7}  {:>5} {:>7}  {:<6} {:>6}  {:>6}\n",
-        "", "estim", "bias", "bias_x", "cover", "cover_x", "rate", "reject", "atten"
+        "  {:<15} {:>5}  {:>7} {:>7}  {:>7} {:>7}  {:>6} {:>6}  {:>6}\n",
+        "", "estim", "mean", "truth", "bias", "bias_x", "se", "sd", "ratio"
     );
     out
 }
@@ -209,87 +211,69 @@ fn scenario_title(key: &str, g: &[&SimRow]) -> String {
     )
 }
 
-/// One estimator's line in a scenario: estimable share, bias and coverage
-/// against both truths, rejection rate and attenuation.
-fn view_line(name: &str, reads: &[Read], (null, rate): (bool, &str)) -> String {
-    let ok: Vec<(f64, f64, f64, f64, f64)> = reads
+/// One estimator's line in a scenario: the share of runs with an estimate,
+/// then over those, the mean estimate and truth, the bias against both
+/// truths, the mean SE, the estimates' spread and the mean estimate over the
+/// mean effect among the exposed.
+fn view_line(name: &str, reads: &[Read]) -> String {
+    let ok: Vec<Read> = reads
         .iter()
-        .filter_map(|&(th, se, crit, truth, truth_x)| {
-            (th.is_finite() && se.is_finite() && crit.is_finite() && truth.is_finite())
-                .then_some((th, se, truth, truth_x, crit))
-        })
+        .copied()
+        .filter(|&(th, se, truth, _)| th.is_finite() && se.is_finite() && truth.is_finite())
         .collect();
     let estim = ok.len() as f64 / reads.len().max(1) as f64;
     if ok.is_empty() {
         return format!("  {name:<15} {estim:>5.2}  (not estimable)\n");
     }
-    let n = ok.len() as f64;
-    let bias = ok.iter().map(|o| o.0 - o.2).sum::<f64>() / n;
-    let wv: Vec<f64> = ok
-        .iter()
-        .filter(|o| o.3.is_finite())
-        .map(|o| o.0 - o.3)
-        .collect();
-    let bias_x = if wv.is_empty() {
-        f64::NAN
-    } else {
-        wv.iter().sum::<f64>() / wv.len() as f64
+    let mean = |f: fn(&Read) -> f64| -> f64 {
+        let v: Vec<f64> = ok.iter().map(f).filter(|x| x.is_finite()).collect();
+        v.iter().sum::<f64>() / v.len() as f64
     };
-    let cover: Vec<bool> = ok.iter().map(|o| (o.0 - o.2).abs() <= o.4 * o.1).collect();
-    let cover_x: Vec<bool> = ok
-        .iter()
-        .filter(|o| o.3.is_finite())
-        .map(|o| (o.0 - o.3).abs() <= o.4 * o.1)
-        .collect();
-    let reject: Vec<bool> = ok.iter().map(|o| (o.0 / o.1).abs() > o.4).collect();
-    let mean_exposed = ok.iter().map(|o| o.3).sum::<f64>() / n;
-    let atten = if null || mean_exposed.is_nan() || mean_exposed.abs() < 1e-12 {
-        "-".to_string()
+    let estimate = mean(|o| o.0);
+    let truth = mean(|o| o.2);
+    let exposed = mean(|o| o.3);
+    let bias = mean(|o| o.0 - o.2);
+    let bias_x = mean(|o| o.0 - o.3);
+    let se = mean(|o| o.1);
+    let sd = if ok.len() > 1 {
+        let ss = ok.iter().map(|o| (o.0 - estimate).powi(2)).sum::<f64>();
+        (ss / (ok.len() - 1) as f64).sqrt()
     } else {
-        format!(
-            "{:.2}",
-            ok.iter().map(|o| o.0).sum::<f64>() / n / mean_exposed
-        )
+        f64::NAN
+    };
+    let ratio = if exposed.is_finite() && exposed.abs() > 1e-12 {
+        format!("{:.2}", estimate / exposed)
+    } else {
+        "-".to_string()
     };
     format!(
-        "  {name:<15} {estim:>5.2}  {bias:>+7.3} {bias_x:>+7.3}  {:>5} {:>7}  {:<6} {:>6}  {atten:>6}\n",
-        share(&cover),
-        share(&cover_x),
-        rate,
-        share(&reject),
+        "  {name:<15} {estim:>5.2}  {estimate:>+7.3} {truth:>+7.3}  {bias:>+7.3} {bias_x:>+7.3}  \
+         {se:>6.3} {sd:>6.3}  {ratio:>6}\n"
     )
 }
 
 /// Per scenario: a title line (runs and misclassified exposure), then one
 /// line each for the estimate, the unadjusted difference and the partial
-/// adjustments, with estimable share, bias and coverage against both truths, rejection rate (type I error or power)
-/// and, under a planted effect, attenuation. Then the comparison
-/// ([`super::compare::comparison`]). The planted region, if any, goes by
-/// its name `planted`.
+/// adjustments, with their numbers ([`view_line`]). The planted region, if
+/// any, goes by its name `planted`.
 pub fn sim_summary(rows: &[SimRow], planted: Option<&str>) -> String {
     let mut out = sim_legend();
     for (key, idx) in scenario_groups(rows, |r| &r.scenario, planted) {
         let g: Vec<&SimRow> = idx.iter().map(|&i| &rows[i]).collect();
-        let null = is_null(&g[0].scenario);
         out += &scenario_title(&key, &g);
         for (name, view, shown) in VIEWS {
             if shown == Shown::UnderRegion && g[0].scenario.region.is_none() {
                 continue;
             }
             let reads: Vec<Read> = g.iter().map(|r| view(r)).collect();
-            let rate = if null {
-                (true, "type I")
-            } else {
-                (false, "power")
-            };
-            out += &view_line(name, &reads, rate);
+            out += &view_line(name, &reads);
         }
         for kind in GroupKind::ALL {
             for role in GroupRole::ALL {
                 for (suffix, pick) in GROUP_VIEWS {
                     let reads: Vec<Read> = g
                         .iter()
-                        .flat_map(|r| kind.reads(r).iter().filter(|c| c.role() == role))
+                        .flat_map(|r| kind.reads(r).filter(|c| c.role() == role))
                         .map(|c| {
                             // each read on the sign of the effect it carries
                             // (a causal one's planted sign, a reached one's
@@ -311,14 +295,12 @@ pub fn sim_summary(rows: &[SimRow], planted: Option<&str>) -> String {
                     if reads.is_empty() {
                         continue;
                     }
-                    let null = role != GroupRole::Causal;
                     let name = format!("{}_{}{suffix}", kind.prefix(), role.name());
-                    out += &view_line(&name, &reads, (null, role.rate()));
+                    out += &view_line(&name, &reads);
                 }
             }
         }
     }
-    out.push_str(&comparison(rows, planted));
     out
 }
 

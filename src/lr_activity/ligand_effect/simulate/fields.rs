@@ -188,8 +188,12 @@ pub fn gene_fields(tissue: &Tissue, gene: Option<&[f64]>, scales: &[f64]) -> Vec
     out
 }
 
-/// The scenario's hidden field through its shape, standardized: `f(Z)` per
-/// row, so a field PVE sets its share of variance whatever the shape. `gene`
+/// The scenario's hidden field through its shape, standardized within the
+/// receivers' identity bins (centred, over its within-bin SD, as the
+/// effect is): `f(Z)` per row, so a field PVE sets its share of the
+/// variance beyond the cell type whatever the shape. What varies between
+/// bins is kept: it confounds through cell type, which the design adjusts
+/// for. `gene`
 /// is the real-gene confounder's counts, and `gene_fields` its fields already
 /// smoothed.
 pub fn confounding(
@@ -220,5 +224,12 @@ pub fn confounding(
             ConfoundShape::Quadratic => z[i] * z[i] - 1.0,
         })
         .collect();
-    Ok(standardize(&shaped))
+    let mean = shaped.iter().sum::<f64>() / n.max(1) as f64;
+    let all = vec![true; n];
+    let sd = super::draw::within_bin_variance(&shaped, &all, &tissue.identity_bin).sqrt();
+    Ok(if sd > 0.0 {
+        shaped.iter().map(|x| (x - mean) / sd).collect()
+    } else {
+        vec![0.0; n]
+    })
 }

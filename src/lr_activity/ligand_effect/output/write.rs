@@ -2,10 +2,9 @@
 
 use super::columns::Columns;
 use crate::lr_activity::ligand_effect::baselines::{Baselines, CellTypeTest, TypeLabels, TypePair};
-use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::null_draws::NullRow;
 use crate::lr_activity::ligand_effect::rows::{CurvePoint, EffectRow, Moments};
-use crate::lr_activity::ligand_effect::simulate::{GroupRead, RegionRead, SimRow, COMPARED};
+use crate::lr_activity::ligand_effect::simulate::{GroupKind, RegionRead, SimRow, StratumRead};
 
 /// The `q_scope` of a table of every pair. The column (named when tables
 /// carried BH q-values) names the pairs co-expression's local fdr is fitted
@@ -84,6 +83,7 @@ pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>, margi
         .f("exposure_threshold", |x| x.effect().threshold)
         .f("coexpr_log_or", |x| x.effect().coexpr_log_or)
         .f("coexpr_se", |x| x.effect().coexpr_se)
+        .f("coexpr_df", |x| x.effect().coexpr_df)
         .est("marginal_cor", |x| x.effect().marginal_cor)
         .est("effect_unadj", |x| x.effect().effects.unadj)
         .est_interval("effect_ipw", |x| x.effect().effects.ipw)
@@ -312,32 +312,25 @@ pub(super) mod sim_cols {
     /// The planted region's name (`--plant-region`); empty where the effect
     /// was planted everywhere.
     pub const PLANTED_REGION: &str = "planted_region";
-
-    /// `{method}_reject`.
-    pub fn reject(method: &str) -> String {
-        format!("{method}_reject")
-    }
 }
 
 /// `{out}.lra-simulate.parquet`: one row per pair and scenario run. `truth` is
 /// the contrast the estimate targets and `truth_exposed` the mean effect among
 /// the truly exposed ([`super::super::simulate::SimRow`]); `estimable`
 /// is 0 where the estimate was not reported. The co-expression baselines
-/// ([`super::super::baselines`]) come with their p and a 0/1 `_reject` at 5%,
-/// as have the other methods of [`super::super::simulate::COMPARED`].
+/// ([`super::super::baselines`]) come with their scores and p, as do the
+/// estimators (`effect_dr_p`, `marginal_cor_p`, `effect_unadj_p`,
+/// `effect_ipw_p`, `effect_outcome_p`: doubles, computed in f64, so a p
+/// below a float's smallest value is kept for a `-log10 p`). Numbers only:
+/// no call is made.
 /// `planted` names the region every run's effect was planted in, if one.
 pub fn write_sim(path: &str, rows: &[SimRow], planted: Option<&str>) -> anyhow::Result<()> {
     sim_columns(rows, planted).write(path)
 }
 
-/// A single-scenario call's table: [`write_sim`]'s columns, then what a
-/// sweep scores each row by. `planted` (0/1) is the row's label, one per
-/// row; `effect_dr_p` is the headline's two-sided p on the t reference
-/// ([`crate::lr_activity::ligand_effect::inference::Estimate::p`]);
-/// `marginal_cor_p`, `effect_unadj_p`, `effect_ipw_p` and `effect_outcome_p`
-/// the same for the other methods. These five are doubles, computed in f64, so a p below a
-/// float's smallest value is kept, not written as 0 for a sweep's `-log10 p`
-/// to turn infinite. A row not estimable has NaN scores. The scores are the
+/// A single-scenario call's table: [`write_sim`]'s columns, then `planted`
+/// (0/1), the row's label, one per row. A sweep scores each row by its p
+/// columns; a row not estimable has NaN scores. The scores are the
 /// pooled row's: with a planted region, its row's are `region_estimate` and
 /// `region_se`.
 pub fn write_sim_scored(
@@ -349,12 +342,7 @@ pub fn write_sim_scored(
     anyhow::ensure!(planted.len() == rows.len(), "a label per row");
     let label: Vec<usize> = planted.iter().map(|&p| usize::from(p)).collect();
     let mut c = sim_columns(rows, region);
-    c.v("planted", label)
-        .d("effect_dr_p", |r| r.estimate.p())
-        .d("marginal_cor_p", |r| r.marginal_cor.p())
-        .d("effect_unadj_p", |r| r.unadj.p())
-        .d("effect_ipw_p", |r| r.ipw.p())
-        .d("effect_outcome_p", |r| r.outcome.p());
+    c.v("planted", label);
     c.write(path)
 }
 
@@ -363,7 +351,7 @@ pub fn write_sim_scored(
 struct StratumRow<'r> {
     run: usize,
     sim: &'r SimRow,
-    read: &'r GroupRead,
+    read: &'r StratumRead,
     /// The stratum: its `link_community` and `receiver_type`, as regular
     /// stratified `lra`'s long tables key them (`sender_type` is any).
     keys: [String; 2],
@@ -393,7 +381,7 @@ impl CarriesEffect for StratumRow<'_> {
 /// columns before it (`run`, numbering the runs as the simulation table's
 /// rows; `effect_pve`, `rep`, and `planted` where the call labels its
 /// pairs) and its truths: `causal` and `role`
-/// ([`crate::lr_activity::ligand_effect::simulate::GroupRead::causal`]),
+/// ([`crate::lr_activity::ligand_effect::simulate::StratumRead::causal`]),
 /// `reached_share`, `sign`, `truth`, `truth_exposed`. The path written.
 pub fn write_sim_strata(
     out: &str,
@@ -407,26 +395,27 @@ pub fn write_sim_strata(
             .find(|(c, _)| *c == code)
             .map_or_else(|| code.to_string(), |(_, n)| n.clone())
     };
-    use crate::lr_activity::ligand_effect::simulate::GroupKind;
+    use crate::lr_activity::ligand_effect::simulate::{GroupKind, Stratum};
     let any = || GroupKind::CellType.stratum_column().1.to_string();
     let all = || GroupKind::LinkCommunity.stratum_column().1.to_string();
-    // each run's reads, keyed by stratum
-    let mut keyed: Vec<(usize, &SimRow, &GroupRead, [String; 2])> = Vec::new();
-    for (run, sim) in rows.iter().enumerate() {
-        keyed.push((run, sim, &sim.whole, [all(), any()]));
-        for g in &sim.link_communities {
-            keyed.push((run, sim, g, [g.group.to_string(), any()]));
-        }
-        for g in &sim.cell_types {
-            keyed.push((run, sim, g, [all(), name(g.group)]));
-        }
-    }
+    // each run's reads, keyed by stratum as regular lra keys its long tables
+    let keyed: Vec<(usize, &SimRow, &StratumRead, [String; 2])> = (rows.iter().enumerate())
+        .flat_map(|(run, sim)| sim.strata.iter().map(move |g| (run, sim, g)))
+        .map(|(run, sim, g)| {
+            let keys = match g.stratum {
+                Stratum::Whole => [all(), any()],
+                Stratum::LinkCommunity(k) => [k.to_string(), any()],
+                Stratum::CellType(c) => [all(), name(c)],
+            };
+            (run, sim, g, keys)
+        })
+        .collect();
     // p-values and local fdrs per stratum and scenario replicate, over its
     // pairs: what one stratified `lra` run fills its stratum's table with
     let mut families: std::collections::BTreeMap<(&[String; 2], String, usize), Vec<usize>> =
         Default::default();
     for (i, (_, sim, _, keys)) in keyed.iter().enumerate() {
-        let scenario = super::compare::describe(&sim.scenario, None);
+        let scenario = super::scenarios::describe(&sim.scenario, None);
         families
             .entry((keys, scenario, sim.scenario.rep))
             .or_default()
@@ -495,25 +484,25 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
         .i(HETEROGENEOUS, |r| r.scenario.heterogeneous as usize)
         .i(MARKER, |r| r.scenario.marker as usize)
         .i(REP, |r| r.scenario.rep)
-        .f("truth", |r| r.truth)
-        .f("truth_exposed", |r| r.truth_exposed)
+        .f("truth", |r| r.truth())
+        .f("truth_exposed", |r| r.truth_exposed())
         .i(ESTIMABLE, |r| r.estimable() as usize)
-        .f("effect_dr", |r| r.estimate.theta)
-        .f("effect_dr_se", |r| r.estimate.se)
-        .f("effect_dr_df", |r| r.estimate.df)
-        .est("marginal_cor", |r| r.marginal_cor)
-        .est("effect_unadj", |r| r.unadj)
-        .est_interval("effect_ipw", |r| r.ipw)
-        .f("effect_outcome", |r| r.outcome.theta)
-        .est("effect_dr_incompetent", |r| r.incompetent)
-        .est("estimate_section", |r| r.steps[0])
-        .est("estimate_spatial", |r| r.steps[1])
-        .est("estimate_identity", |r| r.steps[2])
-        .est("effect_dr_contrast", |r| r.contrast)
+        .f("effect_dr", |r| r.estimate().theta)
+        .f("effect_dr_se", |r| r.estimate().se)
+        .f("effect_dr_df", |r| r.estimate().df)
+        .est("marginal_cor", |r| r.marginal_cor())
+        .est("effect_unadj", |r| r.unadj())
+        .est_interval("effect_ipw", |r| r.ipw())
+        .f("effect_outcome", |r| r.outcome().theta)
+        .est("effect_dr_incompetent", |r| r.incompetent())
+        .est("estimate_section", |r| r.steps()[0])
+        .est("estimate_spatial", |r| r.steps()[1])
+        .est("estimate_identity", |r| r.steps()[2])
+        .est("effect_dr_contrast", |r| r.contrast())
         .i(DOSE_RESPONSE, |r| r.scenario.dose_response as usize)
         .f(DOSE_MIDPOINT, |r| r.scenario.dose_midpoint)
         .i(DOSE_ORDER, |r| r.scenario.dose_order as usize)
-        .f("mean_overlap", |r| r.estimate.mean_h)
+        .f("mean_overlap", |r| r.estimate().mean_h)
         .f("misclassified", |r| r.misclassified)
         .i("celltype_tested", |r| r.baselines.celltype_tested);
     let b = |f: fn(&Baselines) -> f64| move |r: &SimRow| f(&r.baselines);
@@ -525,6 +514,7 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
         .f("contact_p", b(|x| x.contact_p))
         .f("coexpr_log_or", b(|x| x.coexpr_log_or))
         .f("coexpr_se", b(|x| x.coexpr_se))
+        .f("coexpr_df", b(|x| x.coexpr_df))
         .f("coexpr_p", b(|x| x.coexpr_p))
         .f("seconds", |r| r.seconds)
         .f("baseline_seconds", |r| r.baseline_seconds);
@@ -536,7 +526,7 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
         .f("region_estimate", g(|x| x.estimate.theta))
         .f("region_se", g(|x| x.estimate.se))
         .f("region_df", g(|x| x.estimate.df))
-        .f("region_reject", g(|x| rejected(x.estimate)))
+        .d("region_p", g(|x| x.estimate.p()))
         .f("region_jackknife_ratio", g(|x| x.jackknife.competent))
         .f(
             "region_jackknife_vs_rest_ratio",
@@ -544,14 +534,18 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
         )
         .f("region_vs_rest", g(|x| x.versus_rest.theta))
         .f("region_vs_rest_se", g(|x| x.versus_rest.se))
-        .f("region_vs_rest_reject", g(|x| rejected(x.versus_rest)));
-    for (k, m) in COMPARED.iter().enumerate() {
-        c.i(&reject(m), |r| r.rejections()[k] as usize);
-    }
-    c.f("effect_unadj_df", |r| r.unadj.df)
-        .f("effect_ipw_df", |r| r.ipw.df)
-        .f("effect_outcome_se", |r| r.outcome.se)
-        .f("effect_outcome_df", |r| r.outcome.df);
+        .d("region_vs_rest_p", g(|x| x.versus_rest.p()));
+    // each method's p, in f64 so a p below a float's smallest value is kept
+    // for a scorer's `-log10 p`; the baselines' are among their columns
+    c.d("effect_dr_p", |r| r.estimate().p())
+        .d("marginal_cor_p", |r| r.marginal_cor().p())
+        .d("effect_unadj_p", |r| r.unadj().p())
+        .d("effect_ipw_p", |r| r.ipw().p())
+        .d("effect_outcome_p", |r| r.outcome().p());
+    c.f("effect_unadj_df", |r| r.unadj().df)
+        .f("effect_ipw_df", |r| r.ipw().df)
+        .f("effect_outcome_se", |r| r.outcome().se)
+        .f("effect_outcome_df", |r| r.outcome().df);
     c.text("causal_link_communities", |r| {
         let ids: Vec<String> = r
             .causal_link_communities
@@ -560,11 +554,8 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
             .collect();
         ids.join(",")
     })
-    .i("link_communities_read", |r| r.link_communities.len());
+    .i("link_communities_read", |r| {
+        GroupKind::LinkCommunity.reads(r).count()
+    });
     c
-}
-
-/// 1 where `e` rejects at 5%, else 0.
-fn rejected(e: Estimate) -> f64 {
-    f64::from(u8::from(e.rejects()))
 }

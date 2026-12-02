@@ -4,7 +4,9 @@
 //! identity step is not. The nested designs share the full matrix.
 
 use super::{estimate_pair, lattice, lattice_contacts, lattice_cut, overlap_terms};
-use crate::lr_activity::ligand_effect::confounders::{depth_basis, freq_per_section, DEPTH_COLS};
+use crate::lr_activity::ligand_effect::confounders::{
+    depth_basis, freq_per_section, CONTACT_COUNT_COLS, DEPTH_COLS,
+};
 use crate::lr_activity::ligand_effect::crossfit::Design;
 use crate::lr_activity::ligand_effect::estimate::PairData;
 use crate::lr_activity::ligand_effect::folds::spatial_folds;
@@ -334,7 +336,7 @@ fn steps_are_nested_prefixes_of_one_matrix() {
     let identity = spatial + 4 + 4 + 1 + 1;
     let widths: Vec<usize> = t.steps.iter().map(|s| s.design.p()).collect();
     assert_eq!(widths, [section, spatial, identity]);
-    assert_eq!(t.design.p(), identity + DEPTH_COLS);
+    assert_eq!(t.design.p(), identity + DEPTH_COLS + CONTACT_COUNT_COLS);
     for s in &t.steps {
         assert!(std::ptr::eq(s.design.view(&t.design).x, &*t.design.x));
     }

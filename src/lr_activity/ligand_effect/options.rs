@@ -57,7 +57,7 @@ pub struct EffectOpts {
     /// ([`super::fits::Reads`]), which the guard then reports as not estimable all the
     /// same; for tests that check skipping them changes nothing.
     pub fit_thin: bool,
-    /// How a region row near significance is jackknifed
+    /// How a region row is jackknifed
     /// ([`super::jackknife`]).
     pub region_jackknife: RegionJackknife,
 }

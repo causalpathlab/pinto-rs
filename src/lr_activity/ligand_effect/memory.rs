@@ -22,8 +22,11 @@ const PROPENSITIES_KEPT: usize = 1 + super::tissue::STEP_NAMES.len();
 /// at each threshold of the grid (τ = 0, the curve quantiles and the
 /// headline) and each adjustment step's at the headline, each a
 /// receiver-length vector.
-const SHARED_BASES: usize =
-    2 + super::options::CURVE_QUANTILES.len() + super::tissue::STEP_NAMES.len();
+const SHARED_BASES: usize = MAIN_PROPENSITIES + super::tissue::STEP_NAMES.len();
+
+/// Of [`SHARED_BASES`], the main propensities: one at each threshold of the
+/// grid, each with its infinitesimal jackknife once built.
+const MAIN_PROPENSITIES: usize = 2 + super::options::CURVE_QUANTILES.len();
 
 /// Memory held beside the data: `vectors` receiver-length vectors and `kept`
 /// propensities, each one too.
@@ -37,10 +40,18 @@ pub(super) fn pair_memory(vectors: usize, tissue: &Tissue) -> usize {
     held(vectors, PROPENSITIES_KEPT, tissue)
 }
 
-/// Memory one live ligand holds: its live pair, and its share's
-/// propensities ([`held`]).
-pub(super) fn ligand_memory(vectors: usize, tissue: &Tissue) -> usize {
-    held(vectors, SHARED_BASES, tissue)
+/// Memory one live ligand holds: its live pair, its share's propensities
+/// ([`held`]), and the infinitesimal jackknife each of its main ones builds
+/// ([`influence_bytes`]), `own` its own columns.
+pub(super) fn ligand_memory(vectors: usize, own: usize, tissue: &Tissue) -> usize {
+    held(vectors, SHARED_BASES, tissue) + MAIN_PROPENSITIES * influence_bytes(own, tissue)
+}
+
+/// One propensity's infinitesimal jackknife
+/// ([`super::propensity_influence::PropensityInfluence`]): per fold, the
+/// solved tiles' scores, `(design columns + own) × tiles` doubles.
+pub(super) fn influence_bytes(own: usize, tissue: &Tissue) -> usize {
+    tissue.cf.k * (tissue.design.p() + own) * tissue.cf.n_clusters() * 8
 }
 
 /// The design's bytes that stay in a core's share of the cache: every pass

@@ -298,28 +298,27 @@ pub struct LraView {
     together_drawn: Option<(TogetherKey, Together)>,
     /// How the pairs' links are read by cell type.
     pub look: TypeLook,
-    /// The run's `lra simulate` check by group, when it planted in link
-    /// communities or cell types ([`power_by_group`]); empty otherwise.
-    pub power_by_group: Vec<GroupPower>,
+    /// The run's `lra simulate` numbers by group, when it planted in link
+    /// communities or cell types ([`simulate_by_group`]); empty otherwise.
+    pub simulate_by_group: Vec<SimulatedGroups>,
 }
 
-/// One kind of group's `lra simulate` check: each group's runs and
-/// rejections by role at each effect size.
-pub type GroupPower = (
+/// One kind of group's `lra simulate` numbers: each group's runs, mean
+/// estimate and mean truth by role at each effect size.
+pub type SimulatedGroups = (
     crate::lr_activity::ligand_effect::simulate::GroupKind,
-    Vec<crate::lr_activity::ligand_effect::output::GroupRates>,
+    Vec<crate::lr_activity::ligand_effect::output::GroupNumbers>,
 );
 
-/// The run's recorded `lra simulate` check (its manifest's
-/// `outputs.lra.simulate`) by group: each kind's table of group reads
-/// beside it (receiver cell types, link communities) that exists, read
-/// into each group's power, reach and type I error at each effect size;
-/// empty without one.
-pub fn power_by_group(
+/// The run's recorded `lra simulate` (its manifest's
+/// `outputs.lra.simulate`) by group: the table of stratum reads beside it,
+/// read into each group's numbers by role at each effect size, for each kind
+/// it has (receiver cell types, link communities); empty without one.
+pub fn simulate_by_group(
     manifest: &std::path::Path,
     meta: &crate::util::metadata::PintoMetadata,
-) -> Vec<GroupPower> {
-    use crate::lr_activity::ligand_effect::output::{read_group_rates, strata_table_beside};
+) -> Vec<SimulatedGroups> {
+    use crate::lr_activity::ligand_effect::output::{read_group_numbers, strata_table_beside};
     let Some(table) = meta
         .outputs
         .lra
@@ -334,7 +333,7 @@ pub fn power_by_group(
     else {
         return Vec::new();
     };
-    read_group_rates(&path).unwrap_or_default()
+    read_group_numbers(&path).unwrap_or_default()
 }
 
 impl LraView {
@@ -357,7 +356,7 @@ impl LraView {
             look: TypeLook::default(),
             together: false,
             together_drawn: None,
-            power_by_group: Vec::new(),
+            simulate_by_group: Vec::new(),
         };
         let first = v.stage(Which::At(0))?;
         v.commit(first);

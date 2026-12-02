@@ -10,6 +10,7 @@
 //! | share of each cell type among contacts (optional) | annotated sender cell type |
 //! | region indicators within each section (optional) | a labelled region, e.g. a donor-only patch |
 //! | receiver log depth (piecewise linear), neighbour mean log depth | detection |
+//! | number of contacts (log and linear) | what exposure and bleed are summed over |
 //!
 //! The smooth fields stand in for unmeasured regional confounders because
 //! contact exposure varies at the scale of one cell while they vary over
@@ -30,7 +31,7 @@
 //! ligand, receptor competence) are added per pair, not here.
 //!
 //! The groups are laid out in the order of the sequential adjustment
-//! (section, smooth, identity, depth), so each adjustment step is a column
+//! (section, smooth, identity, depth, contact count), so each adjustment step is a column
 //! prefix of the one matrix and needs no copy of it.
 
 use super::contacts::Contacts;
@@ -146,7 +147,8 @@ pub fn build(inp: &ConfounderInputs<'_>) -> (DMatrix<f32>, Vec<Group>) {
         + 2 * k
         + 2 * n_type_cols
         + region_cols.len()
-        + DEPTH_COLS;
+        + DEPTH_COLS
+        + CONTACT_COUNT_COLS;
     // Filled column by column, so the only full-size allocation is the
     // matrix itself.
     let mut x = DMatrix::<f32>::zeros(n, p);
@@ -245,6 +247,11 @@ pub fn build(inp: &ConfounderInputs<'_>) -> (DMatrix<f32>, Vec<Group>) {
     }
     put(&mut x, &inp.contacts.mean(inp.log_depth));
     close(&mut groups, "depth".into(), DEPTH_COLS);
+
+    for col in contact_count_basis(inp.contacts) {
+        put(&mut x, &col);
+    }
+    close(&mut groups, "contact count".into(), CONTACT_COUNT_COLS);
     debug_assert_eq!(at, p);
     debug_assert_eq!(groups.last().map(|g| g.cols.end), Some(p));
     (x, groups)
@@ -289,6 +296,24 @@ const DEPTH_KNOTS: [f64; 4] = [0.2, 0.4, 0.6, 0.8];
 /// The depth group's width: the receiver's depth basis and the neighbours'
 /// mean log depth.
 pub const DEPTH_COLS: usize = DEPTH_KNOTS.len() + 2;
+
+/// The contact-count group's width ([`contact_count_basis`]).
+pub const CONTACT_COUNT_COLS: usize = 2;
+
+/// The receiver's number of contacts `d`, as `log(1 + d)` and `d`. Exposure
+/// sums the ligand over the contacts and bleed sums the neighbours' counts
+/// over them, so both grow with `d`: the contact count is a cause the two
+/// share, and the propensity, which sees no bleed, must see it for the
+/// estimate to be doubly robust (the outcome model sees bleed itself). The
+/// logarithm carries the saturation of a thresholded sum, the count its
+/// growth. Shared by every pair, so it costs the per-ligand propensity
+/// nothing.
+pub(super) fn contact_count_basis(contacts: &Contacts) -> [Vec<f64>; CONTACT_COUNT_COLS] {
+    let d: Vec<f64> = (0..contacts.adj.len())
+        .map(|i| contacts.degree(i) as f64)
+        .collect();
+    [d.iter().map(|x| x.ln_1p()).collect(), d]
+}
 
 /// The receiver's log depth, piecewise linear: the log depth and a hinge
 /// `max(0, d − q)` at each knot. Depth drives detection, so both the

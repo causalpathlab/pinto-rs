@@ -21,6 +21,8 @@ pub struct EffectRow {
     pub threshold: f64,
     pub coexpr_log_or: f64,
     pub coexpr_se: f64,
+    /// The co-expression SE's df: the effective tiles less one.
+    pub coexpr_df: f64,
     /// The correlation of the response and `log1p` contact ligand over
     /// competent receivers ([`super::association::marginal_correlation`]), combined
     /// over weightings.
@@ -42,14 +44,16 @@ pub struct EffectRow {
     /// (`--marginal-baselines`, pooled row only; `None` elsewhere).
     pub marginal: Option<Baselines>,
     /// The delete-one-tile jackknife's SE ratios, by which `effects` was
-    /// widened (region rows near significance only; NaN elsewhere).
+    /// widened (region rows only; NaN elsewhere).
     pub jackknife: Jackknife,
     // From here on filled in by `report`, once every pair is in.
-    /// Two-sided p of the headline (the competent effect) against the t reference with
-    /// clusters − 1 degrees of freedom ([`super::inference::Estimate::p`]).
+    /// Two-sided p of the headline (the competent effect) against the t
+    /// reference with its df: the effective clusters less one, Barnard and
+    /// Rubin's once choices are combined ([`super::inference::Estimate::p`]).
     pub effect_dr_p: f64,
-    /// One-sided (positive) normal p of the co-expression log odds ratio,
-    /// and its local fdr among the section's pairs under the null fitted to
+    /// One-sided (positive) p of the co-expression log odds ratio on t with
+    /// its df (`coexpr_df`; NaN where its contacts lie in one tile, which
+    /// leaves no variance to estimate), and its local fdr among the section's pairs under the null fitted to
     /// their bulk, signal above the null only ([`super::report::report`]);
     /// NaN in a section too small to fit.
     pub coexpr_p: f64,
@@ -68,7 +72,7 @@ impl EffectRow {
     /// identity share, the rest blank for the estimate to fill.
     pub fn pending(
         effects: ScopeEffects,
-        (coexpr_log_or, coexpr_se): (f64, f64),
+        (coexpr_log_or, coexpr_se, coexpr_df): (f64, f64, f64),
         exposure_eta2: f64,
     ) -> Self {
         Self {
@@ -83,6 +87,7 @@ impl EffectRow {
             threshold: f64::NAN,
             coexpr_log_or,
             coexpr_se,
+            coexpr_df,
             marginal_cor: Estimate::nan(0, 0),
             effects,
             exposure_eta2,
@@ -152,10 +157,14 @@ impl CurvePoint {
 /// An estimate read two ways: on the log scale it is estimated on (the
 /// signed mean `log1p` program), as a mean (θ) with SD = SE and a 95%
 /// interval from the t reference (the mean and SD are the estimate's own
-/// `theta` and `se`); and as a % change of the program,
-/// `100 (e^θ − 1)`, with the delta-method SD `100 e^θ SE` and the log-scale
+/// `theta` and `se`); and as a % change, `100 (e^θ − 1)`, with the delta-method SD `100 e^θ SE` and the log-scale
 /// interval's endpoints mapped through the same function (which keeps
-/// them above −100% and exact under the monotone map).
+/// them above −100% and exact under the monotone map). The % change is of
+/// the response as estimated, a weighted mean of `log1p(count / sf)`:
+/// `e^θ` is the ratio, exposed over unexposed, of the program genes'
+/// weighted geometric means of `1 + count / sf` (with signed weights, of
+/// the up genes' over the down genes'). It is not a change of the counts
+/// themselves, and the `1 +` pulls it toward 0 for sparse genes.
 #[derive(Clone, Copy, Debug)]
 pub struct Moments {
     pub lo: f64,

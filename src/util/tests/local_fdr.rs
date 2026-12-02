@@ -81,3 +81,17 @@ fn nan_has_no_local_fdr_and_infinity_is_signal() {
     let few = two_groups(&[1.0, f64::NAN], NormalNull::THEORETICAL);
     assert!(few.lfdr.iter().all(|l| l.is_nan()));
 }
+
+/// A null alone reads as null into its tails: at the size lra fits a
+/// section's pairs at, the most extreme of 100 null statistics is not
+/// called signal (the kernel density's smoothing outweighs each
+/// statistic's own kernel, as a simulation against Lindsey's method showed).
+#[test]
+fn a_null_alone_is_null_in_its_tails() {
+    for n in [100, 400] {
+        let z = normal_quantiles(n, 0.0, 1.0);
+        let fit = two_groups(&z, NormalNull::THEORETICAL);
+        let least = fit.lfdr.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!(least > 0.5, "n {n}: smallest lfdr {least}");
+    }
+}

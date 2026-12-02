@@ -12,11 +12,10 @@ use super::mcp::{
 use super::script;
 use crate::lr_activity::args::LraMethod;
 use crate::lr_activity::ligand_effect::output::{
-    self, compare_runs, lra_simulate_path, percent_text, rank_pooled, read_planted_region,
-    read_pooled_effects, read_sim_runs,
+    self, lra_simulate_path, percent_text, rank_pooled, read_planted_region, read_pooled_effects,
+    read_sim_runs,
 };
 use crate::lr_activity::ligand_effect::shard::{self, Shard};
-use crate::lr_activity::ligand_effect::simulate::COMPARED;
 use crate::mcp::shown_path;
 use crate::tui::flag_value;
 use crate::util::cli::{choices, value_name};
@@ -1116,8 +1115,8 @@ fn lra_reply(
         pieces.push(Content::Next(vec![Next::new(
             "run_lra_simulate",
             a.simulate_args(run),
-            "no power check for this tissue yet: it shows which effect sizes lra can detect \
-             here and whether it stays calibrated under confounding",
+            "no simulation for this tissue yet: it plants effects of known size here, beside \
+             confounded nulls, to read lra's estimates and p-values against",
         )]));
     }
     Ok(pieces)
@@ -1427,33 +1426,38 @@ fn sim_shard_reply(shard: Shard, argv: &[String], out: &str, made: &[PathBuf]) -
     ]
 }
 
-/// The reply to a finished `pinto lra simulate`: the comparison table, and
-/// the command that made it when known.
+/// The reply to a finished `pinto lra simulate`: per scenario its runs and
+/// the share with an estimate, each kind of group read with its numbers by
+/// role, the tables written, and the command that made it when known.
+/// Numbers only: every run's estimates, SEs, p-values and truths are in the
+/// tables, for the reader to make the call.
 fn simulate_reply(command: Option<&[String]>, made: &[PathBuf]) -> anyhow::Result<Vec<Content>> {
     use crate::lr_activity::ligand_effect::simulate::GroupRole;
     let table = made[0].to_string_lossy();
     let runs = read_sim_runs(&table)?;
-    let mut reply = comparison_summary(&runs, read_planted_region(&table).as_deref());
+    let scenarios: Vec<Value> =
+        output::scenario_counts(&runs, read_planted_region(&table).as_deref())
+            .into_iter()
+            .map(|(scenario, n, estimable)| {
+                json!({ "scenario": scenario, "runs": n, "estimable": share(estimable) })
+            })
+            .collect();
+    let mut reply = json!({
+        "runs": runs.len(),
+        "scenarios": scenarios,
+        "reading": SIMULATE_READING,
+    });
     if let Some(argv) = command {
         reply["command"] = script::pinto_line(argv).into();
     }
-    // under an effect planted in groups, each group's power, reach and type
-    // I error per effect size, for each kind read (cell types, link
-    // communities)
-    let rate = |k: usize, n: usize| {
-        if n == 0 {
-            Value::Null
-        } else {
-            share(k as f64 / n as f64)
-        }
-    };
+    // under an effect planted in groups, each group's numbers per effect size
+    // and role, for each kind read (cell types, link communities); a table
+    // an older pinto wrote is passed over, said so
     let strata = output::strata_table_beside(&table).map(PathBuf::from);
     let strata = strata.filter(|path| path.exists());
-    // only the kinds read (nothing when nothing was planted in groups); a
-    // table an older pinto wrote is passed over, said so
     let kinds = match strata
         .as_ref()
-        .map(|p| output::read_group_rates(&p.to_string_lossy()))
+        .map(|p| output::read_group_numbers(&p.to_string_lossy()))
     {
         Some(Ok(kinds)) => kinds,
         Some(Err(e)) => {
@@ -1462,72 +1466,45 @@ fn simulate_reply(command: Option<&[String]>, made: &[PathBuf]) -> anyhow::Resul
         }
         None => Vec::new(),
     };
-    for (kind, rates) in kinds {
-        let rates: Vec<Value> = rates
+    for (kind, groups) in kinds {
+        let groups: Vec<Value> = groups
             .into_iter()
             .map(|g| {
                 let mut v = json!({"effect_pve": g.effect_pve, kind.reply_key(): &*g.group});
                 for (r, role) in GroupRole::ALL.iter().enumerate() {
-                    v[format!("{}_runs", role.name())] = g.runs[r].into();
-                    v[role.rate().replace(' ', "_").to_lowercase()] =
-                        rate(g.rejected[r], g.runs[r]);
+                    if g.runs[r] == 0 {
+                        continue;
+                    }
+                    v[role.name()] = json!({
+                        "runs": g.runs[r],
+                        "mean_estimate": g.mean_estimate[r],
+                        "mean_truth": g.mean_truth[r],
+                    });
                 }
                 v
             })
             .collect();
-        reply[format!("by_{}", kind.reply_key())] = json!(rates);
+        reply[format!("by_{}", kind.reply_key())] = json!(groups);
     }
     let written: Vec<String> = made.iter().chain(&strata).map(|p| shown_path(p)).collect();
     reply["written"] = json!(written);
     Ok(vec![Content::Json(reply)])
 }
 
-/// Each method's share of runs rejecting at 5%, per scenario (type I error
-/// where nothing is planted or the field is shifted, power elsewhere), the
-/// estimable share, and the means over the confounded nulls and the
-/// planted effects.
-pub(super) fn comparison_summary(runs: &[output::SimRun], planted: Option<&str>) -> Value {
-    let c = compare_runs(runs, planted);
-    let rates = |r: &[f64; COMPARED.len()]| -> Value {
-        COMPARED
-            .iter()
-            .zip(r)
-            .map(|(m, x)| ((*m).to_string(), share(*x)))
-            .collect::<Map<_, _>>()
-            .into()
-    };
-    let scenarios: Vec<Value> = c
-        .scenarios
-        .iter()
-        .map(|s| {
-            json!({
-                "scenario": s.scenario,
-                "rate": if s.null { "type I" } else { "power" },
-                "runs": s.runs,
-                "estimable": share(s.estimable),
-                "reject": rates(&s.rates),
-            })
-        })
-        .collect();
-    let means: Vec<Value> = c
-        .means
-        .iter()
-        .map(|(label, n, m)| json!({ "over": label, "scenarios": n, "reject": rates(m) }))
-        .collect();
-    json!({
-        "runs": runs.len(),
-        "methods": COMPARED,
-        "scenarios": scenarios,
-        "means": means,
-        "reading": "reject: share of runs significant at 5% per method. dr is lra's \
-                    adjusted effect (doubly robust); marginal the correlation of response and contact ligand; \
-                    unadj the difference in mean response, exposed minus unexposed, with no adjustment; ipw the effect by overlap weights alone; outcome by the outcome regression alone (each with its delete-one-tile jackknife SE); \
-                    celltype, moran, contact and coexpr the co-expression baselines (CellPhoneDB/CellChat, SpatialDM, \
-                    NICHES/COMMOT, lra's log odds). Trust lra's headline, the outcome regression, \
-                    here when outcome keeps type I near 0.05 under the confounded nulls and \
-                    has power at the effect sizes that matter; dr beside it the same.",
-    })
-}
+/// How to read a `run_lra_simulate` reply and its tables.
+const SIMULATE_READING: &str =
+    "Numbers only, no calls: the tables hold every run's estimate, SE and p per method, \
+     beside its truths, for the reader to score at the level and by the measure it chooses. \
+     {out}.lra-simulate.parquet has one row per run: dr is lra's adjusted effect (doubly \
+     robust, effect_dr_p); marginal the correlation of response and contact ligand \
+     (marginal_cor_p); unadj the difference in mean response, exposed minus unexposed, with \
+     no adjustment (effect_unadj_p); ipw the effect by overlap weights alone (effect_ipw_p); \
+     outcome by the outcome regression alone (effect_outcome_p); celltype, moran, contact \
+     and coexpr the co-expression baselines (CellPhoneDB/CellChat, SpatialDM, NICHES/COMMOT, \
+     lra's log odds; their _p columns). {out}.lra-simulate.by-stratum.parquet has one row \
+     per run and stratum (the whole tissue, each link community, each receiving cell type), \
+     each the row regular stratified lra writes, with the stratum's truths: causal (planted, \
+     reached and identifiable), role, reached_share, sign, truth, truth_exposed.";
 
 #[cfg(test)]
 #[path = "tests/lra.rs"]

@@ -1,7 +1,7 @@
 //! One simulated run's result, and the methods compared across runs.
 
 use super::scenario::Scenario;
-use crate::lr_activity::ligand_effect::baselines::{self, Baselines};
+use crate::lr_activity::ligand_effect::baselines::Baselines;
 use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::jackknife::Jackknife;
 use crate::lr_activity::ligand_effect::rows::EffectRow;
@@ -11,27 +11,6 @@ pub struct SimRow {
     pub ligand: Box<str>,
     pub receptor: Box<str>,
     pub scenario: Scenario,
-    /// What the estimate targets: the realized effect contrasted between the
-    /// arms the estimator sees, under its arm weights, at each threshold, and
-    /// averaged over thresholds by the estimate's own weights.
-    pub truth: f64,
-    /// Mean effect among the truly exposed competent receivers, without the
-    /// estimator. Below `truth`, it shows what misclassified exposure costs;
-    /// above it, what leaning to high thresholds adds.
-    pub truth_exposed: f64,
-    pub estimate: Estimate,
-    pub marginal_cor: Estimate,
-    pub unadj: Estimate,
-    pub ipw: Estimate,
-    /// The outcome regression alone, its SE from the tile jackknife
-    /// ([`crate::lr_activity::ligand_effect::jackknife::EstimatorJackknife`]).
-    pub outcome: Estimate,
-    pub incompetent: Estimate,
-    /// The competent-receiver estimate under the partial adjustments:
-    /// section only, plus the spatial smooth, plus cell identity.
-    pub steps: [Estimate; 3],
-    /// The competent effect minus the receptor-negative one.
-    pub contrast: Estimate,
     /// Share of competent receivers whose seen exposure is not their true
     /// exposure.
     pub misclassified: f64,
@@ -43,19 +22,13 @@ pub struct SimRow {
     /// The estimate read on the planted region's row, when the effect was
     /// planted in one ([`Scenario::region`]).
     pub region: Option<RegionRead>,
-    /// The run read on the whole tissue as a stratum: the pooled row as
-    /// regular `lra` writes it, with its truths.
-    pub whole: GroupRead,
-    /// Under an effect planted in groups (link communities or cell types),
-    /// the run read on each link community the run has, as stratified `lra`
-    /// fits them ([`super::SimCommunities`]); empty otherwise.
-    #[serde(default)]
-    pub link_communities: Vec<GroupRead>,
-    /// Under an effect planted in groups, the run read on every receiver
-    /// cell type the run names, each within its stratum
-    /// ([`super::SimCellTypes`]); empty otherwise.
-    #[serde(default)]
-    pub cell_types: Vec<GroupRead>,
+    /// The run read on each stratum, as stratified `lra` reads it: the whole
+    /// tissue first (the pooled row as regular `lra` writes it, with its
+    /// truths; every pooled estimate is read from it), then under an effect
+    /// planted in groups each link community the run has
+    /// ([`super::SimCommunities`]) and each receiver cell type it names
+    /// ([`super::SimCellTypes`]).
+    pub strata: Vec<StratumRead>,
     /// The run's causal link communities, ascending; empty without them or
     /// under no effect.
     #[serde(default)]
@@ -89,20 +62,20 @@ pub struct RegionRead {
 /// planted in groups is read on both kinds the input has, whichever kind
 /// the effect was planted in.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
-pub struct GroupRead {
-    /// The link community, or the cell type's code; unused for the whole
-    /// tissue ([`SimRow::whole`]).
-    pub group: i64,
+pub struct StratumRead {
+    /// Which stratum: the whole tissue, a link community or a cell type.
+    pub stratum: Stratum,
     /// The planted effect's sign in it: +1 or −1 where the effect was
     /// planted in it (`--effect-sign-mix`), 0 where not, among the groups of
     /// the kind it was planted in; 0 for every group of the other kind. On
-    /// the whole tissue, 1 for a planted pair and 0 for a null one.
+    /// the whole tissue, a planted pair's pooled truth's sign (1 where that
+    /// truth is 0 or undefined), and 0 for a null pair.
     pub sign: f64,
     pub truth: f64,
     pub truth_exposed: f64,
     /// The share of its competent receivers that truly respond to the
     /// planted effect, whichever kind of group it was planted in: 0 for a
-    /// group the effect never reaches, where a rejection is a type I error.
+    /// group the effect never reaches.
     pub reached_share: f64,
     /// The row regular stratified `lra` writes for the stratum
     /// ([`crate::lr_activity::ligand_effect::estimate::stratum_row`]): every
@@ -111,33 +84,42 @@ pub struct GroupRead {
     pub row: EffectRow,
 }
 
+/// A stratum a run is read on, as stratified `lra` keys it.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stratum {
+    Whole,
+    LinkCommunity(i64),
+    /// A receiver cell type, by its code.
+    CellType(i64),
+}
+
+impl Stratum {
+    /// The kind of group it is; `None` for the whole tissue.
+    pub fn kind(self) -> Option<GroupKind> {
+        match self {
+            Self::Whole => None,
+            Self::LinkCommunity(_) => Some(GroupKind::LinkCommunity),
+            Self::CellType(_) => Some(GroupKind::CellType),
+        }
+    }
+}
+
 /// What a group read measures, by where the planted effect truly went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupRole {
-    /// Planted in it, reached, and identifiable ([`GroupRead::causal`]): its
-    /// rejections are power.
+    /// Planted in it, reached, and identifiable ([`StratumRead::causal`]).
     Causal,
-    /// Not planted in it, but some of its receivers respond (a cell type
-    /// overlapping a causal community, or a community sharing receivers
-    /// with a causal one): its rejections are what reaches it.
+    /// Not causal, but some of its receivers respond: a cell type
+    /// overlapping a causal community, a community sharing receivers with a
+    /// causal one, or a group planted in and reached whose truth is not
+    /// identifiable (zero, undefined, or flipped from the planted sign).
     Reached,
-    /// None of its receivers respond, planted in it or not: its rejections
-    /// are type I errors. (A group planted in and reached whose effect is not
-    /// identifiable reads as reached.)
+    /// None of its receivers respond, planted in it or not.
     Untouched,
 }
 
 impl GroupRole {
     pub const ALL: [Self; 3] = [Self::Causal, Self::Reached, Self::Untouched];
-
-    /// What its rejections rate: `power`, `reach` or `type I`.
-    pub fn rate(self) -> &'static str {
-        match self {
-            Self::Causal => "power",
-            Self::Reached => "reach",
-            Self::Untouched => "type I",
-        }
-    }
 
     /// As the summary and the tables name it.
     pub fn name(self) -> &'static str {
@@ -198,16 +180,13 @@ impl GroupKind {
         }
     }
 
-    /// A run's reads on groups of this kind.
-    pub fn reads(self, r: &SimRow) -> &[GroupRead] {
-        match self {
-            Self::CellType => &r.cell_types,
-            Self::LinkCommunity => &r.link_communities,
-        }
+    /// A run's reads on groups of this kind, in the run's order.
+    pub fn reads(self, r: &SimRow) -> impl Iterator<Item = &StratumRead> {
+        (r.strata.iter()).filter(move |s| s.stratum.kind() == Some(self))
     }
 }
 
-impl GroupRead {
+impl StratumRead {
     /// The doubly robust estimate, with its tile-jackknife SE.
     pub fn estimate(&self) -> Estimate {
         self.row.effects.competent
@@ -222,11 +201,16 @@ impl GroupRead {
     /// (it has the planted effect's sign), at least one of its competent
     /// receivers truly responds (`reached_share` > 0), and the effect is
     /// identifiable there: its `truth`, the realized effect contrasted between
-    /// the arms the estimator sees in the group, is defined and nonzero, so an
-    /// unbiased estimator centres away from zero. A group planted in but not
+    /// the arms the estimator sees in the group, is defined, nonzero and of
+    /// the planted sign, so an unbiased estimator centres away from zero on
+    /// the side planted (heavy misclassification can flip a group's truth). A group planted in but not
     /// so reads as reached or untouched ([`GroupRole`]).
     pub fn causal(&self) -> bool {
-        self.sign != 0.0 && self.reached_share > 0.0 && self.truth.is_finite() && self.truth != 0.0
+        self.sign != 0.0
+            && self.reached_share > 0.0
+            && self.truth.is_finite()
+            && self.truth != 0.0
+            && self.truth.signum() == self.sign.signum()
     }
 
     pub fn role(&self) -> GroupRole {
@@ -242,33 +226,67 @@ impl GroupRead {
 
 impl SimRow {
     pub fn estimable(&self) -> bool {
-        self.estimate.theta.is_finite() && self.estimate.se.is_finite()
+        let e = self.estimate();
+        e.theta.is_finite() && e.se.is_finite()
     }
-    /// The estimate rejects at 5%; a run without one does not.
-    pub fn rejected(&self) -> bool {
-        self.estimable() && self.estimate.rejects()
+
+    /// The run read on the whole tissue: the pooled row and its truths.
+    pub fn whole(&self) -> &StratumRead {
+        self.strata
+            .iter()
+            .find(|s| s.stratum == Stratum::Whole)
+            .expect("a simulate row holds its whole-tissue read")
     }
-    /// Whether each method of [`COMPARED`] rejects at 5%.
-    pub fn rejections(&self) -> [bool; COMPARED.len()] {
-        let b = |k: usize| baselines::rejects((baselines::METHODS[k].1)(&self.baselines));
-        [
-            self.marginal_cor.rejects(),
-            self.unadj.rejects(),
-            self.ipw.rejects(),
-            self.outcome.rejects(),
-            b(0),
-            b(1),
-            b(2),
-            b(3),
-            self.rejected(),
-        ]
+
+    /// What the estimate targets: the realized effect contrasted between the
+    /// arms the estimator sees, under its arm weights, at each threshold, and
+    /// averaged over thresholds by the estimate's own weights.
+    pub fn truth(&self) -> f64 {
+        self.whole().truth
+    }
+
+    /// Mean effect among the truly exposed competent receivers, without the
+    /// estimator. Below `truth`, it shows what misclassified exposure costs;
+    /// above it, what leaning to high thresholds adds.
+    pub fn truth_exposed(&self) -> f64 {
+        self.whole().truth_exposed
+    }
+
+    /// The doubly robust estimate, the pooled headline.
+    pub fn estimate(&self) -> Estimate {
+        self.whole().row.effects.competent
+    }
+
+    pub fn marginal_cor(&self) -> Estimate {
+        self.whole().row.marginal_cor
+    }
+
+    pub fn unadj(&self) -> Estimate {
+        self.whole().row.effects.unadj
+    }
+
+    pub fn ipw(&self) -> Estimate {
+        self.whole().row.effects.ipw
+    }
+
+    /// The outcome regression alone, its SE from the tile jackknife
+    /// ([`crate::lr_activity::ligand_effect::jackknife::EstimatorJackknife`]).
+    pub fn outcome(&self) -> Estimate {
+        self.whole().row.effects.outcome
+    }
+
+    pub fn incompetent(&self) -> Estimate {
+        self.whole().row.effects.incompetent
+    }
+
+    /// The competent-receiver estimate under the partial adjustments:
+    /// section only, plus the spatial smooth, plus cell identity.
+    pub fn steps(&self) -> [Estimate; 3] {
+        self.whole().row.effects.steps
+    }
+
+    /// The competent effect minus the receptor-negative one.
+    pub fn contrast(&self) -> Estimate {
+        self.whole().row.effects.effect
     }
 }
-
-/// The methods `lra-simulate` compares at 5%: the marginal correlation, the
-/// unadjusted difference, overlap weights alone, the outcome regression alone,
-/// the co-expression baselines
-/// ([`super::super::baselines::METHODS`]) and the estimator.
-pub const COMPARED: [&str; 9] = [
-    "marginal", "unadj", "ipw", "outcome", "celltype", "moran", "contact", "coexpr", "dr",
-];

@@ -110,16 +110,16 @@ pub struct LraInputArgs {
         value_enum,
         default_value_t = RegionJackknife::NoRefit,
         help_heading = "Input",
-        help = "How a region row's SE is widened near significance",
-        long_help = "How a --region row whose effect, or contrast with the rest, has p < 0.2\n\
-                     is checked by a delete-one-tile jackknife over the tiles of its\n\
-                     sections; its SEs are widened by the jackknife over the clustered SE,\n\
-                     never narrowed.\n\
+        help = "How a region row's SE is widened by the tile jackknife",
+        long_help = "How every --region row, its effect and its contrast with the rest, is\n\
+                     checked by a delete-one-tile jackknife over the tiles of its sections;\n\
+                     its SEs are widened by the jackknife over the clustered SE, never\n\
+                     narrowed.\n\
                      no-refit (default): the tile leaves the averages alone, the nuisance\n\
                      fits kept, all replicates read from one pass of them.\n\
                      refit: each replicate refits the nuisance models without the tile,\n\
                      so their own error counts. Conservative, at a large cost in power and\n\
-                     one refit per tile.\n\
+                     one refit per tile of every region row.\n\
                      Neither removes confounding finer than the spatial smooth follows: a\n\
                      hidden field at that scale, driving both ligand and response inside a\n\
                      region, biases its row as it biases the pooled one."
@@ -361,13 +361,13 @@ pub struct SrtLrActivityArgs {
         default_value_t = crate::lr_activity::ligand_effect::PERMUTATIONS,
         requires = "marginal_baselines",
         value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..),
-        help = "Permutations of each --marginal-baselines test",
-        long_help = "Permutations of each --marginal-baselines permutation test (needs\n\
-                     --marginal-baselines). Moran's I and the contact score stop early once\n\
-                     their side of 5% is settled; the cell-type test runs all N, since\n\
-                     its per-type-pair table's p and q need them. Its summary is\n\
-                     Bonferroni-corrected over the type pairs, so with m tested type pairs\n\
-                     it can reject only when m / (1 + N) < 0.05: many types need more."
+        help = "Permutations of the --marginal-baselines cell-type test",
+        long_help = "Permutations of the --marginal-baselines cell-type label test (needs\n\
+                     --marginal-baselines), all N run, since its per-type-pair table's p\n\
+                     and q need them. Its summary is Bonferroni-corrected over the type\n\
+                     pairs, so its p is at least m / (1 + N) with m tested type pairs: many\n\
+                     types need more. Moran's I and the contact score run none: their p is\n\
+                     the z-score test on the exact moments of their permutation null."
     )]
     pub marginal_permutations: usize,
 
@@ -468,7 +468,7 @@ pub struct LraSimulateArgs {
         help = "Plant the effect only on receivers in this --region label",
         long_help = "Plant every scenario's effect only on receivers in this region (a\n\
                      label of the --region table), and read the estimate, its truth and\n\
-                     its rejection on that region's row as well as the pooled one. The\n\
+                     its p on that region's row as well as the pooled one. The\n\
                      hidden confounders still act everywhere. Needs --region."
     )]
     pub plant_region: Option<Box<str>>,
@@ -502,8 +502,7 @@ pub struct LraSimulateArgs {
                      and on every receiver cell type too when the input names them, each\n\
                      against the truth of its own arms, into\n\
                      {out}.lra-simulate.by-stratum.parquet (a row per run and stratum):\n\
-                     power on the causal communities, what reaches a group some of whose\n\
-                     receivers respond, type I error on those none of whose do. A group is\n\
+                     the row stratified lra writes, with its truths. A group is\n\
                      causal for a run when the effect was planted in it, at least one of its\n\
                      competent receivers truly responds (reached_share > 0), and the effect\n\
                      is identifiable there: its truth, the effect contrasted between the arms\n\
@@ -564,8 +563,7 @@ pub struct LraSimulateArgs {
                      and on every link community too when the --from run has them, each\n\
                      against the truth of its own arms, into\n\
                      {out}.lra-simulate.by-stratum.parquet (a row per run and stratum):\n\
-                     power on the causal types, what reaches a group some of whose\n\
-                     receivers respond, type I error on those none of whose do. A group is\n\
+                     the row stratified lra writes, with its truths. A group is\n\
                      causal for a run when the effect was planted in it, at least one of its\n\
                      competent receivers truly responds (reached_share > 0), and the effect\n\
                      is identifiable there: its truth, the effect contrasted between the arms\n\

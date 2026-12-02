@@ -118,6 +118,7 @@ mod pairs;
 pub mod pipeline;
 #[cfg(feature = "view")]
 pub mod potential_outcomes;
+mod propensity_influence;
 mod receivers;
 mod reference;
 mod regression;

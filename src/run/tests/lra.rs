@@ -734,8 +734,7 @@ fn the_lra_reply_counts_pairs_and_ranks_them_by_p() {
     assert_eq!(top[1]["ligand"], "LIGE1");
 }
 
-/// `rejects` in the order of [`COMPARED`].
-fn run(effect: f64, alpha: f64, rejects: [bool; COMPARED.len()], estimable: bool) -> SimRun {
+fn run(effect: f64, alpha: f64, estimable: bool) -> SimRun {
     SimRun {
         scenario: Scenario {
             effect_pve: effect,
@@ -744,35 +743,23 @@ fn run(effect: f64, alpha: f64, rejects: [bool; COMPARED.len()], estimable: bool
             ..Scenario::default()
         },
         estimable,
-        rejects,
     }
 }
 
+/// The reply counts each scenario's runs and the share with an estimate,
+/// and makes no call.
 #[test]
-fn the_simulate_reply_is_the_comparison_table() {
-    let (t, f) = (true, false);
+fn the_simulate_reply_counts_each_scenarios_runs() {
     let runs = [
-        run(0.0, 0.5, [f, t, f, f, t, f, f, f, f], t),
-        run(0.0, 0.5, [f, t, f, f, f, f, f, f, f], f),
-        run(0.3, 0.0, [f, t, f, f, t, t, t, t, t], t),
-        run(0.3, 0.0, [f, t, f, f, t, t, t, t, f], t),
+        run(0.0, 0.5, true),
+        run(0.0, 0.5, false),
+        run(0.3, 0.0, true),
+        run(0.3, 0.0, true),
     ];
-    let v = comparison_summary(&runs, None);
-    assert_eq!(v["runs"], 4);
-    assert_eq!(v["methods"], json!(COMPARED));
-    let s = v["scenarios"].as_array().unwrap();
-    assert_eq!(s.len(), 2);
-    assert_eq!(s[0]["rate"], "type I");
-    assert_eq!(s[0]["estimable"], 0.5);
-    assert_eq!(s[0]["reject"]["unadj"], 1.0);
-    assert_eq!(s[0]["reject"]["celltype"], 0.5);
-    assert_eq!(s[0]["reject"]["dr"], 0.0);
-    assert_eq!(s[1]["rate"], "power");
-    assert_eq!(s[1]["reject"]["dr"], 0.5);
-    let means = v["means"].as_array().unwrap();
-    assert_eq!(means[0]["over"], "mean type I, confounded nulls");
-    assert_eq!(means[1]["over"], "mean power, planted effects");
-    assert_eq!(means[1]["reject"]["moran"], 1.0);
+    let counts = output::scenario_counts(&runs, None);
+    assert_eq!(counts.len(), 2);
+    assert_eq!((counts[0].1, counts[0].2), (2, 0.5));
+    assert_eq!((counts[1].1, counts[1].2), (2, 1.0));
 }
 
 #[test]
@@ -785,10 +772,9 @@ fn simulate_runs_read_back_as_written() {
     let f = |x: f32| vec![x; n];
     let (code, planted) = (vec![1f32; n], s("R2"));
     let (no_code, not_planted) = (vec![f32::NAN; n], s(""));
-    // The table, with the unadjusted difference's rejections under its old
-    // name when `old_name`, without the columns `without`, and with the
-    // effect planted in region R2 when `in_region`.
-    let write = |path: &std::path::Path, old_name: bool, without: &[&str], in_region: bool| {
+    // The table, without the columns `without`, and with the effect planted
+    // in region R2 when `in_region`.
+    let write = |path: &std::path::Path, without: &[&str], in_region: bool| {
         let floats: Vec<(String, Vec<f32>)> = vec![
             ("effect_pve".into(), f(0.3)),
             ("ligand_field_pve".into(), f(0.3)),
@@ -796,7 +782,7 @@ fn simulate_runs_read_back_as_written() {
             ("confound_scale".into(), f(16.0)),
             ("dose_midpoint".into(), f(0.75)),
         ];
-        let mut ints: Vec<(String, Vec<i32>)> = vec![
+        let ints: Vec<(String, Vec<i32>)> = vec![
             ("heterogeneous".into(), vec![0, 0]),
             ("marker".into(), vec![1, 1]),
             ("rep".into(), vec![0, 1]),
@@ -804,10 +790,6 @@ fn simulate_runs_read_back_as_written() {
             ("dose_response".into(), vec![1, 1]),
             ("dose_order".into(), vec![8, 8]),
         ];
-        for m in COMPARED {
-            let m = if old_name && m == "unadj" { "crude" } else { m };
-            ints.push((format!("{m}_reject"), vec![1, (m == "unadj") as i32]));
-        }
         let names: Vec<Box<str>> = vec!["0".into(), "1".into()];
         let mut table: Vec<(Box<str>, Column)> = vec![
             ("confounder".into(), Column::Str(&confounder)),
@@ -832,15 +814,8 @@ fn simulate_runs_read_back_as_written() {
         table.retain(|(k, _)| !without.contains(&k.as_ref()));
         write_named_table(path.to_str().unwrap(), "row", &names, &table).unwrap();
     };
-    // A table from before the rename, as every earlier table is, is refused,
-    // not read with that method missing.
     let old = dir.path().join("old.lra-simulate.parquet");
-    write(&old, true, &[], false);
-    let e = read_sim_runs(old.to_str().unwrap())
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("not a table this version"), "{e}");
-    write(&path, false, &[], false);
+    write(&path, &[], false);
     let runs = read_sim_runs(path.to_str().unwrap()).unwrap();
     assert_eq!(runs.len(), 2);
     let sc = runs[0].scenario;
@@ -850,27 +825,24 @@ fn simulate_runs_read_back_as_written() {
     assert!(sc.marker && !sc.heterogeneous);
     assert_eq!(runs[1].scenario.rep, 1);
     assert!(runs[0].estimable && !runs[1].estimable);
-    assert_eq!(runs[1].rejects, COMPARED.map(|m| m == "unadj"));
     // Both replicates are one scenario, worded as the run's summary words it.
-    let v = comparison_summary(&runs, None);
-    let s = v["scenarios"].as_array().unwrap();
+    let s = output::scenario_counts(&runs, None);
     assert_eq!(s.len(), 1);
     assert_eq!(
-        s[0]["scenario"],
+        s[0].0,
         "effect PVE=0.3 field PVE ligand=0.3 response=0.3 realgene/quadratic@16 dose marker"
     );
-    assert_eq!(s[0]["reject"]["unadj"], 1.0);
-    assert_eq!(s[0]["reject"]["dr"], 0.5);
+    assert_eq!((s[0].1, s[0].2), (2, 0.5));
 
     // A table without a column it is read for is an error, not read with a
     // default in its place.
-    for gone in ["ipw_reject", "dose_order"] {
-        write(&old, false, &[gone], false);
+    for gone in ["estimable", "dose_order"] {
+        write(&old, &[gone], false);
         assert!(read_sim_runs(old.to_str().unwrap()).is_err(), "{gone}");
     }
 
     // The read-back names the region the effect was planted in.
-    write(&path, false, &[], true);
+    write(&path, &[], true);
     let reply = simulate_reply(None, std::slice::from_ref(&path)).unwrap();
     let Content::Json(v) = &reply[0] else {
         panic!("a JSON reply")

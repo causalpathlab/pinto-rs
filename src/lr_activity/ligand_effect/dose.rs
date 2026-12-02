@@ -6,6 +6,7 @@ use super::contacts::Contacts;
 use super::options::EffectOpts;
 use super::tissue::Tissue;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// The exposure side of a pair's per-row quantities: the same under every
 /// weighting of its program.
@@ -22,6 +23,13 @@ pub struct Exposure {
     /// Ligand / size factor summed over each row's contacts, which the
     /// threshold is read from.
     pub dose: Vec<f64>,
+    /// The count of the contacts the dose is summed over, where those are a
+    /// stratum's own rather than the tissue's (a link community's links), in
+    /// the design's basis ([`super::confounders::contact_count_basis`]): what
+    /// exposure grows with there, which the design's own count does not
+    /// carry. `None` over the tissue's own contacts; shared by every
+    /// threshold's exposure.
+    pub stratum_contact_count: Option<Arc<[Vec<f64>; super::confounders::CONTACT_COUNT_COLS]>>,
 }
 
 impl Exposure {
@@ -55,6 +63,7 @@ impl Exposure {
             own: lnorm.iter().map(|v| v.ln_1p()).collect(),
             niche: niche_ligand(tissue, &lnorm),
             dose,
+            stratum_contact_count: stratum_contact_count(tissue, contacts),
         }
     }
 
@@ -77,6 +86,7 @@ impl Exposure {
             own: self.own.clone(),
             niche: self.niche.clone(),
             dose,
+            stratum_contact_count: stratum_contact_count(tissue, contacts),
         }
     }
 
@@ -97,8 +107,28 @@ impl Exposure {
             own: self.own.clone(),
             niche: self.niche.clone(),
             dose: self.dose.clone(),
+            stratum_contact_count: self.stratum_contact_count.clone(),
         }
     }
+}
+
+/// Whether an exposure through `contacts` counts them itself: they are not
+/// the tissue's own, whose count the design carries.
+pub(super) fn counts_stratum_contacts(
+    tissue: &Tissue,
+    contacts: &super::contacts::Contacts,
+) -> bool {
+    !std::ptr::eq(contacts, &tissue.contacts)
+}
+
+/// The count of `contacts` in the design's basis, where they are not the
+/// tissue's own ([`Exposure::stratum_contact_count`]).
+fn stratum_contact_count(
+    tissue: &Tissue,
+    contacts: &super::contacts::Contacts,
+) -> Option<Arc<[Vec<f64>; super::confounders::CONTACT_COUNT_COLS]>> {
+    counts_stratum_contacts(tissue, contacts)
+        .then(|| Arc::new(super::confounders::contact_count_basis(contacts)))
 }
 
 /// The doses the threshold is read from: `--link-community`'s receivers'

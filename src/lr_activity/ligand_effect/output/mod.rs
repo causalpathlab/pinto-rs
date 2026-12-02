@@ -3,17 +3,17 @@
 
 pub mod collect;
 mod columns;
-mod compare;
 mod paths;
 #[cfg(feature = "view")]
 mod read;
+mod scenarios;
 mod summary;
 mod write;
 
-#[cfg(feature = "view")]
-pub use compare::*;
 pub use paths::*;
 #[cfg(feature = "view")]
 pub use read::*;
+#[cfg(feature = "view")]
+pub use scenarios::scenario_counts;
 pub use summary::*;
 pub use write::*;

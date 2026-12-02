@@ -19,6 +19,7 @@ mod planted_cell_type;
 mod planted_community;
 #[cfg(feature = "view")]
 mod potential_outcomes;
+mod propensity_influence;
 #[cfg(feature = "view")]
 mod receivers;
 mod regions;
@@ -150,4 +151,24 @@ pub(super) fn rows_of(mask: &[bool]) -> Vec<u32> {
 /// `{out}.lra.parquet`, the marginal run's contact-effect table.
 pub(super) fn lra_path(out: &str) -> String {
     super::link_community_scope::table_and_thresholds_paths(out, &[], None).0
+}
+
+use crate::lr_activity::ligand_effect::simulate::{GroupKind, Stratum, StratumRead};
+
+/// A run's reads on its receiver cell types.
+fn type_reads(r: &SimRow) -> Vec<&StratumRead> {
+    GroupKind::CellType.reads(r).collect()
+}
+
+/// A run's reads on its link communities.
+fn community_reads(r: &SimRow) -> Vec<&StratumRead> {
+    GroupKind::LinkCommunity.reads(r).collect()
+}
+
+/// A group read's link community or cell type code.
+fn code(r: &StratumRead) -> i64 {
+    match r.stratum {
+        Stratum::LinkCommunity(k) | Stratum::CellType(k) => k,
+        Stratum::Whole => panic!("the whole tissue is no group"),
+    }
 }

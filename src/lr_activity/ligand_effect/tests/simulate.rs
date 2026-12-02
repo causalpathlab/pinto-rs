@@ -277,7 +277,7 @@ fn a_shared_field_is_the_run_s_field() {
     };
     // The run's own field seed (`simulate`'s, rep mixed in, then salt 1).
     let same = with(mix_seed(mix_seed(seed, 1), 1));
-    let bits = |r: &SimRow| [r.estimate.theta, r.estimate.se, r.truth].map(f64::to_bits);
+    let bits = |r: &SimRow| [r.estimate().theta, r.estimate().se, r.truth()].map(f64::to_bits);
     assert_eq!(bits(&same), bits(&drawn));
     let other = with(mix_seed(seed, 99));
     assert_ne!(bits(&other), bits(&drawn), "another field, another run");
@@ -324,10 +324,10 @@ fn every_estimator_s_jackknife_se_is_calibrated_under_the_null() {
         let seconds = clock.elapsed().as_secs_f64();
         type Pick = fn(&SimRow) -> Estimate;
         let methods: [(&str, Pick); 4] = [
-            ("dr", |r| r.estimate),
-            ("ipw", |r| r.ipw),
-            ("outcome", |r| r.outcome),
-            ("unadj", |r| r.unadj),
+            ("dr", |r| r.estimate()),
+            ("ipw", |r| r.ipw()),
+            ("outcome", |r| r.outcome()),
+            ("unadj", |r| r.unadj()),
         ];
         for (name, pick) in methods {
             let ok: Vec<Estimate> = rows
@@ -341,7 +341,7 @@ fn every_estimator_s_jackknife_se_is_calibrated_under_the_null() {
             let (zm, zsd) = mean_sd(&z);
             let (tm, tsd) = mean_sd(&theta);
             let se = ok.iter().map(|e| e.se).sum::<f64>() / n;
-            let rejected = ok.iter().filter(|e| e.rejects()).count();
+            let rejected = ok.iter().filter(|e| e.p() < 0.05).count();
             let mut ses: Vec<f64> = ok.iter().map(|e| e.se).collect();
             ses.sort_by(f64::total_cmp);
             let median_se = ses[ses.len() / 2];
