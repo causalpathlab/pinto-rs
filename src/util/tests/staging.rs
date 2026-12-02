@@ -793,7 +793,6 @@ fn subset(table: &str, pairs: usize) -> LraSubset {
         of: 9,
         table: table.into(),
         thresholds: format!("{table}.thresholds"),
-        celltype: None,
         null: None,
         options: None,
     }

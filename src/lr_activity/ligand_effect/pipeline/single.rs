@@ -377,8 +377,8 @@ pub(super) fn finish_one(
             .ok_or_else(|| anyhow::anyhow!("a single-scenario run without its row"))?;
         // Wall times differ from call to call: the sidecar keeps them, so the
         // table is the same bytes for the same call.
-        let (s, b) = (r.seconds, r.baseline_seconds);
-        (r.seconds, r.baseline_seconds) = (f64::NAN, f64::NAN);
+        let s = r.seconds;
+        r.seconds = f64::NAN;
         pairs.push(json!({
             "ligand": &*r.ligand,
             "receptor": &*r.receptor,
@@ -388,7 +388,6 @@ pub(super) fn finish_one(
             "estimable": r.estimable(),
             "field_sha256": r.field_sha256.as_deref(),
             "seconds": s,
-            "baseline_seconds": b,
         }));
         rows.push(r);
     }

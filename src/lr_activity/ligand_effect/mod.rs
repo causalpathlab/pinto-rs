@@ -27,8 +27,10 @@
 //!   receivers are different cell types by construction and the contrast
 //!   conflates the receptor with cell type; it is no headline, but it says
 //!   whether the effect is specific to receptor-carrying receivers;
-//! - for comparison: `coexpr_log_or`, the co-expression log odds
-//!   ratio; `marginal_cor`, the correlation of response and contact ligand; `effect_unadj`, the
+//! - for comparison: the field methods ([`field_methods`]: the
+//!   CellPhoneDB/CellChat cell-type test, SpatialDM's bivariate Moran's I,
+//!   the NICHES/COMMOT contact score, the co-expression log odds) on the
+//!   same stratum; `marginal_cor`, the correlation of response and contact ligand; `effect_unadj`, the
 //!   exposed minus unexposed difference in mean response; `effect_ipw`, the
 //!   overlap weights alone, `effect_dr`'s other half. `effect_ipw` and
 //!   `effect_outcome` carry an SE, df, p and 95% interval. Each is averaged
@@ -79,15 +81,14 @@
 //!   [`averaging`] read and combine the estimates;
 //! - across pairs: [`report`] adds the p-values, co-expression's local fdr
 //!   and the warnings;
-//! - around them: [`baselines`] are the co-expression scores it is compared
-//!   with, [`simulate`] benchmarks the estimator on this tissue with a planted
+//! - around them: [`field_methods`] are the accepted field methods it is
+//!   compared with on every table line, [`simulate`] benchmarks the estimator on this tissue with a planted
 //!   effect, [`output`] writes and reads the tables, and [`timing`] sums the
 //!   time per stage for the run log; `frame` puts one pair on a run's
 //!   receivers for `pinto view`.
 
 mod association;
 mod averaging;
-mod baselines;
 mod batched_propensity;
 pub mod cell_type_strata;
 mod confounders;
@@ -97,6 +98,7 @@ mod curve;
 mod dose;
 mod effects;
 mod estimate;
+mod field_methods;
 mod fits;
 mod folds;
 #[cfg(feature = "view")]
@@ -136,7 +138,6 @@ mod tissue;
 #[cfg(test)]
 mod tests;
 
-pub use baselines::PERMUTATIONS;
 pub use options::ABF_PRIOR_SCALE;
 
 use crate::lr_activity::args::{ReferenceSpecies, RegionJackknife};
@@ -254,10 +255,6 @@ pub struct Settings<'a> {
     pub abf_prior_scale: f64,
     /// `--tile-width` ([`TILE_WIDTH`] by default).
     pub tile_width: f64,
-    /// `--marginal-baselines`: the permutations of each co-expression
-    /// baseline (`--marginal-permutations`); `None` without the flag, and
-    /// always for `lra-simulate`, which scores its own.
-    pub marginal: Option<usize>,
     /// `--null-permutations`: permutation draws of each ligand, estimated
     /// again into the null table ([`null_draws`]); 0 for none, and always
     /// for `lra-simulate`.
@@ -292,8 +289,6 @@ impl Settings<'_> {
             region_jackknife: value_name(&self.region_jackknife),
             abf_prior_scale: self.abf_prior_scale,
             tile_width: self.tile_width,
-            marginal_baselines: None,
-            marginal_permutations: self.marginal,
             null_permutations: (self.null_permutations > 0).then_some(self.null_permutations),
             link_community: self.link_community,
             cell_type_stratum: self.cell_type_stratum.cloned(),

@@ -1,7 +1,7 @@
 //! One row of the `lra` tables, in memory: a pair and section with its estimates.
 
-use super::baselines::Baselines;
 use super::effects::ScopeEffects;
+use super::field_methods::FieldMethodResults;
 use super::inference::Estimate;
 use super::jackknife::Jackknife;
 use super::tissue::ALL_SECTIONS;
@@ -19,10 +19,6 @@ pub struct EffectRow {
     pub n_exposed: usize,
     /// The exposure threshold τ the pair used.
     pub threshold: f64,
-    pub coexpr_log_or: f64,
-    pub coexpr_se: f64,
-    /// The co-expression SE's df: the effective tiles less one.
-    pub coexpr_df: f64,
     /// The correlation of the response and `log1p` contact ligand over
     /// competent receivers ([`super::association::marginal_correlation`]), combined
     /// over weightings.
@@ -40,26 +36,22 @@ pub struct EffectRow {
     pub n_incompetent_bins: usize,
     /// The threshold–response curve (pooled row only; empty elsewhere).
     pub curve: Vec<CurvePoint>,
-    /// The co-expression baselines over the whole tissue
-    /// (`--marginal-baselines`, pooled row only; `None` elsewhere).
-    pub marginal: Option<Baselines>,
+    /// The field methods' results, estimated on this table line's stratum as
+    /// lra's estimators are ([`super::field_methods`]): the CellPhoneDB
+    /// cell-type test, SpatialDM's bivariate Moran's I, the NICHES contact
+    /// score and the co-expression log odds.
+    pub field_methods: FieldMethodResults,
     /// The delete-one-tile jackknife's SE ratios, by which `effects` was
     /// widened (region rows only; NaN elsewhere).
     pub jackknife: Jackknife,
     // From here on filled in by `report`, once every pair is in.
-    /// Two-sided p of the headline (the competent effect) against the t
-    /// reference with its df: the effective clusters less one, Barnard and
-    /// Rubin's once choices are combined ([`super::inference::Estimate::p`]).
-    pub effect_dr_p: f64,
-    /// One-sided (positive) p of the co-expression log odds ratio on t with
-    /// its df (`coexpr_df`; NaN where its contacts lie in one tile, which
-    /// leaves no variance to estimate), and its local fdr among the section's pairs under the null fitted to
-    /// their bulk, signal above the null only ([`super::report::report`]);
-    /// NaN in a section too small to fit.
-    pub coexpr_p: f64,
-    pub coexpr_lfdr: f64,
+    /// The co-expression log odds' local fdr among the stratum's pairs (its
+    /// p in [`Self::field_methods`]) under the null fitted to their bulk,
+    /// signal above the null only ([`super::report::report`]); NaN in a
+    /// stratum too small to fit.
+    pub coexpression_lfdr: f64,
     /// The same under `N(0, 1)`.
-    pub coexpr_lfdr_theoretical_null: f64,
+    pub coexpression_lfdr_theoretical_null: f64,
     /// Pairs in the section sharing this pair's ligand.
     pub n_pairs_same_ligand: usize,
     /// Why a pair is not estimable, or that its SE was not widened by the
@@ -68,11 +60,11 @@ pub struct EffectRow {
 }
 
 impl EffectRow {
-    /// A row holding the estimands, co-expression and the exposure's
+    /// A row holding the estimands, the field methods and the exposure's
     /// identity share, the rest blank for the estimate to fill.
     pub fn pending(
         effects: ScopeEffects,
-        (coexpr_log_or, coexpr_se, coexpr_df): (f64, f64, f64),
+        field_methods: FieldMethodResults,
         exposure_eta2: f64,
     ) -> Self {
         Self {
@@ -85,21 +77,16 @@ impl EffectRow {
             n_competent: 0,
             n_exposed: 0,
             threshold: f64::NAN,
-            coexpr_log_or,
-            coexpr_se,
-            coexpr_df,
             marginal_cor: Estimate::nan(0, 0),
             effects,
             exposure_eta2,
             n_competent_bins: 0,
             n_incompetent_bins: 0,
             curve: Vec::new(),
-            marginal: None,
+            field_methods,
             jackknife: Jackknife::NONE,
-            effect_dr_p: f64::NAN,
-            coexpr_p: f64::NAN,
-            coexpr_lfdr: f64::NAN,
-            coexpr_lfdr_theoretical_null: f64::NAN,
+            coexpression_lfdr: f64::NAN,
+            coexpression_lfdr_theoretical_null: f64::NAN,
             n_pairs_same_ligand: 0,
             warnings: String::new(),
         }

@@ -38,7 +38,6 @@ fn choices(link_community: Option<(i64, &[i64])>) -> TestRunChoices<'_> {
     TestRunChoices {
         only: &[],
         shard: None,
-        marginal_baselines: false,
         link_community,
         null_permutations: 0,
         tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
@@ -90,6 +89,10 @@ fn one_stratified_run_writes_the_whole_tissue_and_each_community_as_their_own_ru
         ran.skipped[0].1
     );
     assert_eq!(ran.table, by_link_community_path(&out));
+    super::marginal_run::assert_every_line_has_every_method(
+        &ran.table,
+        &["link_community", "section"],
+    );
 
     // each part as the run of its own writes it
     let whole = at("whole");

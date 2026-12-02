@@ -2,7 +2,7 @@
 //!
 //! | Column | Estimand |
 //! |---|---|
-//! | `coexpr_log_or` | log odds of ligand on one side and receptor on the other, across contacts (association) |
+//! | `cellphonedb_score`, `spatialdm_moran_i`, `niches_contact_score`, `coexpression_log_odds` | the field methods on the same stratum (association; [`super::field_methods`]), each with its method's `cellphonedb_se`, `_df`, `_p` (`spatialdm_`, `niches_`, `coexpression_` likewise) |
 //! | `marginal_cor` | Pearson correlation of the response and `log1p` contact ligand over competent receivers, on its own scale (association) |
 //! | `effect_unadj` | the unadjusted difference: mean response of the exposed minus mean response of the unexposed, over competent receivers, every receiver weighted 1 and nothing adjusted for (association) |
 //! | `effect_ipw` | the competent effect by overlap weights alone, no outcome model; with `_se`, `_lo`, `_hi`, `_df`, `_p` |
@@ -119,10 +119,10 @@
 
 use super::association::marginal_correlation;
 use super::averaging::combine;
-use super::baselines::coexpression;
 use super::curve::threshold_curve;
 use super::dose::{eta_squared, Exposure};
 use super::effects::{ScopeEffects, Sensitivity};
+use super::field_methods::{field_method_results, PairExpression, Stratum, TypeLabels};
 use super::fits::{indicator, LigandShare, Rows};
 use super::jackknife::{jackknife, scope_tiles, Jackknife, PairFit};
 use super::options::EffectOpts;
@@ -238,15 +238,13 @@ fn estimate_on(
         &eff.points,
         mix_seed(opts.seed, 0xc0_ffee),
     ));
-    let log_dose: Vec<f64> = ex.dose.iter().map(|d| d.ln_1p()).collect();
-    let reads = PairReads {
+    let reads = PairReads::new(
         tissue,
+        None,
         pair,
-        ex: &ex,
-        responses: &responses,
-        log_dose: &log_dose,
-        competent: &comps[comps.len() / 2],
-    };
+        (&ex, &responses),
+        &comps[comps.len() / 2],
+    );
     let mut rows = Vec::with_capacity(tissue.scopes.len());
     let scopes = tissue.scopes.iter().zip(&tissue.scope_rows);
     for ((((label, scope), inside_rows), e), jack) in scopes.zip(eff.scopes).zip(jacks) {
@@ -257,7 +255,7 @@ fn estimate_on(
         };
         rows.push(EffectRow {
             jackknife: jack,
-            ..reads.row(label, inside_rows, e, curve)
+            ..reads.row(label, receiver_type_of(scope), inside_rows, e, curve)
         });
     }
     Ok(rows)
@@ -300,42 +298,89 @@ fn pair_responses(tissue: &Tissue, pair: &PairData<'_>) -> Vec<Response> {
     }
 }
 
-/// What every scope's row reads of one pair.
+/// What every table line of one pair reads: the pair, its exposure and
+/// responses, and the stratum's contacts and cell types every method is
+/// estimated with.
 struct PairReads<'a> {
     tissue: &'a Tissue,
+    /// The contacts the exposure is summed over: the tissue's, or a link
+    /// community's or cell-type stratum's own.
+    exposure_contacts: &'a super::contacts::Contacts,
+    /// A cell-type stratum's (sender, receiver) type codes, the sender
+    /// `None` for any; `None` otherwise ([`Stratum`]).
+    sender_receiver_type_pair: Option<(Option<u32>, u32)>,
+    /// The pair's ligand and receptor as the field methods read them.
+    expression: PairExpression,
+    /// The cell types the CellPhoneDB test reads.
+    cell_types: TypeLabels<'a>,
     pair: &'a PairData<'a>,
     ex: &'a Exposure,
     responses: &'a [Response],
-    log_dose: &'a [f64],
+    log_dose: Vec<f64>,
     /// Competence at the middle threshold of the grid.
     competent: &'a [bool],
 }
 
-impl PairReads<'_> {
-    /// The row of one scope, its p-values and local fdrs left empty.
+impl<'a> PairReads<'a> {
+    /// What every line of `pair` reads, with its exposure `ex` and its
+    /// `responses`, on the stratum `community` (the tissue's own, or the
+    /// community it has entered, for `None`), `competent` its competent
+    /// receivers.
+    fn new(
+        tissue: &'a Tissue,
+        community: Option<&'a super::link_community_scope::CommunityScope>,
+        pair: &'a PairData<'a>,
+        (ex, responses): (&'a Exposure, &'a [Response]),
+        competent: &'a [bool],
+    ) -> Self {
+        let community = community.or(tissue.community.as_ref());
+        Self {
+            tissue,
+            exposure_contacts: community
+                .map_or(tissue.exposure_contacts(), |c| &c.exposure_contacts),
+            sender_receiver_type_pair: community.and_then(|c| c.sender_receiver_type_pair),
+            expression: PairExpression::new(tissue, pair.ligand_counts, pair.receptor_counts),
+            cell_types: TypeLabels::of(tissue),
+            pair,
+            ex,
+            responses,
+            log_dose: ex.dose.iter().map(|d| d.ln_1p()).collect(),
+            competent,
+        }
+    }
+
+    /// The table line of the stratum whose receivers are `inside_rows` (all
+    /// of type `receiver_type` on a receiver type's line), every method
+    /// estimated on it, its local fdrs left empty.
     fn row(
         &self,
         label: &str,
+        receiver_type: Option<u32>,
         inside_rows: &[u32],
         e: ScopeEffects,
         curve: Vec<CurvePoint>,
     ) -> EffectRow {
         let (tissue, pair, ex) = (self.tissue, self.pair, self.ex);
-        let mut inside = vec![false; tissue.n()];
-        for &i in inside_rows {
-            inside[i as usize] = true;
-        }
         let comp: Vec<u32> = inside_rows
             .iter()
             .copied()
             .filter(|&i| self.competent[i as usize])
             .collect();
-        let coexpr = coexpression(tissue, pair.ligand_counts, pair.receptor_counts, &inside);
+        let stratum = Stratum {
+            receiver_rows: inside_rows,
+            exposure_contacts: self.exposure_contacts,
+            // a cell-type stratum's own pair, else the line's receiver type
+            sender_receiver_type_pair: self
+                .sender_receiver_type_pair
+                .or(receiver_type.map(|t| (None, t))),
+        };
+        let field_methods =
+            field_method_results(tissue, &stratum, &self.expression, &self.cell_types);
         let marginal_cor = combine(
             &self
                 .responses
                 .iter()
-                .map(|r| marginal_correlation(&r.y, self.log_dose, &comp, &tissue.cf))
+                .map(|r| marginal_correlation(&r.y, &self.log_dose, &comp, &tissue.cf))
                 .collect::<Vec<_>>(),
         );
         // How far neighbour identity explains the exposure, at the threshold
@@ -359,7 +404,7 @@ impl PairReads<'_> {
             n_competent_bins: self.identity_bins(inside_rows, true),
             n_incompetent_bins: self.identity_bins(inside_rows, false),
             curve,
-            ..EffectRow::pending(e, coexpr, eta2)
+            ..EffectRow::pending(e, field_methods, eta2)
         }
     }
 
@@ -376,29 +421,36 @@ impl PairReads<'_> {
 }
 
 /// The row regular `lra` writes for one stratum of a pair ([`PairReads::row`]):
-/// the pair read on the stratum's receivers `inside_rows`, with its
-/// exposure `ex` (through the stratum's links), its responses, its
+/// the pair read on the stratum `(scope, inside_rows)`: its receivers' rows
+/// `inside_rows`, and its scope (the tissue's own contacts for `None`), with its exposure `ex` (through the
+/// stratum's links), its responses, its
 /// competent receivers `competent` and the stratum's fitted effects `e`, as
 /// the stratum's pooled (`all`) row; its p-values and local fdrs left for
 /// [`super::report::report`]. What `lra simulate` reports per stratum, so
 /// its rows are regular `lra` rows.
 pub(super) fn stratum_row(
     tissue: &Tissue,
+    (scope, inside_rows): (Option<&super::link_community_scope::CommunityScope>, &[u32]),
     pair: &PairData<'_>,
     ex: &Exposure,
     responses: &[Response],
     competent: &[bool],
-    inside_rows: &[u32],
     e: ScopeEffects,
 ) -> EffectRow {
-    let log_dose: Vec<f64> = ex.dose.iter().map(|d| d.ln_1p()).collect();
-    let reads = PairReads {
-        tissue,
-        pair,
-        ex,
-        responses,
-        log_dose: &log_dose,
-        competent,
-    };
-    reads.row(super::tissue::ALL_SECTIONS, inside_rows, e, Vec::new())
+    PairReads::new(tissue, scope, pair, (ex, responses), competent).row(
+        super::tissue::ALL_SECTIONS,
+        None,
+        inside_rows,
+        e,
+        Vec::new(),
+    )
+}
+
+/// The receiver cell type of a scope's line: its type for a receiver type's
+/// line (`type:X`), else none.
+fn receiver_type_of(scope: &Scope) -> Option<u32> {
+    match *scope {
+        Scope::CellType(t) => Some(t),
+        Scope::All | Scope::Section(_) | Scope::Region(_) => None,
+    }
 }

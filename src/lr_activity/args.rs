@@ -230,9 +230,8 @@ pub struct SrtLrActivityArgs {
                      bare LIGAND for all of its pairs. Matched on genes, case aside, among\n\
                      the reference pairs and --lr-pairs; an entry no pair answers is an\n\
                      error naming the nearest. The subset goes to\n\
-                     {out}.lra.only-<tag>.parquet (and .thresholds.parquet, and .celltype.parquet\n\
-                     with --marginal-baselines), never over the full table, and is recorded\n\
-                     apart in the manifest (outputs.lra.subsets).\n\
+                     {out}.lra.only-<tag>.parquet (and .thresholds.parquet), never over the\n\
+                     full table, and is recorded apart in the manifest (outputs.lra.subsets).\n\
                      Its local fdrs are fitted within the subset only (column q_scope).\n\
                      The receivers and each pair's estimate are those of the full run."
     )]
@@ -258,7 +257,6 @@ pub struct SrtLrActivityArgs {
         long,
         value_name = "K",
         requires = "from",
-        conflicts_with = "marginal_baselines",
         help = "Estimate through the contacts of one link community of the --from run",
         long_help = "Estimate through the contacts of link community K of the --from run\n\
                      (its link_community.parquet; `pinto lra link-communities` lists them).\n\
@@ -267,7 +265,7 @@ pub struct SrtLrActivityArgs {
                      link are fitted and reported: a cell without one is out of scope,\n\
                      never an unexposed control. Confounders, spillover and competence\n\
                      keep the full contact graph. The table goes to\n\
-                     {out}.lra.link-community-K.parquet (curve and cell-type tables\n\
+                     {out}.lra.link-community-K.parquet (its thresholds table\n\
                      beside it), recorded apart in the manifest (outputs.lra.subsets),\n\
                      its local fdrs fitted within the community. One job per community\n\
                      (a job array); `pinto lra merge` collects them with the marginal\n\
@@ -335,41 +333,6 @@ pub struct SrtLrActivityArgs {
         help = "Species of the reference; auto reads it from the gene-name case"
     )]
     pub species: ReferenceSpecies,
-
-    #[arg(
-        long,
-        default_value_t = false,
-        help = "Also report the unadjusted co-expression baselines per pair (permutations: slow)",
-        long_help = "Also report, per pair (contact-effect), the co-expression statistics\n\
-                     lra simulate benchmarks the estimate against, none of which adjusts for\n\
-                     confounding: the cell-type label permutation test (CellPhoneDB v2,\n\
-                     CellChat's product score) on the run's cell types (--cell-types or its\n\
-                     lupin round; the identity bins, coarsened to at most 8, when it has\n\
-                     none), bivariate Moran's I over contacts (SpatialDM) and the contact\n\
-                     co-expression score (NICHES, COMMOT). The pooled rows gain\n\
-                     celltype_score, celltype_p, celltype_tested, moran_i, moran_p,\n\
-                     contact_score and contact_p, and {out}.lra.celltype.parquet holds\n\
-                     every tested sender type x receiver type (recorded in the manifest as\n\
-                     outputs.lra.celltype). Off by default: the permutations cost more than\n\
-                     the estimate on a full reference."
-    )]
-    pub marginal_baselines: bool,
-
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = crate::lr_activity::ligand_effect::PERMUTATIONS,
-        requires = "marginal_baselines",
-        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..),
-        help = "Permutations of the --marginal-baselines cell-type test",
-        long_help = "Permutations of the --marginal-baselines cell-type label test (needs\n\
-                     --marginal-baselines), all N run, since its per-type-pair table's p\n\
-                     and q need them. Its summary is Bonferroni-corrected over the type\n\
-                     pairs, so its p is at least m / (1 + N) with m tested type pairs: many\n\
-                     types need more. Moran's I and the contact score run none: their p is\n\
-                     the z-score test on the exact moments of their permutation null."
-    )]
-    pub marginal_permutations: usize,
 
     #[arg(
         long,

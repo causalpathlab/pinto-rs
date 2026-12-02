@@ -1,7 +1,7 @@
 //! Reading the tables back, for the viewer and for `pinto run`.
 
 use super::summary::PooledEffect;
-use super::write::{refuse_q_value_columns, sim_cols};
+use super::write::{refuse_q_value_columns, sim_cols, COEXPRESSION_LFDR_BEFORE_0_17_44};
 use crate::lr_activity::ligand_effect::simulate::{ConfoundShape, ConfounderKind, Scenario};
 
 /// The effect against one negative control: the effect minus the
@@ -47,7 +47,7 @@ pub struct PairRow {
     pub effect: f64,
     pub effect_dr_se: f64,
     pub effect_dr_p: f64,
-    pub coexpr_lfdr: f64,
+    pub coexpression_lfdr: f64,
     /// The headline as a percent change, `exp(effect) − 1`, with its 95%
     /// interval.
     pub pct: f64,
@@ -188,11 +188,22 @@ impl From<&PairRow> for PooledEffect {
 pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
     use legume_numeric::matrix::parquet::read_table_columns;
     let strings = ["section", "ligand", "receptor", "warnings", "q_scope"];
+    let names = legume_numeric::matrix::parquet::peek_parquet_field_names(path)?;
+    refuse_q_value_columns(names.iter().map(|n| &**n))?;
+    // a table before 0.17.44 names it as it was
+    let lfdr = if names
+        .iter()
+        .any(|n| &**n == COEXPRESSION_LFDR_BEFORE_0_17_44)
+    {
+        COEXPRESSION_LFDR_BEFORE_0_17_44
+    } else {
+        "coexpression_lfdr"
+    };
     let numbers = [
         "effect_dr",
         "effect_dr_se",
         "effect_dr_p",
-        "coexpr_lfdr",
+        lfdr,
         "effect_dr_pct",
         "effect_dr_pct_lo",
         "effect_dr_pct_hi",
@@ -209,8 +220,6 @@ pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
         .into_iter()
         .chain(CONTROLS.iter().flat_map(|c| [c.column, c.column_p]))
         .collect();
-    let names = legume_numeric::matrix::parquet::peek_parquet_field_names(path)?;
-    refuse_q_value_columns(names.iter().map(|n| &**n))?;
     let (s, mut x) = read_table_columns(path, &strings, &numbers)?;
     // the headline's two parts, each with its SE, p and interval, read where
     // the table has them
@@ -261,7 +270,7 @@ pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
             effect: x[0][i],
             effect_dr_se: x[1][i],
             effect_dr_p: x[2][i],
-            coexpr_lfdr: x[3][i],
+            coexpression_lfdr: x[3][i],
             pct: x[4][i],
             pct_lo: x[5][i],
             pct_hi: x[6][i],

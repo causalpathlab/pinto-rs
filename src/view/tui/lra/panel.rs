@@ -142,7 +142,7 @@ impl App<'_> {
                 &format!(
                     "p {} · coexpr lfdr {}{fitted_within}",
                     probability_text(shown_estimate.p),
-                    probability_text(row.coexpr_lfdr)
+                    probability_text(row.coexpression_lfdr)
                 ),
                 plain,
                 2,

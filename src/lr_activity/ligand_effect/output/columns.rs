@@ -1,5 +1,6 @@
 //! Building a parquet table one named column at a time.
 
+use crate::lr_activity::ligand_effect::field_methods::MethodResult;
 use crate::lr_activity::ligand_effect::inference::Estimate;
 use legume_numeric::matrix::parquet::{
     parquet_add_bytearray, parquet_add_numeric_column, parquet_add_string_column, ParquetWriter,
@@ -83,11 +84,25 @@ impl<'r, T> Columns<'r, T> {
             .f(&format!("{name}_se"), |r| f(r).se)
     }
 
-    /// `name`, `name_se`, and the 95% interval as `name_lo` and `name_hi`.
-    pub(super) fn est_interval(&mut self, name: &str, f: impl Fn(&T) -> Estimate) -> &mut Self {
-        self.est(name, &f)
-            .f(&format!("{name}_lo"), |r| f(r).interval().0)
-            .f(&format!("{name}_hi"), |r| f(r).interval().1)
+    /// One method's result as every method's is written: its statistic as
+    /// `statistic`, then `{method}_se`, `{method}_df` (its SE's degrees of
+    /// freedom) and `{method}_p` (its p, in f64 so a small p keeps its
+    /// digits).
+    pub(super) fn method_result(
+        &mut self,
+        (method, statistic): (&str, &str),
+        f: impl Fn(&T) -> MethodResult,
+    ) -> &mut Self {
+        self.f(statistic, |r| f(r).statistic)
+            .f(&format!("{method}_se"), |r| f(r).standard_error)
+            .f(&format!("{method}_df"), |r| f(r).degrees_of_freedom)
+            .d(&format!("{method}_p"), |r| f(r).p_value)
+    }
+
+    /// An lra estimator's result ([`Self::method_result`]), its statistic
+    /// named as the method: `name`, `name_se`, `name_df`, `name_p`.
+    pub(super) fn method(&mut self, name: &str, f: impl Fn(&T) -> Estimate) -> &mut Self {
+        self.method_result((name, name), |r| f(r).into())
     }
 
     /// The table, keyed by a leading `row` column of row indices, as

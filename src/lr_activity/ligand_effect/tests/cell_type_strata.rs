@@ -114,7 +114,6 @@ fn a_by_cell_type_run_collects_every_stratum_in_one_long_table() {
     let choices = TestRunChoices {
         only: &[],
         shard: None,
-        marginal_baselines: false,
         link_community: None,
         null_permutations: 0,
         tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
@@ -137,6 +136,10 @@ fn a_by_cell_type_run_collects_every_stratum_in_one_long_table() {
     assert!(by_link.is_none());
     let by_type = by_type.unwrap();
     assert!(!by_type.fitted.is_empty());
+    super::marginal_run::assert_every_line_has_every_method(
+        &by_type.table,
+        &["sender_type", "receiver_type", "section"],
+    );
     let (strings, numbers) = read_table_columns(
         &by_type.table,
         &["sender_type", "receiver_type", "section", "ligand"],

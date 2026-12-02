@@ -127,11 +127,11 @@ impl GroupReads<'_> {
                 .read(causal)
                 .into_iter()
                 .map(|k| (k, &c.communities[k].view));
-            self.read(views, c.plant.is_some(), Stratum::LinkCommunity)
+            self.read(views, c.plant.is_some(), StratumKey::LinkCommunity)
         });
         let cell_types = shared.cell_types.map_or_else(Vec::new, |c| {
             let views = c.types.iter().enumerate().map(|(k, t)| (k, &t.view));
-            self.read(views, c.max_causal.is_some(), Stratum::CellType)
+            self.read(views, c.max_causal.is_some(), StratumKey::CellType)
         });
         (link_communities, cell_types)
     }
@@ -144,7 +144,7 @@ impl GroupReads<'_> {
         &self,
         views: impl Iterator<Item = (usize, &'v CommunityView)>,
         plants: bool,
-        stratum: fn(i64) -> Stratum,
+        stratum: fn(i64) -> StratumKey,
     ) -> Vec<StratumRead> {
         let run = self.run;
         views
@@ -169,7 +169,7 @@ impl GroupReads<'_> {
         &self,
         view: &CommunityView,
         sign: f64,
-        stratum: fn(i64) -> Stratum,
+        stratum: fn(i64) -> StratumKey,
     ) -> StratumRead {
         let run = self.run;
         let (tissue, opts) = (run.tissue, run.opts);
@@ -221,11 +221,11 @@ impl GroupReads<'_> {
             reached_share: reached_share(&comp, self.affected),
             row: run_row(
                 run,
+                (Some(&view.community), &view.parts.scope_rows[0]),
                 self.counts,
                 &exposure,
                 self.response,
                 &comp,
-                &view.parts.scope_rows[0],
                 effects,
             ),
         }
@@ -249,17 +249,20 @@ pub(super) fn reached_share(comp: &[bool], affected: &[bool]) -> f64 {
 
 /// The row regular `lra` writes for `run` on one stratum
 /// ([`stratum_row`]): its pair on the drawn ligand counts `counts` and the
-/// real receptor, read on the stratum's receivers `inside_rows` with its
+/// real receptor, read on the stratum `(stratum, inside_rows)` with its
 /// exposure `ex`, the run's `response`, its competent receivers `comp` and
 /// its fitted effects `e`. The program is the run's drawn response, so its
 /// targets are counted from the run's program genes.
 pub(super) fn run_row(
     run: &Run<'_>,
+    (stratum, inside_rows): (
+        Option<&crate::lr_activity::ligand_effect::link_community_scope::CommunityScope>,
+        &[u32],
+    ),
     counts: &[f64],
     ex: &Exposure,
     response: &Response,
     comp: &[bool],
-    inside_rows: &[u32],
     e: ScopeEffects,
 ) -> EffectRow {
     let base = run.base;
@@ -274,11 +277,11 @@ pub(super) fn run_row(
     };
     let row = stratum_row(
         run.tissue,
+        (stratum, inside_rows),
         &pair,
         ex,
         std::slice::from_ref(response),
         comp,
-        inside_rows,
         e,
     );
     EffectRow {

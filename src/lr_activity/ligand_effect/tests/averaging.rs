@@ -501,7 +501,7 @@ fn hopeless_pairs_skip_the_fits_with_the_guards_counts() {
         &mut rows,
         crate::lr_activity::ligand_effect::INTERNALS.min_arm,
     );
-    assert!(rows[0].effect_dr_p.is_nan());
+    assert!(rows[0].effects.competent.p().is_nan());
     assert!(
         rows[0].warnings.starts_with("not estimable: thin arm"),
         "{}",

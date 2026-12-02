@@ -1,7 +1,6 @@
 //! One simulated run's result, and the methods compared across runs.
 
 use super::scenario::Scenario;
-use crate::lr_activity::ligand_effect::baselines::Baselines;
 use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::jackknife::Jackknife;
 use crate::lr_activity::ligand_effect::rows::EffectRow;
@@ -14,11 +13,8 @@ pub struct SimRow {
     /// Share of competent receivers whose seen exposure is not their true
     /// exposure.
     pub misclassified: f64,
-    /// The co-expression baselines on the seen ligand and the receptor.
-    pub baselines: Baselines,
-    /// Wall time of the whole run and of its baselines, in seconds.
+    /// Wall time of the whole run, in seconds.
     pub seconds: f64,
-    pub baseline_seconds: f64,
     /// The estimate read on the planted region's row, when the effect was
     /// planted in one ([`Scenario::region`]).
     pub region: Option<RegionRead>,
@@ -64,7 +60,7 @@ pub struct RegionRead {
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct StratumRead {
     /// Which stratum: the whole tissue, a link community or a cell type.
-    pub stratum: Stratum,
+    pub stratum: StratumKey,
     /// The planted effect's sign in it: +1 or −1 where the effect was
     /// planted in it (`--effect-sign-mix`), 0 where not, among the groups of
     /// the kind it was planted in; 0 for every group of the other kind. On
@@ -79,21 +75,21 @@ pub struct StratumRead {
     pub reached_share: f64,
     /// The row regular stratified `lra` writes for the stratum
     /// ([`crate::lr_activity::ligand_effect::estimate::stratum_row`]): every
-    /// estimator and baseline it reports, its p-values filled when the
-    /// table is written.
+    /// method it reports (lra's estimators and the field methods), its
+    /// local fdrs filled when the table is written.
     pub row: EffectRow,
 }
 
 /// A stratum a run is read on, as stratified `lra` keys it.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stratum {
+pub enum StratumKey {
     Whole,
     LinkCommunity(i64),
     /// A receiver cell type, by its code.
     CellType(i64),
 }
 
-impl Stratum {
+impl StratumKey {
     /// The kind of group it is; `None` for the whole tissue.
     pub fn kind(self) -> Option<GroupKind> {
         match self {
@@ -234,7 +230,7 @@ impl SimRow {
     pub fn whole(&self) -> &StratumRead {
         self.strata
             .iter()
-            .find(|s| s.stratum == Stratum::Whole)
+            .find(|s| s.stratum == StratumKey::Whole)
             .expect("a simulate row holds its whole-tissue read")
     }
 

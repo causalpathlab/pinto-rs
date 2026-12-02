@@ -17,11 +17,6 @@ pub struct LraFiles {
     /// runs before 0.17.31).
     #[serde(skip_serializing_if = "Option::is_none", alias = "curve")]
     pub thresholds: Option<String>,
-    /// The cell-type baseline per sender and receiver type,
-    /// `{out}.lra.celltype.parquet`, when the table was made with
-    /// `--marginal-baselines`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub celltype: Option<String>,
     /// The null draws' estimates, `{out}.lra.null.parquet`, when the table
     /// was made with `--null-permutations`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,14 +148,6 @@ pub struct LraOptions {
     pub abf_prior_scale: f64,
     /// `--tile-width` (25, the fixed width, in runs before 0.17.31).
     pub tile_width: f64,
-    /// `--marginal-baselines`: where the cell-type baseline's types came
-    /// from, `cell-types` (the run's) or `identity-bins` (none given);
-    /// `None` without the flag.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub marginal_baselines: Option<String>,
-    /// `--marginal-permutations`, when the baselines were computed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub marginal_permutations: Option<usize>,
     /// `--null-permutations`, when the null table was made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub null_permutations: Option<u32>,
@@ -242,8 +229,6 @@ impl Default for LraOptions {
             region_jackknife: value_name(&crate::lr_activity::args::RegionJackknife::default()),
             abf_prior_scale: crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
             tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
-            marginal_baselines: None,
-            marginal_permutations: None,
             null_permutations: None,
             link_community: None,
             cell_type_stratum: None,
@@ -266,9 +251,6 @@ pub struct LraSubset {
     /// Its thresholds table (`curve` in runs before 0.17.31).
     #[serde(alias = "curve")]
     pub thresholds: String,
-    /// `--marginal-baselines`: the subset's per-type-pair table.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub celltype: Option<String>,
     /// `--null-permutations`: the subset's null table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub null: Option<String>,

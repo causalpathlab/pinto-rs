@@ -372,50 +372,52 @@ genes (case and subunit order aside) among the reference pairs and
 pairs. The receivers and each pair's estimate are those of the full run
 (the receiver identity still leaves out every pair's genes), so a subset
 takes seconds. A subset never writes over the full table: it goes to
-`{out}.lra.only-<tag>.parquet` (and `.thresholds.parquet`, and `.celltype.parquet`
-with `--marginal-baselines`), `<tag>` the list
+`{out}.lra.only-<tag>.parquet` (and `.thresholds.parquet`), `<tag>` the list
 itself when short (`l1+l2`) or a short hash of it, with or without
 `-o`, and the manifest records it apart, under `outputs.lra.subsets`, the
 full table staying `outputs.lra.table`. Co-expression's local fdr is fitted
 within the subset only (a short list has none): the `q_scope` column (`all
 pairs` in a full table) says so.
 
-`--marginal-baselines` also scores each pair on the co-expression statistics
-`lra-simulate` compares the estimate with, over the whole tissue: cell-type
-label permutation (CellPhoneDB v2, Efremova 2020) with CellChat's
-law-of-mass-action score, mean ligand in the sender type times mean receptor
-in the receiver type (Jin 2021), a type pair tested when at least 10% of each
-side detects its gene, the pair's p the smallest type-pair p,
-Bonferroni-corrected over the tested type pairs; bivariate Moran's I of ligand
-and receptor over the contacts (SpatialDM, Li 2023); and the contact
-co-expression score `Σ L_i R_j` (NICHES, Raredon 2022; COMMOT, Cang 2023).
-Each is one-sided, its null the cell-type labels (or, for the contact
-statistics, the ligand within each section) permuted up to
-`--marginal-permutations` times (default 2000; Moran's I and the contact
-score stop early once their side of 5% is settled, while the cell-type
-test runs every permutation, since its per-type-pair p and q need them). The cell types are the run's own (`--cell-types` or the
-lupin round), `unassigned` permuted with the rest but never a tested type;
-a run with none falls back to the identity bins coarsened to at most 8 types,
-as `lra-simulate` does, and the manifest's lra options (`marginal_baselines`:
-`cell-types` or `identity-bins`) and the log say which. Many types need more
-permutations: with `m` tested type pairs the cell-type test can reject only
-when `m / (1 + N) < 0.05`. The pooled rows gain `celltype_score`,
-`celltype_p`, `celltype_tested`, `moran_i`, `moran_p`, `contact_score` and
-`contact_p` (NaN, and `celltype_tested` 0, on the other rows), and
-`{out}.lra.celltype.parquet` (beside a `--only` subset's table for a subset),
-recorded in the manifest as `outputs.lra.celltype` (a subset's beside it
-under `outputs.lra.subsets`), holds one row per pair and tested sender type
-x receiver type: `ligand`,
-`receptor`, `sender_type`, `receiver_type`, `n_sender`, `n_receiver`,
-`mean_ligand_sender`, `mean_receptor_receiver` (`log1p` of the
-depth-normalized counts), `ligand_detected_sender` and
-`receptor_detected_receiver` (the detection shares that let it be tested),
-`score`, `p`, `q` (BH within the pair's tested type pairs), `permutations`
-and `labels`. None of these adjusts for confounding, unlike the estimate: a
+Every table line also carries the accepted field methods, read on the same
+stratum as lra's estimators (its receivers and the contacts their exposure
+is read through) from the same detected ligand and receptor, as
+depth-normalized `log1p(x / sf)`. None adjusts for a confounder; each is
+one-sided (more co-expression than chance), with an analytic p from the
+exact moments of its published permutation null, so reading them costs one
+pass over the stratum's receivers and contacts:
+
+- `cellphonedb_score`, `cellphonedb_p`, `cellphonedb_type_pairs_tested`:
+  the cell-type test (CellPhoneDB v2, Efremova 2020) with CellChat's
+  law-of-mass-action score, mean ligand in the sender type times mean
+  receptor in the receiver type (Jin 2021), a type pair tested when at least
+  10% of each side detects its gene. Its null permutes the cell-type labels
+  among the stratum's cells; each type pair's p is the normal tail at its z
+  from the score's exact null mean and variance, and the line's p is the
+  smallest, Bonferroni-corrected over the tested type pairs (a sender type →
+  receiver type stratum tests its own pair alone, a receiver type stratum
+  every sender type into it). The types are the run's own (`--cell-types` or
+  the lupin round), `unassigned` permuted with the rest but never a tested
+  type; a run with none falls back to the identity bins coarsened to at most
+  8 types.
+- `spatialdm_moran_i`, `spatialdm_p`: bivariate Moran's I of ligand in
+  senders and receptor in the stratum's receivers over the row-standardized
+  contacts (SpatialDM, Li 2023), its p SpatialDM's z-score test on the exact
+  moments of the ligand permuted within sections.
+- `niches_contact_score`, `niches_p`: the contact co-expression score
+  `Σ L_i R_j` over the stratum's contacts (NICHES, Raredon 2022; COMMOT,
+  Cang 2023, without its optimal transport), the same null and test.
+- `coexpression_log_odds`, `coexpression_se`, `coexpression_df`,
+  `coexpression_p`: the Jeffreys log odds of ligand detected in the sender
+  and receptor detected in the receiver, over the stratum's contacts, its SE
+  clustered by tile as every lra SE is, its p on t.
+
+Each method has three columns beside its statistic, named by the method:
+`cellphonedb_se`, `cellphonedb_df`, `cellphonedb_p` (likewise `spatialdm_`,
+`niches_` and `coexpression_`), the SE and df NaN where a method has none. They score co-expression, not response: a
 ligand made by one cell type and a receptor carried by another score as an
 interaction whatever the receivers do, which is what `lra-simulate` shows
-them doing. They are for comparison. The flag is off by
-default, as the permutations cost more than the estimate on a full reference.
+them doing. They are for comparison.
 
 Two other methods test co-expression within link communities (they need an
 lc run and `--lr-pairs`): `--method coexpression-test` (permutation test,
@@ -500,9 +502,9 @@ a larger effect.
 Co-expression, a baseline, also gets Efron's local false discovery rate
 within its section: the probability that a pair there is not co-expressed
 beyond the rest, from a two-group model of the section's scores.
-`coexpr_lfdr` is under the null fitted to the bulk of the section (the
+`coexpression_lfdr` is under the null fitted to the bulk of the section (the
 empirical null, which absorbs the spatial autocorrelation that moves every
-pair alike) and `coexpr_lfdr_theoretical_null` under N(0, 1). A section of
+pair alike) and `coexpression_lfdr_theoretical_null` under N(0, 1). A section of
 fewer than 100 pairs (a short `--only` list, a small link community) has no
 local fdr. Nothing is corrected by Benjamini–Hochberg, whose theoretical
 null and dependence condition these tables do not meet.
@@ -1504,7 +1506,7 @@ flag's short help, and a flag hidden from `--help` is in no tool's schema nor in
 | `run_predict` | `pinto apply predict` as a recorded job: on an lc model, held-out pairs scored by count thinning or `ablate-features`, beside the training null, a pooled K=1 profile and the ceiling; returns the manifest's `holdout` block when run to its end |
 | `run_region` | the cells of a run inside a polygon (world coordinates as `view_map` shows them, or a GeoJSON file in section coordinates) written as `{out}.cells.txt` for `run_fit`'s `mask-cells` |
 | `run_compare` | `pinto compare` on two runs (prefix or `.pinto.json`): ARI, NMI, a Hungarian community matching with each pair's Jaccard, and A's communities that vanish, split or merge in B (partners hold ≥ `tau` of a community's cells); writes `{out}.compare.json` and `{out}.contingency.parquet`. With `paired: true`, two models' `run_predict` scores on the same held-out cells, tested over donors (`{out}.paired.json`) |
-| `run_lra` | `pinto lra --from <run>` as a recorded job, or `pinto lra` on `data_files` with `coord_files` (`batch_files`, `knn_spatial`): `method` (contact-effect, coexpression-test, coexpression-scores), `out`, `lr_pairs`, `targets`, `species`, `seed`, `only`, `link_community` with `min_receivers`, `coord_column_names` (with data files), `shard` (`I/N`: only shard I of the pairs, to `{out}.lra.shard-I-of-N.cbor`, no table; each shard its own job, e.g. a Slurm array task, then `run_lra_merge`), `cluster_shards` (`N`: runs nothing; writes `{out}.lra.cluster.json`, a legume benchmark spec of the N shards and their merge, and replies with the legume-mcp `benchmark_plan`, `benchmark_start` and `benchmark_status` calls that run it on a cluster), `null_permutations` (`--null-permutations`, also writing `{out}.lra.null.parquet`, slot `lra.null`), and for the co-expression methods `n_permutations` and `min_gene_count`, and for the contact effect `marginal_baselines` (`--marginal-baselines`, also writing `{out}.lra.celltype.parquet`, slot `lra.celltype`) and `marginal_permutations` (only with `marginal_baselines`); writes `{out}.lra.parquet` and `{out}.lra.thresholds.parquet` (slots `lra.table` and `lra.thresholds` in the run's manifest; with `only`, `{out}.lra.only-<tag>.parquet` under `lra.subsets`, co-expression's lfdr fitted within the subset) and replies with how many pairs have an estimate, those with the smallest p of the headline, the outcome regression (percent change with its 95% CI, p) and, when the tissue has no power check yet, `run_lra_simulate` as the next call (with the same `lr_pairs`, `targets` and `species`); called again on a finished `out`, it reads the tables back, and refuses a call whose options differ from those the manifest records for them |
+| `run_lra` | `pinto lra --from <run>` as a recorded job, or `pinto lra` on `data_files` with `coord_files` (`batch_files`, `knn_spatial`): `method` (contact-effect, coexpression-test, coexpression-scores), `out`, `lr_pairs`, `targets`, `species`, `seed`, `only`, `link_community` with `min_receivers`, `coord_column_names` (with data files), `shard` (`I/N`: only shard I of the pairs, to `{out}.lra.shard-I-of-N.cbor`, no table; each shard its own job, e.g. a Slurm array task, then `run_lra_merge`), `cluster_shards` (`N`: runs nothing; writes `{out}.lra.cluster.json`, a legume benchmark spec of the N shards and their merge, and replies with the legume-mcp `benchmark_plan`, `benchmark_start` and `benchmark_status` calls that run it on a cluster), `null_permutations` (`--null-permutations`, also writing `{out}.lra.null.parquet`, slot `lra.null`), and for the co-expression methods `n_permutations` and `min_gene_count`; writes `{out}.lra.parquet` and `{out}.lra.thresholds.parquet` (slots `lra.table` and `lra.thresholds` in the run's manifest; with `only`, `{out}.lra.only-<tag>.parquet` under `lra.subsets`, co-expression's lfdr fitted within the subset) and replies with how many pairs have an estimate, those with the smallest p of the headline, the outcome regression (percent change with its 95% CI, p) and, when the tissue has no power check yet, `run_lra_simulate` as the next call (with the same `lr_pairs`, `targets` and `species`); called again on a finished `out`, it reads the tables back, and refuses a call whose options differ from those the manifest records for them |
 | `run_lra_link_communities` | `pinto lra link-communities` in the call: the run's link communities with their links and receivers, and `fitted`, whether `run_lra` with `link_community` fits each (`min_receivers`); writes nothing |
 | `run_lra_merge` | `pinto lra merge` as a recorded job: `shards` (every `{out}.lra.shard-I-of-N.cbor` of one `run_lra` run with `shard`, in any order) and `out`; writes the tables a run without `shard` writes, its p-values and co-expression's local fdr over every pair, recorded in the run's manifest, and replies as `run_lra` does; called again on a finished `out`, it reads the tables back |
 | `run_lra_simulate` | `pinto lra simulate --from <run>` as a recorded job, or on `data_files` with `coord_files` (`batch_files`, `knn_spatial`): `out`, `species`, `seed`; writes `{out}.lra-simulate.parquet` (slot `lra.simulate`) and replies with each method's type I error and power per scenario, the estimable shares and the means over the confounded nulls and planted effects. `one`, `set`, `pairs` and `null_pairs` run one scenario instead (`--one`, `--set`, `--pairs`, `--null-pairs`): the table with its `planted` label and p columns, then `{out}.lra-simulate.json`, nothing recorded in the manifest |

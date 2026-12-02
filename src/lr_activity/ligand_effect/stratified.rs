@@ -133,8 +133,8 @@ fn link_community_strata(
 /// One stratum of `prep`'s tissue fitted as its own run of `inp` with
 /// `settings`: its `scope` entered, every pair fitted, the whole tissue
 /// left again, logged as `label` (`place` its count and size). `Some` of why
-/// it was left out when it cannot be fitted ([`CommunityNotFitted`]); the
-/// permutation baselines describe the whole tissue, so none is fitted.
+/// it was left out when it cannot be fitted ([`CommunityNotFitted`]). Every
+/// method, the field methods too, is read on the stratum.
 pub(super) fn fit_stratum(
     inp: &RunInputs<'_>,
     prep: &mut Prepared,
@@ -162,13 +162,7 @@ pub(super) fn fit_stratum(
             .as_ref()
             .map_or(0, |c| c.receiver_rows.len())
     );
-    let stratum = RunInputs {
-        settings: Settings {
-            marginal: None,
-            ..settings
-        },
-        ..*inp
-    };
+    let stratum = RunInputs { settings, ..*inp };
     let ran = run_prepared(&stratum, prep);
     prep.tissue.leave_community(whole);
     ran.map_err(|e| e.context(label.to_string()))?;

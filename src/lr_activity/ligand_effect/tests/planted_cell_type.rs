@@ -327,12 +327,16 @@ fn the_by_stratum_rows_are_regular_lra_rows() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("t").to_string_lossy().into_owned();
     let path = write_sim_strata(&out, (&rows, None), &SimCellTypes::names(Some(&c))).unwrap();
+    super::marginal_run::assert_every_line_has_every_method(
+        &path,
+        &["link_community", "receiver_type", "section"],
+    );
     let regular = dir
         .path()
         .join("r.lra.parquet")
         .to_string_lossy()
         .into_owned();
-    write_effects(&regular, &[rows[0].whole().row.clone()], "all", false).unwrap();
+    write_effects(&regular, &[rows[0].whole().row.clone()], "all").unwrap();
     let columns = |p: &str| -> Vec<String> {
         let file = std::fs::File::open(p).unwrap();
         let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file);

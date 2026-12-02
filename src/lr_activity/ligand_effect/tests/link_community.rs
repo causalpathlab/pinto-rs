@@ -207,7 +207,6 @@ fn community_shards_merged_write_the_community_runs_tables() {
     let choices = |shard| TestRunChoices {
         only: &[],
         shard,
-        marginal_baselines: false,
         link_community: Some((1, &communities)),
         null_permutations: 0,
         tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,

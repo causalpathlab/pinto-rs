@@ -129,11 +129,6 @@ pub(crate) fn check_method_flags(args: &SrtLrActivityArgs) -> anyhow::Result<()>
          methods stratify by the run's link communities"
     );
     anyhow::ensure!(
-        !args.marginal_baselines,
-        "--marginal-baselines applies to --method contact-effect; the co-expression \
-         methods are marginal statistics themselves"
-    );
-    anyhow::ensure!(
         args.link_community.is_none() && !args.marginal_only,
         "--link-community and --marginal-only apply to --method contact-effect; the \
          co-expression methods already report each link community"
@@ -701,9 +696,6 @@ fn contact_effect(args: &SrtLrActivityArgs, input: &LraInput, out: &str) -> anyh
             region_jackknife: args.input.region_jackknife,
             abf_prior_scale: args.input.abf_prior_scale,
             tile_width: args.input.tile_width,
-            marginal: args
-                .marginal_baselines
-                .then_some(args.marginal_permutations),
             null_permutations: args.null_permutations,
             memory_budget,
         },
@@ -884,7 +876,6 @@ pub fn fit_lra_simulate(args: &LraSimulateArgs) -> anyhow::Result<()> {
             region_jackknife: args.input.region_jackknife,
             abf_prior_scale: args.input.abf_prior_scale,
             tile_width: args.input.tile_width,
-            marginal: None,
             null_permutations: 0,
             memory_budget,
         },

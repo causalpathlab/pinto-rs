@@ -21,8 +21,9 @@
 //! said so. The collected table holds the whole tissue's rows first
 //! (`sender_type` and `receiver_type` both `*`), then each stratum's.
 //!
-//! The permutation baselines (`--marginal-baselines`) describe the whole
-//! tissue, as for link communities: a stratum's rows carry none.
+//! Every field method ([`super::field_methods`]) is read on each stratum
+//! too: on its receivers and its contacts, the CellPhoneDB test on its own
+//! sender type → receiver type pair(s).
 
 use super::contacts::Contacts;
 use super::link_community_scope::CommunityScope;
@@ -193,8 +194,12 @@ impl<'a> TypedRows<'a> {
         let in_community: Vec<bool> = (0..n)
             .map(|i| codes[i] == s.receiver && exposure_contacts.degree(i) > 0)
             .collect();
-        CommunityScope::new(id, exposure_contacts, in_community, min_receivers, |n| {
+        let scope = CommunityScope::new(id, exposure_contacts, in_community, min_receivers, |n| {
             format!("{} have {n} receivers", s.names(self.names).label())
+        })?;
+        Ok(CommunityScope {
+            sender_receiver_type_pair: Some((s.sender, s.receiver)),
+            ..scope
         })
     }
 

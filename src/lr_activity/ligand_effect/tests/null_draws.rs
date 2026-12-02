@@ -56,7 +56,6 @@ fn run(dir: &Path, out: &str, manifest: &Path, shard: Option<Shard>) {
     let choices = TestRunChoices {
         only: &[],
         shard,
-        marginal_baselines: false,
         link_community: None,
         null_permutations: 2,
         tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,

@@ -65,13 +65,11 @@ impl TableRef {
 
     /// The options of a table the manifest does not record: the run's, and
     /// for a `--link-community` table its community, without the marginal
-    /// run's baselines and null draws, which no community run makes.
+    /// run's null draws, which no community run makes.
     fn options_of_unrecorded(run: &Run, link_community: Option<i64>) -> LraOptions {
         let mut options = run.lra_options();
         if link_community.is_some() {
             options.link_community = link_community;
-            options.marginal_baselines = None;
-            options.marginal_permutations = None;
             options.null_permutations = None;
         }
         options

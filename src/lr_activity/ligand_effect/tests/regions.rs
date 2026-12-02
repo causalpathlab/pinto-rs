@@ -40,12 +40,12 @@ fn a_section_named_like_a_region_row_is_prefixed() {
 
 use super::lattice;
 use crate::lr_activity::input::UNASSIGNED;
-use crate::lr_activity::ligand_effect::baselines::Baselines;
 use crate::lr_activity::ligand_effect::effects::ScopeEffects;
+use crate::lr_activity::ligand_effect::field_methods::FieldMethodResults;
 use crate::lr_activity::ligand_effect::output::sim_summary;
 use crate::lr_activity::ligand_effect::pipeline::planted_region;
 use crate::lr_activity::ligand_effect::rows::EffectRow;
-use crate::lr_activity::ligand_effect::simulate::{Scenario, SimRow, Stratum, StratumRead};
+use crate::lr_activity::ligand_effect::simulate::{Scenario, SimRow, StratumKey, StratumRead};
 use crate::lr_activity::ligand_effect::tissue::{Tissue, TissueInputs, TissueOpts};
 use crate::util::common::Mat;
 
@@ -106,30 +106,16 @@ pub(super) fn planted_run(code: u32) -> SimRow {
             ..Scenario::default()
         },
         misclassified: nan,
-        baselines: Baselines {
-            celltype_score: nan,
-            celltype_p: nan,
-            celltype_tested: 0,
-            moran_i: nan,
-            moran_p: nan,
-            contact_score: nan,
-            contact_p: nan,
-            coexpr_log_or: nan,
-            coexpr_se: nan,
-            coexpr_df: nan,
-            coexpr_p: nan,
-        },
         seconds: 0.0,
-        baseline_seconds: 0.0,
         region: None,
         field_sha256: None,
         strata: vec![StratumRead {
-            stratum: Stratum::Whole,
+            stratum: StratumKey::Whole,
             sign: 1.0,
             truth: nan,
             truth_exposed: nan,
             reached_share: nan,
-            row: EffectRow::pending(ScopeEffects::none(), (nan, nan, nan), nan),
+            row: EffectRow::pending(ScopeEffects::none(), FieldMethodResults::NONE, nan),
         }],
         causal_link_communities: Vec::new(),
     }

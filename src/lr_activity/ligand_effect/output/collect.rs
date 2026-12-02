@@ -33,15 +33,10 @@ pub fn are_tables(inputs: &[String]) -> bool {
 /// `….lra[.only-TAG].parquet`; an error for any other table (a curve).
 fn link_community_of_table(path: &str) -> anyhow::Result<String> {
     anyhow::ensure!(
-        ![
-            ".thresholds.parquet",
-            ".curve.parquet",
-            ".celltype.parquet",
-            ".null.parquet",
-        ]
-        .iter()
-        .any(|s| path.ends_with(s)),
-        "{path}: a curve, cell-type or null table, not an effect table"
+        ![".thresholds.parquet", ".curve.parquet", ".null.parquet",]
+            .iter()
+            .any(|s| path.ends_with(s)),
+        "{path}: a curve or null table, not an effect table"
     );
     if let Some(k) = super::super::link_community_scope::link_community_in_name(path) {
         return Ok(k.to_string());
@@ -96,6 +91,15 @@ pub fn collect_tables(
         let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(table)?)?;
         super::refuse_q_value_columns(builder.schema().fields().iter().map(|f| f.name().as_str()))
             .map_err(|e| anyhow::anyhow!("{table}: {e}"))?;
+        // the columns were renamed and every method given the same four in
+        // 0.17.44: tables of both kinds do not collect into one
+        anyhow::ensure!(
+            (builder.schema())
+                .field_with_name(super::COEXPRESSION_LFDR_BEFORE_0_17_44)
+                .is_err(),
+            "{table}: made by a pinto lra before 0.17.44, whose columns differ; rerun \
+             pinto lra so every table collected is of one version"
+        );
         for batch in builder.build()? {
             let batch = batch?;
             for field in batch.schema().fields() {

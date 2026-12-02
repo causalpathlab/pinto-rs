@@ -112,14 +112,6 @@ impl crate::util::metadata::LraOptions {
         if let Some(o) = out {
             argv.push(flag_value("--out", o));
         }
-        if self.marginal_baselines.is_some() {
-            argv.push("--marginal-baselines".into());
-            if let Some(n) = self.marginal_permutations {
-                if n != crate::lr_activity::ligand_effect::PERMUTATIONS {
-                    argv.push(flag_value("--marginal-permutations", n));
-                }
-            }
-        }
         if let Some(k) = self.null_permutations {
             argv.push(flag_value("--null-permutations", k));
         }

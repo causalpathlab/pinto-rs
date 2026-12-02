@@ -327,7 +327,6 @@ pub fn receiver_outcomes_of_run(
         abf_prior_scale: options.abf_prior_scale,
         // the tiles the table was fitted on, so the refit's folds are its
         tile_width: options.tile_width,
-        marginal: None,
         null_permutations: 0,
         memory_budget: None,
     };

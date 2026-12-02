@@ -1,16 +1,15 @@
 mod adjustment;
 mod averaging;
-mod baselines;
 mod batched_propensity;
 mod benchmark;
 mod cell_type_strata;
 mod clusters;
 mod combining;
 mod covariates;
+mod field_methods;
 mod interface;
 mod link_community;
 mod marginal_run;
-mod marginals;
 mod null_draws;
 mod only;
 mod overlap;
@@ -153,7 +152,7 @@ pub(super) fn lra_path(out: &str) -> String {
     super::link_community_scope::table_and_thresholds_paths(out, &[], None).0
 }
 
-use crate::lr_activity::ligand_effect::simulate::{GroupKind, Stratum, StratumRead};
+use crate::lr_activity::ligand_effect::simulate::{GroupKind, StratumKey, StratumRead};
 
 /// A run's reads on its receiver cell types.
 fn type_reads(r: &SimRow) -> Vec<&StratumRead> {
@@ -168,7 +167,7 @@ fn community_reads(r: &SimRow) -> Vec<&StratumRead> {
 /// A group read's link community or cell type code.
 fn code(r: &StratumRead) -> i64 {
     match r.stratum {
-        Stratum::LinkCommunity(k) | Stratum::CellType(k) => k,
-        Stratum::Whole => panic!("the whole tissue is no group"),
+        StratumKey::LinkCommunity(k) | StratumKey::CellType(k) => k,
+        StratumKey::Whole => panic!("the whole tissue is no group"),
     }
 }

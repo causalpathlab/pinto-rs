@@ -130,11 +130,6 @@ lra_tool_args!(LraToolArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_receivers: Option<usize>,
 } {
-    /// `--marginal-baselines`, and `--marginal-permutations`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub marginal_baselines: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub marginal_permutations: Option<usize>,
     /// `--null-permutations`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub null_permutations: Option<u32>,
@@ -188,9 +183,8 @@ impl LraToolArgs {
         made
     }
 
-    /// One scope's tables ([`lra_outputs`]): with `marginal_baselines` the
-    /// per-type-pair table beside the whole tissue's, with
-    /// `null_permutations` the null table beside each contact-effect table.
+    /// One scope's tables ([`lra_outputs`]): with `null_permutations` the null
+    /// table beside each contact-effect table.
     fn scope_outputs(
         &self,
         method: LraMethod,
@@ -202,10 +196,6 @@ impl LraToolArgs {
             crate::lr_activity::lra_outputs_of_link_community(method, out, only, link_community);
         let table = made[0].to_string_lossy().into_owned();
         let contact_effect = method == LraMethod::ContactEffect;
-        // the co-expression baselines describe the whole tissue alone
-        if self.marginal_baselines && contact_effect && link_community.is_none() {
-            made.push(output::celltype_beside(&table).into());
-        }
         if self.null_permutations.unwrap_or(0) > 0 && contact_effect {
             made.push(output::null_beside(&table).into());
         }
@@ -275,8 +265,7 @@ impl LraToolArgs {
     }
 
     /// What `pinto lra` records in the manifest that it was asked, for this
-    /// call: [`LraOptions`] but the identity genes and where the cell-type
-    /// baseline's types came from, which the run decides.
+    /// call: [`LraOptions`] but the identity genes, which the run decides.
     fn asked_options(&self) -> LraOptions {
         let d = LraOptions::default();
         let shown = |p: &String| shown_path(Path::new(p));
@@ -291,10 +280,6 @@ impl LraToolArgs {
             abf_prior_scale: self.abf_prior_scale.unwrap_or(d.abf_prior_scale),
             tile_width: self.tile_width.unwrap_or(d.tile_width),
             link_community: self.link_community,
-            marginal_permutations: self.marginal_baselines.then(|| {
-                self.marginal_permutations
-                    .unwrap_or(crate::lr_activity::ligand_effect::PERMUTATIONS)
-            }),
             null_permutations: self.null_permutations.filter(|&k| k > 0),
             ..d
         }
@@ -657,7 +642,7 @@ pub(super) fn lra_argv(
     run: Option<&str>,
     out: &str,
 ) -> Vec<String> {
-    // The labels and the baselines go below, as the input and flags give them.
+    // The labels go below, as the input and flags give them.
     let d = LraOptions::default();
     let options = LraOptions {
         cell_types: None,
@@ -665,7 +650,6 @@ pub(super) fn lra_argv(
         region_jackknife: d.region_jackknife,
         abf_prior_scale: d.abf_prior_scale,
         tile_width: d.tile_width,
-        marginal_permutations: None,
         ..a.asked_options()
     };
     let mut argv = options.argv(run, Some(out), method, &a.only);
@@ -684,12 +668,6 @@ pub(super) fn lra_argv(
     }
     if let Some(x) = a.min_gene_count {
         argv.push(flag_value("--min-gene-count", x));
-    }
-    if a.marginal_baselines {
-        argv.push("--marginal-baselines".into());
-        if let Some(n) = a.marginal_permutations {
-            argv.push(flag_value("--marginal-permutations", n));
-        }
     }
     argv
 }
@@ -849,10 +827,10 @@ fn made_as_asked(
         _ => Map::new(),
     };
     let (was, asked) = (fields(&recorded), fields(&a.asked_options()));
-    let mut differ: Vec<String> = was
+    let differ: Vec<String> = was
         .keys()
         .chain(asked.keys())
-        .filter(|&k| k != "identity_excluded" && k != "marginal_baselines")
+        .filter(|&k| k != "identity_excluded")
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .filter(|&k| was.get(k) != asked.get(k))
@@ -861,13 +839,6 @@ fn made_as_asked(
             format!("{k} {}, asked {}", show(&was), show(&asked))
         })
         .collect();
-    if recorded.marginal_baselines.is_some() != a.marginal_baselines {
-        differ.push(format!(
-            "marginal_baselines {}, asked {}",
-            recorded.marginal_baselines.is_some(),
-            a.marginal_baselines
-        ));
-    }
     anyhow::ensure!(
         differ.is_empty(),
         "{} was made with other options ({}); {NOT_WRITTEN_OVER}, or call with the options it \
@@ -920,10 +891,6 @@ pub(super) fn lra(cli: &clap::Command, a: LraToolArgs, cx: &Call) -> anyhow::Res
     let run = input.run()?;
     let run = run.as_deref();
     method_can_read(method, run)?;
-    anyhow::ensure!(
-        a.marginal_baselines || a.marginal_permutations.is_none(),
-        "marginal_permutations applies with marginal_baselines, the tests it counts"
-    );
     let shard = a.shard()?;
     let out = named_out(a.out.as_deref());
     if let Some(shards) = a.cluster_shards {
@@ -1223,25 +1190,16 @@ pub(super) fn lra_merge(
     }
     let (run_key, kind) = shard::peek(&a.shards[0])?;
     let simulate = matches!(kind, shard::Kind::Simulate { .. });
-    // what a merge of this kind writes: the per-type-pair table too when the
-    // shards carry it, a single scenario's sidecar
+    // what a merge of this kind writes: a single scenario's sidecar too
     let outputs = |o: &str| match kind {
-        shard::Kind::Lra {
-            celltype,
-            link_community,
-        } => {
+        shard::Kind::Lra { link_community } => {
             let (table, curve) =
                 crate::lr_activity::ligand_effect::link_community_scope::table_and_thresholds_paths(
                     o,
                     &[],
                     link_community,
                 );
-            let mut made = vec![PathBuf::from(table), PathBuf::from(curve)];
-            if celltype {
-                let table = made[0].to_string_lossy().into_owned();
-                made.push(output::celltype_beside(&table).into());
-            }
-            made
+            vec![PathBuf::from(table), PathBuf::from(curve)]
         }
         shard::Kind::Simulate { one } => {
             let mut made = vec![PathBuf::from(lra_simulate_path(o))];
@@ -1309,8 +1267,7 @@ pub(super) fn lra_merge(
 }
 
 /// The reply to a finished `pinto lra merge`: a full run's ([`table_summary`]),
-/// with the command when known and the files, the per-type-pair table among
-/// them when the shards carried the baselines.
+/// with the command when known and the files.
 fn merge_reply(command: Option<&[String]>, made: &[PathBuf]) -> anyhow::Result<Vec<Content>> {
     let mut reply = table_summary(&made[0])?;
     if let Some(argv) = command {
@@ -1499,9 +1456,11 @@ const SIMULATE_READING: &str =
      robust, effect_dr_p); marginal the correlation of response and contact ligand \
      (marginal_cor_p); unadj the difference in mean response, exposed minus unexposed, with \
      no adjustment (effect_unadj_p); ipw the effect by overlap weights alone (effect_ipw_p); \
-     outcome by the outcome regression alone (effect_outcome_p); celltype, moran, contact \
-     and coexpr the co-expression baselines (CellPhoneDB/CellChat, SpatialDM, NICHES/COMMOT, \
-     lra's log odds; their _p columns). {out}.lra-simulate.by-stratum.parquet has one row \
+     outcome by the outcome regression alone (effect_outcome_p), each with _se, _df and _p; \
+     the field methods cellphonedb (CellPhoneDB/CellChat cell-type test), spatialdm \
+     (bivariate Moran's I), niches (NICHES/COMMOT contact score) and coexpression \
+     (Jeffreys log odds), each with _se, _df and _p (one-sided), on the whole tissue here and \
+     on every stratum in the by-stratum table. {out}.lra-simulate.by-stratum.parquet has one row \
      per run and stratum (the whole tissue, each link community, each receiving cell type), \
      each the row regular stratified lra writes, with the stratum's truths: causal (planted, \
      reached and identifiable), role, reached_share, sign, truth, truth_exposed.";

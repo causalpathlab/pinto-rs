@@ -179,7 +179,6 @@ fn subset(table: &str, pairs: usize) -> LraSubset {
         of: 10,
         table: table.into(),
         thresholds: table.replace(".parquet", ".thresholds.parquet"),
-        celltype: None,
         null: None,
         options: Some(LraOptions::default()),
     }

@@ -71,6 +71,11 @@ pub struct CommunityScope {
     pub in_community: Vec<bool>,
     /// The receivers of the community, ascending rows.
     pub receiver_rows: Vec<u32>,
+    /// A cell-type stratum's (sender, receiver) type codes, the sender
+    /// `None` for any: the type pairs its CellPhoneDB test tests
+    /// ([`super::field_methods`]); `None` for a link community, which tests
+    /// them all.
+    pub sender_receiver_type_pair: Option<(Option<u32>, u32)>,
 }
 
 /// The links of community `link_community`, of `pairs` (each pair's community
@@ -137,6 +142,7 @@ impl CommunityScope {
             exposure_contacts,
             in_community,
             receiver_rows,
+            sender_receiver_type_pair: None,
         })
     }
 }

@@ -7,6 +7,7 @@ use super::simulate::fixture;
 use crate::lr_activity::ligand_effect::averaging::AbfSummary;
 use crate::lr_activity::ligand_effect::dose::eta_squared;
 use crate::lr_activity::ligand_effect::effects::ScopeEffects;
+use crate::lr_activity::ligand_effect::field_methods::{FieldMethodResults, MethodResult};
 use crate::lr_activity::ligand_effect::inference::{
     t_crit_975, t_two_sided_p, upper_normal_p, Estimate, Z_975,
 };
@@ -58,6 +59,17 @@ fn est(theta: f64, se: f64) -> Estimate {
     }
 }
 
+/// The co-expression log odds read at z `z` on the normal reference: its
+/// statistic, SE 0.1 and one-sided p.
+fn coexpression_at(z: f64) -> MethodResult {
+    MethodResult {
+        statistic: z * 0.1,
+        standard_error: 0.1,
+        degrees_of_freedom: f64::INFINITY,
+        p_value: upper_normal_p(z),
+    }
+}
+
 /// A row with a headline z and a co-expression z.
 fn row(section: &str, ligand: &str, z: f64, zc: f64) -> EffectRow {
     let nan = Estimate::nan(0, 0);
@@ -71,10 +83,6 @@ fn row(section: &str, ligand: &str, z: f64, zc: f64) -> EffectRow {
         n_competent: 400,
         n_exposed: 300,
         threshold: 0.0,
-        coexpr_log_or: zc * 0.1,
-        coexpr_se: 0.1,
-        // the normal reference, as a z
-        coexpr_df: f64::INFINITY,
         marginal_cor: nan,
         effects: ScopeEffects {
             effect: est(z * 0.05, 0.05),
@@ -93,12 +101,13 @@ fn row(section: &str, ligand: &str, z: f64, zc: f64) -> EffectRow {
         n_competent_bins: 1,
         n_incompetent_bins: 1,
         curve: Vec::new(),
-        marginal: None,
+        field_methods: FieldMethodResults {
+            coexpression_log_odds: coexpression_at(zc),
+            ..FieldMethodResults::NONE
+        },
         jackknife: crate::lr_activity::ligand_effect::jackknife::Jackknife::NONE,
-        effect_dr_p: f64::NAN,
-        coexpr_p: f64::NAN,
-        coexpr_lfdr: f64::NAN,
-        coexpr_lfdr_theoretical_null: f64::NAN,
+        coexpression_lfdr: f64::NAN,
+        coexpression_lfdr_theoretical_null: f64::NAN,
         n_pairs_same_ligand: 0,
         warnings: String::new(),
     }
@@ -123,7 +132,7 @@ fn among_nulls(mut rows: Vec<EffectRow>) -> Vec<EffectRow> {
     rows
 }
 
-/// Every row gets its p-values, the not estimable say why, and nothing is
+/// Every row gets its local fdrs, the not estimable say why, and nothing is
 /// judged.
 #[test]
 fn report_gives_p_values_and_says_why_a_pair_has_no_estimate() {
@@ -136,9 +145,7 @@ fn report_gives_p_values_and_says_why_a_pair_has_no_estimate() {
     ]);
     rows[2].effects.competent = Estimate::nan(400, 3);
     report(&mut rows, INTERNALS.min_arm);
-    assert!((rows[0].effect_dr_p - t_two_sided_p(10.0, f64::INFINITY)).abs() < 1e-12);
     assert!(rows[0].warnings.is_empty(), "{}", rows[0].warnings);
-    assert!(rows[2].effect_dr_p.is_nan());
     assert!(
         rows[2].warnings.contains("thin arm"),
         "{}",
@@ -147,14 +154,12 @@ fn report_gives_p_values_and_says_why_a_pair_has_no_estimate() {
     // Ligands are counted within a section.
     assert_eq!(rows[0].n_pairs_same_ligand, 2);
     assert_eq!(rows[3].n_pairs_same_ligand, 1);
-    // A section too small has p-values and no local fdr.
-    assert!((rows[3].effect_dr_p - rows[0].effect_dr_p).abs() < 1e-12);
-    assert!(rows[3].coexpr_lfdr.is_nan());
+    // A section too small has no local fdr.
+    assert!(rows[3].coexpression_lfdr.is_nan());
     // Far out the null is gone, at its centre it is all there is.
-    assert!(rows[0].coexpr_lfdr < 1e-6 && rows[0].coexpr_lfdr_theoretical_null < 1e-6);
+    assert!(rows[0].coexpression_lfdr < 1e-6 && rows[0].coexpression_lfdr_theoretical_null < 1e-6);
     // One-sided: a negative co-expression score is null.
-    assert!(rows[1].coexpr_p > 0.99);
-    assert_eq!(rows[1].coexpr_lfdr, 1.0);
+    assert_eq!(rows[1].coexpression_lfdr, 1.0);
 }
 
 /// Spatial autocorrelation moves every co-expression score alike: the null
@@ -163,26 +168,31 @@ fn report_gives_p_values_and_says_why_a_pair_has_no_estimate() {
 fn an_inflated_coexpression_family_is_read_against_its_own_null() {
     let mut rows = among_nulls(vec![row("all", "L1", 0.0, 4.5)]);
     for r in rows.iter_mut() {
-        r.coexpr_log_or *= 1.6;
+        let z = r.field_methods.coexpression_log_odds.statistic / 0.1;
+        r.field_methods.coexpression_log_odds = coexpression_at(1.6 * z);
     }
     report(&mut rows, INTERNALS.min_arm);
     let r = &rows[0];
     assert!(
-        r.coexpr_lfdr > r.coexpr_lfdr_theoretical_null,
+        r.coexpression_lfdr > r.coexpression_lfdr_theoretical_null,
         "{} {}",
-        r.coexpr_lfdr,
-        r.coexpr_lfdr_theoretical_null
+        r.coexpression_lfdr,
+        r.coexpression_lfdr_theoretical_null
     );
 }
 
-/// A co-expression score that is infinite (an SE of 0) stays in the fit as
+/// A co-expression score whose p is 0 (an SE of 0) stays in the fit as
 /// signal rather than dropping out.
 #[test]
 fn the_strongest_coexpression_stays_in_the_local_fdr() {
     let mut rows = among_nulls(vec![row("all", "L1", 10.0, 10.0)]);
-    rows[0].coexpr_se = 0.0;
+    rows[0].field_methods.coexpression_log_odds = MethodResult {
+        standard_error: 0.0,
+        p_value: 0.0,
+        ..coexpression_at(10.0)
+    };
     report(&mut rows, INTERNALS.min_arm);
-    assert_eq!(rows[0].coexpr_lfdr, 0.0);
+    assert_eq!(rows[0].coexpression_lfdr, 0.0);
 }
 
 // * Identifiability

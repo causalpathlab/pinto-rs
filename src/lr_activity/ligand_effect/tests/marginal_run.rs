@@ -1,8 +1,9 @@
-//! `pinto lra --marginal-baselines` from data to tables: the contact-effect
+//! `pinto lra --marginal-only` from data to tables: the contact-effect
 //! pipeline on a small tissue with named cell types, in full and with
-//! `--only`, its tables and its record in the manifest.
+//! `--only`, every method on every table line, and the run's record in the
+//! manifest.
 
-use super::super::output::{celltype_beside, thresholds_beside};
+use super::super::output::thresholds_beside;
 use super::super::pipeline::merge;
 use super::super::pipeline::run;
 use super::super::reference::{with_test_root, write_empty_reference, Species};
@@ -26,9 +27,6 @@ use std::path::Path;
 /// Cells per side of each of the two sections.
 const SIDE: usize = 20;
 const SECTIONS: usize = 2;
-/// Permutations asked for: more than one round of the early stop, so a
-/// test that stopped early would show fewer.
-const PERMUTATIONS: usize = 1000;
 const IDENTITY_GENES: usize = 30;
 const TARGETS: usize = 8;
 
@@ -101,8 +99,8 @@ fn reference_and_files(dir: &Path) -> (String, String) {
     (s(&pairs), s(&targets))
 }
 
-/// `pinto lra --marginal-baselines --marginal-permutations` [`PERMUTATIONS`]
-/// with `only` (and `shard`) into `out`, the run's manifest at `manifest`.
+/// `pinto lra` on the whole tissue with `only` (and `shard`) into `out`, the
+/// run's manifest at `manifest`.
 fn marginal_run(dir: &Path, out: &str, manifest: &Path, only: &[Box<str>], shard: Option<Shard>) {
     run_on_the_test_tissue(
         dir,
@@ -111,7 +109,6 @@ fn marginal_run(dir: &Path, out: &str, manifest: &Path, only: &[Box<str>], shard
         &TestRunChoices {
             only,
             shard,
-            marginal_baselines: true,
             link_community: None,
             null_permutations: 0,
             tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
@@ -123,8 +120,6 @@ fn marginal_run(dir: &Path, out: &str, manifest: &Path, only: &[Box<str>], shard
 pub(super) struct TestRunChoices<'a> {
     pub only: &'a [Box<str>],
     pub shard: Option<Shard>,
-    /// `--marginal-baselines` with [`PERMUTATIONS`].
-    pub marginal_baselines: bool,
     /// `--link-community K` and each contact's community, aligned with
     /// [`test_tissue_contacts`].
     pub link_community: Option<(i64, &'a [i64])>,
@@ -167,7 +162,6 @@ pub(super) fn with_test_tissue_inputs<R>(
     let TestRunChoices {
         only,
         shard,
-        marginal_baselines,
         link_community,
         null_permutations,
         tile_width,
@@ -218,7 +212,6 @@ pub(super) fn with_test_tissue_inputs<R>(
                 region_jackknife: RegionJackknife::NoRefit,
                 tile_width,
                 abf_prior_scale: crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
-                marginal: marginal_baselines.then_some(PERMUTATIONS),
                 null_permutations,
                 memory_budget: None,
             },
@@ -234,43 +227,80 @@ pub(super) fn with_test_tissue_inputs<R>(
     })
 }
 
-/// The per-type-pair table at `path`: its type names and labels, and the
-/// permutations of each row.
-fn celltype_table(path: &str) -> (Vec<Box<str>>, Vec<Box<str>>, Vec<f64>) {
-    let (s, x) = read_table_columns(
-        path,
-        &["sender_type", "receiver_type", "labels"],
-        &["permutations"],
-    )
-    .unwrap();
-    let mut s = s.into_iter();
-    let (senders, receivers, labels) = (s.next().unwrap(), s.next().unwrap(), s.next().unwrap());
-    let types = senders.into_iter().chain(receivers).collect();
-    (types, labels, x.into_iter().next().unwrap())
+/// Every field method's columns, as every table line carries them.
+const FIELD_METHOD_COLUMNS: [&str; 17] = [
+    "cellphonedb_score",
+    "cellphonedb_se",
+    "cellphonedb_df",
+    "cellphonedb_p",
+    "spatialdm_moran_i",
+    "spatialdm_se",
+    "spatialdm_df",
+    "spatialdm_p",
+    "niches_contact_score",
+    "niches_se",
+    "niches_df",
+    "niches_p",
+    "coexpression_log_odds",
+    "coexpression_se",
+    "coexpression_df",
+    "coexpression_p",
+    "cellphonedb_type_pairs_tested",
+];
+
+/// Every line of the table at `path` carries every field method's columns,
+/// each p a probability or NaN (the CellPhoneDB test's NaN exactly where it
+/// tested no type pair); and in each stratum (a line's values of
+/// `stratum_columns`) every method is read on some line: a stratum whose
+/// methods were read on the wrong receivers or contacts would be NaN
+/// throughout.
+pub(super) fn assert_every_line_has_every_method(path: &str, stratum_columns: &[&str]) {
+    let strings: Vec<&str> = stratum_columns.iter().copied().chain(["ligand"]).collect();
+    let (s, x) = read_table_columns(path, &strings, &FIELD_METHOD_COLUMNS).unwrap();
+    let column = |name: &str| {
+        &x[FIELD_METHOD_COLUMNS
+            .iter()
+            .position(|c| *c == name)
+            .unwrap()]
+    };
+    let lines = s[0].len();
+    assert!(lines > 0, "{path}: no lines");
+    let tested = column("cellphonedb_type_pairs_tested");
+    let methods = ["cellphonedb", "spatialdm", "niches", "coexpression"];
+    let mut read_in: std::collections::BTreeMap<String, [bool; 4]> = Default::default();
+    for i in 0..lines {
+        let stratum: Vec<&str> = (0..stratum_columns.len()).map(|k| &*s[k][i]).collect();
+        let read = read_in.entry(stratum.join("/")).or_default();
+        for (m, method) in methods.iter().enumerate() {
+            let p = column(&format!("{method}_p"))[i];
+            assert!(
+                p.is_nan() || (0.0..=1.0).contains(&p),
+                "{path}: line {i} {method}_p {p}"
+            );
+            read[m] |= p.is_finite();
+        }
+        let p = column("cellphonedb_p")[i];
+        assert_eq!(
+            tested[i] > 0.0,
+            p.is_finite(),
+            "{path}: line {i}: {} tested, p {p}",
+            tested[i]
+        );
+    }
+    for (stratum, read) in read_in {
+        for (m, method) in methods.iter().enumerate() {
+            assert!(
+                read[m],
+                "{path}: stratum {stratum}: {method} read on no line"
+            );
+        }
+    }
 }
 
-/// Every row of the per-type-pair table is on the run's cell types, never
-/// `unassigned`, and has every permutation asked for.
-fn assert_full_celltype_table(path: &str) {
-    assert!(Path::new(path).is_file(), "{path}");
-    let (types, labels, permutations) = celltype_table(path);
-    assert!(!labels.is_empty(), "type pairs were tested");
-    assert!(labels.iter().all(|l| &**l == "cell-types"), "{labels:?}");
-    assert!(
-        types.iter().all(|t| ["CT1", "CT2", "CT3"].contains(&&**t)),
-        "{types:?}"
-    );
-    assert!(
-        permutations.iter().all(|&p| p == PERMUTATIONS as f64),
-        "{permutations:?}"
-    );
-}
-
-/// From data to tables: real labels, every permutation, the baselines on
-/// the pooled rows alone, and the per-type-pair table recorded in the
+/// From data to tables: every method on every line, the run recorded in the
 /// manifest, for the full table and for a `--only` subset.
 #[test]
-fn a_run_with_marginal_baselines_writes_and_records_its_tables() {
+fn a_run_writes_every_method_on_every_line_and_records_its_tables() {
     let dir = tempfile::tempdir().unwrap();
     let manifest = dir.path().join("run.pinto.json");
     PintoMetadata {
@@ -283,53 +313,31 @@ fn a_run_with_marginal_baselines_writes_and_records_its_tables() {
 
     marginal_run(dir.path(), &out, &manifest, &[], None);
     let table = lra_path(&out);
-    let celltype = celltype_beside(&table);
-    assert_full_celltype_table(&celltype);
-    let (s, x) =
-        read_table_columns(&table, &["section"], &["celltype_p", "celltype_tested"]).unwrap();
-    let pooled: Vec<bool> = s[0].iter().map(|r| &**r == ALL_SECTIONS).collect();
-    assert!(pooled.iter().any(|&p| p), "{:?}", s[0]);
-    assert!(
-        pooled.iter().any(|&p| !p),
-        "rows besides the pooled: {:?}",
-        s[0]
-    );
-    for (i, &p) in pooled.iter().enumerate() {
-        let (cp, tested) = (x[0][i], x[1][i]);
-        if p {
-            assert!(cp.is_finite() && tested > 0.0, "{} {cp} {tested}", s[0][i]);
-        } else {
-            assert!(cp.is_nan() && tested == 0.0, "{} {cp} {tested}", s[0][i]);
-        }
-    }
+    let (s, _) = read_table_columns(&table, &["section"], &[]).unwrap();
+    assert!(s[0].iter().any(|r| &**r == ALL_SECTIONS), "{:?}", s[0]);
+    assert!(s[0].iter().any(|r| &**r != ALL_SECTIONS), "{:?}", s[0]);
+    assert_every_line_has_every_method(&table, &["section"]);
     let lra = PintoMetadata::read(&manifest).unwrap().outputs.lra;
     assert_eq!(
-        lra.celltype.as_deref(),
-        Some(recorded(Path::new(&celltype)).as_str())
+        lra.table.as_deref(),
+        Some(recorded(Path::new(&table)).as_str())
     );
-    let options = lra.options.unwrap();
-    assert_eq!(options.marginal_baselines.as_deref(), Some("cell-types"));
-    assert_eq!(options.marginal_permutations, Some(PERMUTATIONS));
 
     let subset: Vec<Box<str>> = vec!["GENE1:GENE2".into()];
     marginal_run(dir.path(), &out, &manifest, &subset, None);
     let sub_table =
         super::super::link_community_scope::table_and_thresholds_paths(&out, &subset, None).0;
-    let sub_celltype = celltype_beside(&sub_table);
-    assert_full_celltype_table(&sub_celltype);
+    assert_every_line_has_every_method(&sub_table, &["section"]);
     let lra = PintoMetadata::read(&manifest).unwrap().outputs.lra;
-    let entry = lra
-        .subsets
-        .iter()
-        .find(|e| e.table == recorded(Path::new(&sub_table)))
-        .expect("the subset is recorded");
-    assert_eq!(
-        entry.celltype.as_deref(),
-        Some(recorded(Path::new(&sub_celltype)).as_str())
+    assert!(
+        lra.subsets
+            .iter()
+            .any(|e| e.table == recorded(Path::new(&sub_table))),
+        "the subset is recorded"
     );
     assert_eq!(
-        lra.celltype.as_deref(),
-        Some(recorded(Path::new(&celltype)).as_str()),
+        lra.table.as_deref(),
+        Some(recorded(Path::new(&table)).as_str()),
         "the full table's record stays"
     );
 }
@@ -376,10 +384,6 @@ fn shards_merged_write_the_tables_of_the_whole_run() {
         (
             thresholds_beside(&lra_path(&whole)),
             thresholds_beside(&lra_path(&merged)),
-        ),
-        (
-            celltype_beside(&lra_path(&whole)),
-            celltype_beside(&lra_path(&merged)),
         ),
     ] {
         assert_eq!(

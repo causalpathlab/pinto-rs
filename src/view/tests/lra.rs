@@ -222,7 +222,6 @@ pub(crate) fn lra_run(dir: &Path) -> (String, Contacts) {
         of: 3,
         table: only.clone(),
         thresholds: format!("{prefix}.lra.only-l1-r1.thresholds.parquet"),
-        celltype: None,
         null: None,
         options: None,
     };
@@ -305,7 +304,7 @@ fn row(ligand: &str, receptor: &str, p: f64, pct: f64) -> PairRow {
         effect: (1.0 + pct / 100.0).ln(),
         effect_dr_se: 0.1,
         effect_dr_p: p,
-        coexpr_lfdr: p,
+        coexpression_lfdr: p,
         pct,
         pct_lo: pct - 1.0,
         pct_hi: pct + 1.0,
@@ -617,8 +616,7 @@ fn a_table_read_by_its_path_is_named_by_what_it_holds() {
     let community = at("run.lra.link-community-39.parquet");
     assert_eq!(community.label(), "link community 39");
     assert_eq!(community.options.link_community, Some(39));
-    // no marginal baselines or null draws: no community run makes them
-    assert!(community.options.marginal_baselines.is_none());
+    // no null draws: no community run makes them
     assert!(community.options.null_permutations.is_none());
     // an --only table the manifest does not record names no pairs: its tag
     let only = at("other.lra.only-abc.parquet");

@@ -4,10 +4,9 @@ use super::calibrate::{marker_bins, n_bins, receivers_by_bin, Producers, SimBase
 use super::communities::{group_signs, SimCellTypes, SimCommunities};
 use super::fields::{confounding, field_sha256, SimShared};
 use super::reference_data::{CountDistributions, ReferenceProgramGenes};
-use super::row::{RegionRead, SimRow, Stratum, StratumRead};
+use super::row::{RegionRead, SimRow, StratumKey, StratumRead};
 use super::scenario::{Scenario, MAX_EFFECT_COEF};
 use crate::lr_activity::ligand_effect::averaging::abf_weights;
-use crate::lr_activity::ligand_effect::baselines::{baselines, Baselines};
 use crate::lr_activity::ligand_effect::contacts::Contacts;
 use crate::lr_activity::ligand_effect::dose::{
     choose_threshold, exposed, receiver_doses, Exposure,
@@ -361,36 +360,6 @@ fn dose_share(scen: &Scenario, dose: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// What the estimator sees: the detected ligand's exposure, and the baselines.
-struct SeenByEstimator {
-    exposure: Exposure,
-    baselines: Baselines,
-    baseline_seconds: f64,
-}
-
-/// The detected counts; the estimator's own exposure rule on them; and the
-/// co-expression baselines on the same counts.
-fn seen_by_estimator(run: &Run<'_>, ligand_counts: &[f64]) -> SeenByEstimator {
-    let (tissue, base, opts) = (run.tissue, run.base, run.opts);
-    let exposure = Exposure::build(tissue, ligand_counts, opts);
-
-    // The receptor is the real one: the hidden field never touches it, so
-    // competence is a fixed set of identity bins.
-    let clock = std::time::Instant::now();
-    let coexpression_baselines = baselines(
-        tissue,
-        ligand_counts,
-        base.receptor_counts,
-        mix_seed(run.seed, 8),
-    );
-    let baseline_seconds = clock.elapsed().as_secs_f64();
-    SeenByEstimator {
-        exposure,
-        baselines: coexpression_baselines,
-        baseline_seconds,
-    }
-}
-
 /// Who responds, whom the estimator calls competent, and how the effect
 /// falls on them.
 struct Receivers {
@@ -665,8 +634,8 @@ pub fn simulate(
     let mut rng = SmallRng::seed_from_u64(mix_seed(seed, 2));
     let ligand = draw_ligand(&run, shared, &mut rng);
     let latent = latent_exposure(&run, &ligand.rate);
-    let seen = seen_by_estimator(&run, &ligand.counts);
-    let exposure = &seen.exposure;
+    // what the estimator sees: its own exposure rule on the detected counts
+    let exposure = &Exposure::build(tissue, &ligand.counts, run.opts);
     let receivers = who_responds(&run, &ligand, run.base.competent);
     let comp = &receivers.comp;
 
@@ -764,18 +733,18 @@ pub fn simulate(
         false => 0.0,
     };
     let whole = StratumRead {
-        stratum: Stratum::Whole,
+        stratum: StratumKey::Whole,
         sign,
         truth,
         truth_exposed,
         reached_share: reached_share(comp, &affected),
         row: run_row(
             &run,
+            (None, &tissue.scope_rows[0]),
             &ligand.counts,
             exposure,
             &response,
             comp,
-            &tissue.scope_rows[0],
             e,
         ),
     };
@@ -784,9 +753,7 @@ pub fn simulate(
         receptor: base.receptor.into(),
         scenario: *scen,
         misclassified,
-        baselines: seen.baselines,
         seconds: start.elapsed().as_secs_f64(),
-        baseline_seconds: seen.baseline_seconds,
         region,
         strata: std::iter::once(whole)
             .chain(link_communities)
