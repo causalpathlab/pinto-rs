@@ -110,6 +110,16 @@ it in place of δ:
    nearest pseudobulks in every other batch. Each node's fold is a residual
    over its parent's, shrunk by a pseudo-count of 10.
 
+Two properties to know when reading a fold. There is no caliper: every
+pseudobulk is matched, however far its nearest pseudobulks of other batches
+are (δ's softmax weights are relative too), so a state found in one donor
+only is matched to the nearest of another state and its markers enter that
+donor's fold. That is why stage 2 (`apply donor-deviation`) reads pooled raw
+counts, not counts divided by the fold. And a node's residual, centred over
+its n batches, is n/(n−1) times the log fold on exact data; it is not
+rescaled, since the matching and the pseudo-count shrink it (the rescale did
+worse on the sims).
+
 Cell pairs, the units of lc, dsvd and cage, get a fold of their own. Each
 cell's reads are split once over its within-batch pairs and a self-loop, so
 no read counts twice; a pair across batches keeps δ. `--pair-fold-states`

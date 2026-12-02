@@ -10,8 +10,14 @@
 //!   anything pooled from cells (their pseudobulks) divide by it.
 //! * [`PairFold`] (graph kind): each cell pair's own fold, estimated on pair
 //!   units (every cell's reads split once over its pairs and a self-loop).
-//!   lc, dsvd and cage divide a pair's pooled counts by it; a super edge
-//!   takes the mean log fold of its pairs ([`PairFold::super_edge_folds`]).
+//!   lc, dsvd and cage divide each endpoint's counts by it before pooling
+//!   a pair; cage then sums those divided counts into its super edges
+//!   (`feature_gating::build_feature_active_fine_edges`).
+//!
+//! The fold's matching has no caliper (data-beans'
+//! `cross_batch_matched_fold`): a state found in one donor only is matched
+//! to the nearest of another state, and its markers enter that donor's fold.
+//! Stage 2 (`donor_deviation`) therefore reads raw counts, not these folds.
 
 use crate::util::batch_effects::BatchDivisor;
 use crate::util::common::*;
