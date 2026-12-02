@@ -238,10 +238,11 @@ fn pair_propensity(
 /// ligand and niche, and over a stratum's own contacts their count, log and
 /// linear.
 pub(super) fn ligand_col_count(tissue: &Tissue) -> usize {
-    2 + 2 * usize::from(super::dose::counts_stratum_contacts(
-        tissue,
-        tissue.exposure_contacts(),
-    ))
+    2 + super::confounders::CONTACT_COUNT_COLS
+        * usize::from(super::dose::counts_stratum_contacts(
+            tissue,
+            tissue.exposure_contacts(),
+        ))
 }
 
 /// A ligand's own propensity columns at `exposure`: own ligand and niche,
@@ -254,9 +255,8 @@ pub(super) fn ligand_col_count(tissue: &Tissue) -> usize {
 /// ([`super::ligand_propensities`]), and what a pair reads them with.
 pub(super) fn ligand_cols(exposure: &Exposure) -> Vec<Vec<f64>> {
     let mut cols = vec![standardize(&exposure.own), standardize(&exposure.niche)];
-    if let Some(d) = &exposure.stratum_contact_count {
-        let log: Vec<f64> = d.iter().map(|x| x.ln_1p()).collect();
-        cols.extend([standardize(&log), standardize(d)]);
+    if let Some(basis) = &exposure.stratum_contact_count {
+        cols.extend(basis.iter().map(|c| standardize(c)));
     }
     cols
 }
@@ -356,34 +356,29 @@ impl<'a> ThresholdFits<'a> {
 
     /// The main propensity's infinitesimal jackknife on `design` and `cf`
     /// (those it was fitted on, ridge `lambda`), built the first time a pair
-    /// asks and then shared by every pair of the ligand, and the ligand's own
-    /// columns it reads ([`PropensityInfluence::tile_shifts`]).
+    /// asks and then shared by every pair of the ligand; it reads the
+    /// ligand's own columns ([`Self::ligand_columns`]).
     pub(super) fn propensity_influence(
         &self,
         design: DesignView<'_>,
         cf: &CrossFit,
         lambda: f64,
-    ) -> anyhow::Result<(Arc<PropensityInfluence>, Vec<&[f64]>)> {
+    ) -> anyhow::Result<&PropensityInfluence> {
         let prop = self.propensity(None)?;
-        let cols = slices(&self.ligand_cols);
-        // held while building, so another response of the pair waits for this
-        // build instead of making its own
-        let mut slot = prop
-            .influence
-            .lock()
-            .map_err(|_| anyhow::anyhow!("a propensity's influence lock poisoned"))?;
-        if slot.is_none() {
-            let task = super::batched_propensity::Task {
-                t: &self.exposure.t,
-                cols: cols.clone(),
-            };
-            let built = timing::time(timing::INFLUENCE, || {
-                PropensityInfluence::new(design, cf, &task, &prop.coef, lambda)
-            })?;
-            *slot = Some(Arc::new(built));
-        }
-        let inf = Arc::clone(slot.as_ref().expect("built above"));
-        Ok((inf, cols))
+        let built = prop.influence.get_or_init(|| {
+            timing::time(timing::INFLUENCE, || {
+                let cols = self.ligand_columns();
+                let inputs = (&self.exposure.t[..], &cols[..]);
+                PropensityInfluence::new(design, cf, inputs, &prop.coef, lambda)
+                    .map_err(|e| format!("{e:#}"))
+            })
+        });
+        built.as_ref().map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// The ligand's own propensity columns ([`ligand_cols`]).
+    pub(super) fn ligand_columns(&self) -> Vec<&[f64]> {
+        slices(&self.ligand_cols)
     }
 }
 

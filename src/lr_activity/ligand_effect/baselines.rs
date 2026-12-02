@@ -54,7 +54,7 @@
 //! and a strong pair still runs every permutation. Moran's I and the
 //! contact score run none: one pass over the contacts gives their z.
 
-use super::inference::{t_upper_p, upper_normal_p};
+use super::inference::{deletion_shift, t_upper_p, tile_deletion_sd, upper_normal_p};
 use super::tissue::Tissue;
 use crate::lr_activity::edge_scores::jeffreys_log_odds;
 use crate::lr_activity::input::UNASSIGNED;
@@ -618,10 +618,10 @@ pub(super) fn tile_clustered_log_odds(cells: &[[usize; 4]]) -> (f64, f64, f64) {
         .filter(|c| c.iter().any(|&x| x > 0))
         .map(|c| {
             let m = c.iter().sum::<usize>() as f64;
-            super::inference::deletion_shift(influence(c) - per_instance * m, m / n as f64)
+            deletion_shift(influence(c) - per_instance * m, m / n as f64)
         })
         .collect();
-    let (se, df) = super::inference::tile_deletion_sd(&shifts);
+    let (se, df) = tile_deletion_sd(&shifts);
     (lor as f64, se, df)
 }
 

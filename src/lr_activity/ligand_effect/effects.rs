@@ -197,11 +197,10 @@ pub fn effects_on(
         }
         _ => None,
     };
+    let ligand_columns = fits.ligand_columns();
     let reader = ScopeReader {
         tiles: rows.jackknife,
-        propensity: influence
-            .as_ref()
-            .map(|(inf, cols)| (&**inf, rows.design.view(), cols.as_slice())),
+        propensity: influence.map(|inf| (inf, rows.design.view(), ligand_columns.as_slice())),
         cf: rows.cf,
         t,
         y: &r.y,
@@ -521,8 +520,8 @@ impl ScopeReader<'_> {
     /// competent rows, and of its contrasts, competent less receptor-negative
     /// and less the rest of the tissue (the pooled scope has none). Each
     /// estimate reads `e` through its rows' terms, so its sensitivity to a
-    /// row's linear predictor is `∂θ/∂e · e(1 − e)` ([`Self::augmented_sensitivity`],
-    /// [`Self::overlap_weight_sensitivity`], [`Self::outcome_sensitivity`]).
+    /// row's linear predictor is `∂θ/∂e · e(1 − e)` ([`Self::ratio_sensitivity`],
+    /// [`Self::overlap_weight_sensitivity`]).
     /// `None` without the influence, which comes with the jackknife.
     fn propensity_moves(
         &self,
@@ -543,20 +542,24 @@ impl ScopeReader<'_> {
                 let k = first + c;
                 let (comp, incomp): (Vec<u32>, Vec<u32>) =
                     inside.iter().partition(|&&i| competent[i as usize]);
-                let mut sens: [Vec<f64>; 5] = std::array::from_fn(|_| vec![0.0; n]);
-                self.augmented_sensitivity(m, &comp, 1.0, &mut sens[0]);
-                self.overlap_weight_sensitivity(m, &comp, &mut sens[1]);
-                self.outcome_sensitivity(m, &comp, &mut sens[2]);
-                self.augmented_sensitivity(m, &comp, 1.0, &mut sens[3]);
-                self.augmented_sensitivity(m, &incomp, -1.0, &mut sens[3]);
+                let mut dr = vec![0.0; n];
+                self.ratio_sensitivity(m, &comp, 1.0, true, &mut dr);
+                let (mut ow, mut outcome) = (vec![0.0; n], vec![0.0; n]);
+                self.overlap_weight_sensitivity(m, &comp, &mut ow);
+                self.ratio_sensitivity(m, &comp, 1.0, false, &mut outcome);
+                // the contrasts: the competent estimate's, less the other side's
+                let mut vs_incompetent = dr.clone();
+                self.ratio_sensitivity(m, &incomp, -1.0, true, &mut vs_incompetent);
+                let mut vs_rest = vec![0.0; n];
                 if k > 0 {
                     let others: Vec<u32> = complement(&scope_rows[0], inside)
                         .into_iter()
                         .filter(|&i| competent[i as usize])
                         .collect();
-                    self.augmented_sensitivity(m, &comp, 1.0, &mut sens[4]);
-                    self.augmented_sensitivity(m, &others, -1.0, &mut sens[4]);
+                    vs_rest.clone_from(&dr);
+                    self.ratio_sensitivity(m, &others, -1.0, true, &mut vs_rest);
                 }
+                let sens = [dr, ow, outcome, vs_incompetent, vs_rest];
                 for (j, s) in sens.iter().enumerate() {
                     let mut col = a.column_mut(5 * c + j);
                     for (v, &x) in col.iter_mut().zip(s) {
@@ -574,8 +577,8 @@ impl ScopeReader<'_> {
         Some(moved)
     }
 
-    /// Each row of `rows`' sensitivity of the overlap-weight contrast over
-    /// them to its linear predictor: `−(Y − ȳ_arm) h / W_arm`, `ȳ_arm` and
+    /// Adds each row of `rows`' sensitivity of the overlap-weight contrast
+    /// over them to its linear predictor: `−(Y − ȳ_arm) h / W_arm`, `ȳ_arm` and
     /// `W_arm` its arm's weighted mean and weight.
     fn overlap_weight_sensitivity(&self, m: &OverlapTerms, rows: &[u32], a: &mut [f64]) {
         let (mut w, mut wy) = ([0.0; 2], [0.0; 2]);
@@ -589,30 +592,7 @@ impl ScopeReader<'_> {
         }
         for &i in rows {
             let (i, arm) = (i as usize, usize::from(self.t[i as usize]));
-            a[i] = -(self.y[i] - wy[arm] / w[arm]) * m.h[i] / w[arm];
-        }
-    }
-
-    /// Each row of `rows`' sensitivity of the outcome regression over them,
-    /// `θ = Σ h(m₁ − m₀) / Σ h`, to its linear predictor:
-    /// `(1 − 2e)(m₁ − m₀ − θ) e(1 − e) / Σ h`.
-    fn outcome_sensitivity(&self, m: &OverlapTerms, rows: &[u32], a: &mut [f64]) {
-        let (mut so, mut sh) = (0.0, 0.0);
-        for &i in rows {
-            so += m.outcome[i as usize];
-            sh += m.h[i as usize];
-        }
-        if sh <= 1e-12 {
-            return;
-        }
-        let theta = so / sh;
-        for &i in rows {
-            let i = i as usize;
-            let h = m.h[i];
-            if h > 0.0 {
-                let e = self.propensity_of(m, i);
-                a[i] = (1.0 - 2.0 * e) * (m.outcome[i] / h - theta) * h / sh;
-            }
+            a[i] += -(self.y[i] - wy[arm] / w[arm]) * m.h[i] / w[arm];
         }
     }
 
@@ -626,14 +606,25 @@ impl ScopeReader<'_> {
         }
     }
 
-    /// Adds `sign` times each row of `rows`' sensitivity of the augmented
-    /// estimate over them, `θ = Σ num / Σ h`, to its linear predictor:
-    /// `((1 − 2e)(m₁ − m₀ − θ) − (Y − m_T)) e(1 − e) / Σ h`, `Y − m_T` read off
-    /// `num − h(m₁ − m₀)`, the arm's weighted residual.
-    fn augmented_sensitivity(&self, m: &OverlapTerms, rows: &[u32], sign: f64, a: &mut [f64]) {
+    /// Adds `sign` times each row of `rows`' sensitivity to its linear
+    /// predictor of a ratio over them, `θ = Σ num / Σ h`: the augmented
+    /// estimate (`augmented`, `num` its terms) or the outcome regression
+    /// (`num = h(m₁ − m₀)`). With `∂h/∂η = h(1 − 2e)` it is
+    /// `((1 − 2e)(m₁ − m₀ − θ) − (Y − m_T)) h / Σ h` for the augmented one,
+    /// `Y − m_T` read off `num − h(m₁ − m₀)` (the arm's weighted residual),
+    /// and the same without the residual for the outcome regression.
+    fn ratio_sensitivity(
+        &self,
+        m: &OverlapTerms,
+        rows: &[u32],
+        sign: f64,
+        augmented: bool,
+        a: &mut [f64],
+    ) {
+        let num = if augmented { &m.num } else { &m.outcome };
         let (mut sn, mut sh) = (0.0, 0.0);
         for &i in rows {
-            sn += m.num[i as usize];
+            sn += num[i as usize];
             sh += m.h[i as usize];
         }
         if sh <= 1e-12 {
@@ -647,14 +638,13 @@ impl ScopeReader<'_> {
                 continue;
             }
             let e = self.propensity_of(m, i);
-            let augment = m.num[i] - m.outcome[i];
-            let residual = if self.t[i] {
-                augment / (1.0 - e)
-            } else {
-                -augment / e
+            let residual = match augmented {
+                false => 0.0,
+                true if self.t[i] => (m.num[i] - m.outcome[i]) / (1.0 - e),
+                true => -(m.num[i] - m.outcome[i]) / e,
             };
             let effect = m.outcome[i] / h;
-            a[i] += sign * ((1.0 - 2.0 * e) * (effect - theta) - residual) / sh * h;
+            a[i] += sign * ((1.0 - 2.0 * e) * (effect - theta) - residual) * h / sh;
         }
     }
 

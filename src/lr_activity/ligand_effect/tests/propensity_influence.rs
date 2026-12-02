@@ -53,7 +53,8 @@ fn the_tile_shifts_are_the_one_step_newton_shifts() {
     .unwrap()
     .pop()
     .unwrap();
-    let inf = PropensityInfluence::new(design.view(), &cf, &task, &fit.coef, lambda).unwrap();
+    let inf =
+        PropensityInfluence::new(design.view(), &cf, (&t, &[&own]), &fit.coef, lambda).unwrap();
     let n = t.len();
     let a: Vec<f64> = (0..n).map(|i| ((i % 7) as f64 - 3.0) / 100.0).collect();
     let column = DMatrix::<f32>::from_fn(n, 1, |i, _| a[i] as f32);
@@ -115,7 +116,8 @@ fn a_tile_shift_tracks_a_refit_without_the_tile() {
     .unwrap()
     .pop()
     .unwrap();
-    let inf = PropensityInfluence::new(design.view(), &cf, &task, &fit.coef, lambda).unwrap();
+    let inf =
+        PropensityInfluence::new(design.view(), &cf, (&t, &[&own]), &fit.coef, lambda).unwrap();
     // the held-out rows of fold 0, each a sensitivity of 1 / n₀
     let n = t.len();
     let held: Vec<usize> = cf.test[0].clone();

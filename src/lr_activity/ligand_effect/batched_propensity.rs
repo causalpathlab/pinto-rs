@@ -95,7 +95,7 @@ pub fn fit_tasks(
         .map(|_| Propensity {
             e: vec![0.0; n],
             coef: vec![None; cf.k],
-            influence: std::sync::Mutex::new(None),
+            influence: std::sync::OnceLock::new(),
         })
         .collect();
     for wave in units.chunks(at_once) {

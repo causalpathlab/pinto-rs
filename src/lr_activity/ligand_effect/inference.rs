@@ -84,26 +84,16 @@ pub fn upper_normal_p(z: f64) -> f64 {
 }
 
 /// Upper-tail p of `t` against t with `df` degrees of freedom, `P(T ≥ t)`;
-/// NaN where [`t_two_sided_p`] is.
+/// NaN for a NaN `t` or a `df` that is NaN or not positive.
 pub fn t_upper_p(t: f64, df: f64) -> f64 {
-    let two = t_two_sided_p(t, df);
-    if t >= 0.0 {
-        two / 2.0
-    } else {
-        1.0 - two / 2.0
-    }
+    StudentTDistribution::new(df).map_or(f64::NAN, |d| d.survival_probability(t))
 }
 
 /// The normal score with upper tail `p`, `−Φ⁻¹(p)`: a statistic read against
 /// its own reference put on the normal's scale, as a two-group model
 /// fitted on z reads it; `+∞` at `p = 0`, NaN stays NaN.
 pub fn normal_score_of_upper_p(p: f64) -> f64 {
-    match p {
-        p if p.is_nan() => f64::NAN,
-        p if p <= 0.0 => f64::INFINITY,
-        p if p >= 1.0 => f64::NEG_INFINITY,
-        p => -StandardNormalDistribution.quantile(p),
-    }
+    StandardNormalDistribution.inverse_survival(p)
 }
 
 /// The upper 2.5% point of t with `df` degrees of freedom; the normal's
@@ -137,16 +127,15 @@ pub fn deletion_shift(sum: f64, share: f64) -> f64 {
 /// tiles alike this is the clustered (CR1) SD; it is wider where a few
 /// carry most.
 pub fn tile_deletion_sd(shifts: &[f64]) -> (f64, f64) {
-    let sums = shifts;
-    let used = sums.iter().filter(|s| **s != 0.0).count();
-    let ss: f64 = sums.iter().map(|s| s * s).sum();
+    let used = shifts.iter().filter(|s| **s != 0.0).count();
+    let ss: f64 = shifts.iter().map(|s| s * s).sum();
     let scale = if used > 1 {
         (used as f64 - 1.0) / used as f64
     } else {
         1.0
     };
     let df = if used > 1 {
-        effective_clusters(sums) - 1.0
+        effective_clusters(shifts) - 1.0
     } else {
         f64::NAN
     };

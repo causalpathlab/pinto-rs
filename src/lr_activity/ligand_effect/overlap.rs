@@ -239,10 +239,10 @@ pub struct Propensity {
     /// `None` for a fold that holds no rows out.
     pub coef: Vec<Option<DVector<f64>>>,
     /// Its infinitesimal jackknife, built when first asked for
-    /// ([`super::propensity_influence`]); the lock makes a second asker wait
-    /// for the first's build rather than build its own.
+    /// ([`super::propensity_influence`]); a second asker waits for the first's
+    /// build rather than build its own. A build that failed keeps its error.
     pub influence:
-        std::sync::Mutex<Option<std::sync::Arc<super::propensity_influence::PropensityInfluence>>>,
+        std::sync::OnceLock<Result<super::propensity_influence::PropensityInfluence, String>>,
 }
 
 /// The per-row estimator pieces with the cross-fitted propensity `e` given

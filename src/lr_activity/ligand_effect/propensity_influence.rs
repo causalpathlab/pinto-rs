@@ -17,9 +17,9 @@
 //! shift is `−Σ_k g_kᵀ U_k`, shared by every pair, scope and choice that
 //! reads the propensity.
 
-use super::batched_propensity::{probability, product, transposed_product_by_row_blocks, Task};
+use super::batched_propensity::{probability, product, transposed_product_by_row_blocks};
 use super::crossfit::{CrossFit, DesignView};
-use super::regression::factor_spd;
+use super::regression::{factor_spd, penalize_diagonal};
 use nalgebra::{DMatrix, DVector};
 use rayon::prelude::*;
 
@@ -27,23 +27,34 @@ use rayon::prelude::*;
 /// the task's own); `None` for a fold without a fit.
 pub struct PropensityInfluence {
     solved: Vec<Option<DMatrix<f64>>>,
-    /// The design's columns, before the task's own.
-    p: usize,
+}
+
+/// The rows `rows` of `[X S]`: `design`'s columns, then the own columns
+/// `cols`, in f32.
+fn gathered(design: DesignView<'_>, cols: &[&[f64]], rows: &[usize]) -> DMatrix<f32> {
+    let p = design.p;
+    DMatrix::<f32>::from_fn(rows.len(), p + cols.len(), |r, j| {
+        let i = rows[r];
+        if j < p {
+            design.x[(i, j)]
+        } else {
+            cols[j - p][i] as f32
+        }
+    })
 }
 
 impl PropensityInfluence {
-    /// The influence of the propensity fitted with coefficients `coef` (per
-    /// fold) to `task` on `design`'s first `p` columns over `cf`, ridge
-    /// `lambda` as fitted.
+    /// The influence of the propensity of exposure `t` fitted with
+    /// coefficients `coef` (per fold) on `design`'s columns and the own
+    /// columns `cols` over `cf`, ridge `lambda` as fitted.
     pub fn new(
         design: DesignView<'_>,
         cf: &CrossFit,
-        task: &Task<'_>,
+        (t, cols): (&[bool], &[&[f64]]),
         coef: &[Option<DVector<f64>>],
         lambda: f64,
     ) -> anyhow::Result<Self> {
-        let (p, q) = (design.p, task.cols.len());
-        let d = p + q;
+        let d = design.p + cols.len();
         let tiles = cf.n_clusters();
         // the folds are independent: each in parallel, as are the row blocks
         // of its Gram
@@ -54,15 +65,7 @@ impl PropensityInfluence {
                     return Ok(None);
                 };
                 let train = &cf.train[k];
-                // the fold's training rows of [X S], gathered once
-                let rows = DMatrix::<f32>::from_fn(train.len(), d, |r, j| {
-                    let i = train[r];
-                    if j < p {
-                        design.x[(i, j)]
-                    } else {
-                        task.cols[j - p][i] as f32
-                    }
-                });
+                let rows = gathered(design, cols, train);
                 // the fit's probability on each, from one product
                 let b = DMatrix::<f32>::from_fn(d, 1, |j, _| beta[j] as f32);
                 let eta = product(&rows, &b, false);
@@ -70,13 +73,14 @@ impl PropensityInfluence {
                 // each tile's score `Σ x̃ (t − e)`, before the rows are scaled
                 let mut scores = DMatrix::<f64>::zeros(d, tiles);
                 for (r, &i) in train.iter().enumerate() {
-                    let resid = task.t[i] as u8 as f64 - pr[r];
+                    let resid = t[i] as u8 as f64 - pr[r];
                     let mut col = scores.column_mut(cf.cluster[i] as usize);
                     for (s, &v) in col.iter_mut().zip(rows.row(r).iter()) {
                         *s += v as f64 * resid;
                     }
                 }
-                // H = Ãᵀ Ã + λD, Ã the rows scaled by √(e(1 − e))
+                // H = Ãᵀ Ã + λD, Ã the rows scaled by √(e(1 − e)), penalized
+                // as the fit's system is
                 let mut rows = rows;
                 for (r, &e) in pr.iter().enumerate() {
                     let w = (e * (1.0 - e)).sqrt() as f32;
@@ -84,13 +88,11 @@ impl PropensityInfluence {
                 }
                 let mut h = transposed_product_by_row_blocks(&rows, &rows);
                 drop(rows);
-                for j in 1..d {
-                    h[(j, j)] += lambda;
-                }
+                penalize_diagonal(&mut h, 1, lambda, train.len() as f64);
                 Ok(Some(factor_spd(h)?.solve(&scores)))
             })
             .collect::<anyhow::Result<_>>()?;
-        Ok(Self { solved, p })
+        Ok(Self { solved })
     }
 
     /// Each tile's shift of every estimate whose sensitivity to each
@@ -105,22 +107,14 @@ impl PropensityInfluence {
         cf: &CrossFit,
         a: &DMatrix<f32>,
     ) -> DMatrix<f64> {
-        let (p, m) = (self.p, a.ncols());
-        let d = p + cols.len();
+        let m = a.ncols();
         let per_fold: Vec<DMatrix<f64>> = (0..cf.k)
             .into_par_iter()
             .filter_map(|k| {
                 let u = self.solved[k].as_ref()?;
                 let held = &cf.test[k];
                 // the fold's held-out rows of [X S] and of the sensitivities
-                let rows = DMatrix::<f32>::from_fn(held.len(), d, |r, j| {
-                    let i = held[r];
-                    if j < p {
-                        design.x[(i, j)]
-                    } else {
-                        cols[j - p][i] as f32
-                    }
-                });
+                let rows = gathered(design, cols, held);
                 let sens = DMatrix::<f32>::from_fn(held.len(), m, |r, c| a[(held[r], c)]);
                 let g = transposed_product_by_row_blocks(&rows, &sens);
                 Some(u.transpose() * g)
