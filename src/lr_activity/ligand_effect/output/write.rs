@@ -4,7 +4,7 @@ use super::columns::Columns;
 use crate::lr_activity::ligand_effect::baselines::{Baselines, CellTypeTest, TypeLabels, TypePair};
 use crate::lr_activity::ligand_effect::null_draws::NullRow;
 use crate::lr_activity::ligand_effect::rows::{CurvePoint, EffectRow, Moments};
-use crate::lr_activity::ligand_effect::simulate::{RegionRead, SimRow, StratumRead};
+use crate::lr_activity::ligand_effect::simulate::{GroupKind, RegionRead, SimRow, StratumRead};
 
 /// The `q_scope` of a table of every pair. The column (named when tables
 /// carried BH q-values) names the pairs co-expression's local fdr is fitted
@@ -552,6 +552,8 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
             .collect();
         ids.join(",")
     })
-    .i("link_communities_read", |r| r.link_communities().len());
+    .i("link_communities_read", |r| {
+        GroupKind::LinkCommunity.reads(r).count()
+    });
     c
 }

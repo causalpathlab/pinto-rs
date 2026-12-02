@@ -273,7 +273,7 @@ pub fn sim_summary(rows: &[SimRow], planted: Option<&str>) -> String {
                 for (suffix, pick) in GROUP_VIEWS {
                     let reads: Vec<Read> = g
                         .iter()
-                        .flat_map(|r| kind.reads(r).into_iter().filter(|c| c.role() == role))
+                        .flat_map(|r| kind.reads(r).filter(|c| c.role() == role))
                         .map(|c| {
                             // each read on the sign of the effect it carries
                             // (a causal one's planted sign, a reached one's

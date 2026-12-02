@@ -156,7 +156,12 @@ use crate::lr_activity::ligand_effect::simulate::{GroupKind, Stratum, StratumRea
 
 /// A run's reads on its receiver cell types.
 fn type_reads(r: &SimRow) -> Vec<&StratumRead> {
-    GroupKind::CellType.reads(r)
+    GroupKind::CellType.reads(r).collect()
+}
+
+/// A run's reads on its link communities.
+fn community_reads(r: &SimRow) -> Vec<&StratumRead> {
+    GroupKind::LinkCommunity.reads(r).collect()
 }
 
 /// A group read's link community or cell type code.

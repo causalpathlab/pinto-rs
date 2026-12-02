@@ -5,7 +5,7 @@
 //! each read in its role: causal, reached or untouched.
 
 use super::simulate::{base, fixture_typed, opts, Fixture};
-use super::{code, type_reads};
+use super::{code, community_reads, type_reads};
 #[cfg(feature = "view")]
 use crate::lr_activity::ligand_effect::output::{read_group_numbers, write_sim_strata};
 use crate::lr_activity::ligand_effect::simulate::{
@@ -255,9 +255,8 @@ fn a_run_is_read_on_the_kind_it_was_not_planted_in_each_in_its_role() {
         let r = simulate(&f.tissue, &b, &sh, &scenario(0.1), &opts(), seed).unwrap();
         assert!(r.causal_link_communities.is_empty());
         assert_eq!(type_reads(&r).iter().filter(|g| g.sign != 0.0).count(), 1);
-        check_cross(&r.link_communities());
-        reached += r
-            .link_communities()
+        check_cross(&community_reads(&r));
+        reached += community_reads(&r)
             .iter()
             .filter(|g| g.role() == GroupRole::Reached)
             .count();
@@ -271,12 +270,12 @@ fn a_run_is_read_on_the_kind_it_was_not_planted_in_each_in_its_role() {
     // identifiable (in a small tissue not every draw is)
     let r = (0..12)
         .map(|seed| simulate(&f.tissue, &b, &sh, &scenario(0.1), &opts(), seed).unwrap())
-        .find(|r| r.link_communities().iter().any(|g| g.causal()))
+        .find(|r| community_reads(r).iter().any(|g| g.causal()))
         .expect("some run's planted community is causal");
     assert_eq!(r.causal_link_communities.len(), 1);
     check_cross(&type_reads(&r));
     let null = simulate(&f.tissue, &b, &sh, &scenario(0.0), &opts(), 3).unwrap();
-    for g in type_reads(&null).iter().chain(&null.link_communities()) {
+    for g in type_reads(&null).iter().chain(&community_reads(&null)) {
         assert_eq!(g.role(), GroupRole::Untouched);
     }
     // the summary scores each kind by role: power on the planted kind's

@@ -68,7 +68,8 @@ pub struct StratumRead {
     /// The planted effect's sign in it: +1 or −1 where the effect was
     /// planted in it (`--effect-sign-mix`), 0 where not, among the groups of
     /// the kind it was planted in; 0 for every group of the other kind. On
-    /// the whole tissue, 1 for a planted pair and 0 for a null one.
+    /// the whole tissue, a planted pair's pooled truth's sign (1 where that
+    /// truth is 0 or undefined), and 0 for a null pair.
     pub sign: f64,
     pub truth: f64,
     pub truth_exposed: f64,
@@ -180,10 +181,8 @@ impl GroupKind {
     }
 
     /// A run's reads on groups of this kind, in the run's order.
-    pub fn reads(self, r: &SimRow) -> Vec<&StratumRead> {
-        (r.strata.iter())
-            .filter(|s| s.stratum.kind() == Some(self))
-            .collect()
+    pub fn reads(self, r: &SimRow) -> impl Iterator<Item = &StratumRead> {
+        (r.strata.iter()).filter(move |s| s.stratum.kind() == Some(self))
     }
 }
 
@@ -228,12 +227,10 @@ impl SimRow {
 
     /// The run read on the whole tissue: the pooled row and its truths.
     pub fn whole(&self) -> &StratumRead {
-        &self.strata[0]
-    }
-
-    /// The run's reads on its link communities.
-    pub fn link_communities(&self) -> Vec<&StratumRead> {
-        GroupKind::LinkCommunity.reads(self)
+        self.strata
+            .iter()
+            .find(|s| s.stratum == Stratum::Whole)
+            .expect("a simulate row holds its whole-tissue read")
     }
 
     /// What the estimate targets: the realized effect contrasted between the
