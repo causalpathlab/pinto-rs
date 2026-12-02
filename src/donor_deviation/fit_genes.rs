@@ -1,16 +1,19 @@
 //! Fitting every gene, with its section jackknife, in one of two ways:
 //!
-//! * `fit_genes_on_cpu_threads` (`--device cpu`): one gene per rayon task,
-//!   `contrast_fit` and `section_jackknife` on the CPU;
-//! * `fit_genes_in_blocks` (`--device cuda` or `metal`): blocks of genes on
-//!   a candle device, `batched_contrast_fit`, the block size taken from the
-//!   device's free memory.
+//! * `fit_genes_on_cpu_threads` (`--device cpu`, and `metal`, which has no
+//!   kernel here): one gene per rayon task, `contrast_fit` and
+//!   `section_jackknife` on the CPU;
+//! * `fit_genes_on_device` (`--device cuda`): blocks of genes on the GPU,
+//!   `batched_contrast_fit`, each gene over its own sets with counts, a
+//!   block as many genes as fit the device's free memory.
 //!
 //! Both read a gene's activity the same way (`write_activity_of_gene`): its
 //! pooled counts on each pair, divided by its same-section factor.
 
-use super::batched_contrast_fit::{fit_block_of_genes, SharedContrastTensors};
-use super::contrast_fit::{contrast_sets_of_gene, ContrastFitSettings, PairStates};
+use super::batched_contrast_fit::{fit_block_of_genes, GeneRows, SetsOnDevice};
+use super::contrast_fit::{
+    contrast_sets_of_gene, ContrastFitSettings, IterationCounts, PairStates,
+};
 use super::matched_other_donor_pairs::MatchedOtherDonorPairs;
 use super::outputs::FittedGene;
 use super::{same_section_gene_factor, section_jackknife, IndexedSections};
@@ -122,10 +125,9 @@ pub(super) fn fit_genes_on_cpu_threads(
                     inputs.sections.section_names.len(),
                     settings,
                 );
-                let fits_at_iteration_cap = std::iter::once(&full_fit)
-                    .chain(&refits)
-                    .filter(|fit| fit.reached_iteration_cap)
-                    .count();
+                let fits = || std::iter::once(&full_fit).chain(&refits);
+                let iterations = IterationCounts::of(fits().map(|fit| fit.iterations));
+                let fits_at_iteration_cap = fits().filter(|fit| fit.reached_iteration_cap).count();
                 FittedGene {
                     deviation: full_fit.deviation,
                     deviation_without_section: refits
@@ -133,67 +135,105 @@ pub(super) fn fit_genes_on_cpu_threads(
                         .map(|fit| fit.deviation)
                         .collect(),
                     fits_at_iteration_cap,
+                    iterations,
                 }
             },
         )
         .collect()
 }
 
-/// Genes per block on a device without a memory query (CPU, Metal).
-const GENES_PER_BLOCK_WITHOUT_MEMORY_QUERY: usize = 16;
-
-/// How many genes a block fits in: on CUDA, as many as fit `memory_fraction`
-/// of the device's free memory (each gene its activity and its refits'
-/// working tensors, the refit phase being the larger), else a fixed count.
-pub(super) fn genes_per_block(shared: &SharedContrastTensors, memory_fraction: f32) -> usize {
-    let refits_per_gene = (shared.number_of_fits - 1).max(1);
-    let bytes_per_gene = shared.bytes_per_item() * refits_per_gene
-        + shared.member_pair.len() * std::mem::size_of::<f32>();
-    match legume_numeric::candle::device::gpu_mem_info(shared.device()) {
-        Some((free, _total)) => {
-            let room = f64::from(memory_fraction.clamp(0.05, 0.95)) * free as f64;
-            ((room / bytes_per_gene as f64) as usize).max(1)
-        }
-        None => GENES_PER_BLOCK_WITHOUT_MEMORY_QUERY,
-    }
+/// The iterations every fit of `genes` ran.
+pub(super) fn iterations_of(genes: &[FittedGene]) -> IterationCounts {
+    genes.iter().fold(IterationCounts::default(), |all, gene| {
+        all.with(&gene.iterations)
+    })
 }
 
-/// `--device cuda` or `metal`: blocks of `genes_per_block` genes, each
-/// block's activities read on CPU threads and fitted on the device.
-pub(super) fn fit_genes_in_blocks(
+/// Genes whose rows are read on CPU threads together, before they join a
+/// block.
+const GENES_READ_TOGETHER: usize = 256;
+
+/// Genes in a block at most, whatever the memory allows: it bounds the
+/// block's per-item tensors and host arrays, and a run on a large GPU still
+/// logs a line every few seconds to a minute.
+const MAX_GENES_PER_BLOCK: usize = 1024;
+
+/// The device memory a block of genes may take where the device reports
+/// no free memory.
+const BLOCK_BYTES_WITHOUT_MEMORY_QUERY: usize = 1 << 30;
+
+/// `--device cuda`: genes read on CPU threads (their sets with counts and
+/// each fit's step), gathered into blocks of as many as fit
+/// `memory_fraction` of the device's free memory, [`MAX_GENES_PER_BLOCK`]
+/// at most, each block fitted on the device. A line per block says how far
+/// the run is.
+pub(super) fn fit_genes_on_device(
     nonzero_pairs_of_gene: &[Vec<(u32, f32)>],
     inputs: &ActivityInputs,
-    shared: &SharedContrastTensors,
+    sets: &SetsOnDevice,
     settings: &ContrastFitSettings,
-    genes_per_block: usize,
+    memory_fraction: f32,
 ) -> anyhow::Result<Vec<FittedGene>> {
-    let progress = indicatif::ProgressBar::new(nonzero_pairs_of_gene.len() as u64);
-    let mut fitted = Vec::with_capacity(nonzero_pairs_of_gene.len());
-    for block in nonzero_pairs_of_gene.chunks(genes_per_block.max(1)) {
-        // each gene's activity on every member of every set
-        let member_activity_of_gene: Vec<Vec<f32>> = block
+    let budget = match legume_numeric::candle::device::gpu_mem_info(sets.device()) {
+        Some((free, _total)) => {
+            (f64::from(memory_fraction.clamp(0.05, 0.95)) * free as f64) as usize
+        }
+        None => BLOCK_BYTES_WITHOUT_MEMORY_QUERY,
+    };
+    let genes = nonzero_pairs_of_gene.len();
+    let started = std::time::Instant::now();
+    let mut fitted = Vec::with_capacity(genes);
+    let mut block: Vec<GeneRows> = Vec::new();
+    let mut block_bytes = 0;
+    let fit_block = |block: Vec<GeneRows>, fitted: &mut Vec<FittedGene>| {
+        let block_started = std::time::Instant::now();
+        let rows: usize = block.iter().map(GeneRows::number_of_rows).sum();
+        let genes_fitted = fit_block_of_genes(sets, &block, settings)?;
+        let block_iterations = iterations_of(&genes_fitted);
+        fitted.extend(genes_fitted);
+        info!(
+            "{}/{genes} genes fitted: a block of {} genes on {rows} sets in {:.1} s \
+             ({:.0} iterations per fit, at most {}); {:.0} s so far",
+            fitted.len(),
+            block.len(),
+            block_started.elapsed().as_secs_f64(),
+            block_iterations.mean(),
+            block_iterations.largest,
+            started.elapsed().as_secs_f64()
+        );
+        anyhow::Ok(())
+    };
+    // one scratch over all pairs per thread, for the whole run
+    let scratch_of_thread: Vec<std::sync::Mutex<GeneScratch>> = (0..rayon::current_num_threads())
+        .map(|_| std::sync::Mutex::new(inputs.new_scratch()))
+        .collect();
+    for read_together in nonzero_pairs_of_gene.chunks(GENES_READ_TOGETHER) {
+        let rows: Vec<GeneRows> = read_together
             .par_iter()
-            .map_init(
-                || inputs.new_scratch(),
-                |scratch, nonzero_pairs| {
-                    inputs.write_activity_of_gene(nonzero_pairs, scratch);
-                    let member_activity = shared
-                        .member_pair
-                        .iter()
-                        .map(|&pair| scratch.activity_of_pair[pair as usize])
-                        .collect();
-                    clear_activity_of_gene(nonzero_pairs, scratch);
-                    member_activity
-                },
-            )
+            .map(|nonzero_pairs| {
+                let scratch = &mut scratch_of_thread[rayon::current_thread_index().unwrap_or(0)]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                inputs.write_activity_of_gene(nonzero_pairs, scratch);
+                let rows = sets.rows_of_gene(&scratch.activity_of_pair);
+                clear_activity_of_gene(nonzero_pairs, scratch);
+                rows
+            })
             .collect();
-        fitted.extend(fit_block_of_genes(
-            shared,
-            &member_activity_of_gene,
-            settings,
-        )?);
-        progress.inc(block.len() as u64);
+        for gene in rows {
+            let bytes = sets.bytes_of_gene(&gene);
+            if !block.is_empty()
+                && (block_bytes + bytes > budget || block.len() == MAX_GENES_PER_BLOCK)
+            {
+                fit_block(std::mem::take(&mut block), &mut fitted)?;
+                block_bytes = 0;
+            }
+            block_bytes += bytes;
+            block.push(gene);
+        }
     }
-    progress.finish_and_clear();
+    if !block.is_empty() {
+        fit_block(block, &mut fitted)?;
+    }
     Ok(fitted)
 }

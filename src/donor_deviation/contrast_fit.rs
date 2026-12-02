@@ -36,9 +36,19 @@ pub struct ContrastSetsOfGene {
     pub members_per_set: usize,
 }
 
+/// Whether a gene has any activity (`activity_of_pair`, dense over all
+/// pairs) on a set with `members`: a set with none adds nothing to the loss,
+/// so both fit paths leave it out (`contrast_sets_of_gene`,
+/// `batched_contrast_fit::SetsOnDevice::rows_of_gene`).
+pub(super) fn set_has_activity(
+    mut members: impl Iterator<Item = u32>,
+    activity_of_pair: &[f32],
+) -> bool {
+    members.any(|m| activity_of_pair[m as usize] > 0.0)
+}
+
 /// The sets of `anchor_pairs` in which the gene has any activity
-/// (`activity_of_pair`, dense over all pairs); a set with none adds nothing
-/// to the loss and is left out.
+/// ([`set_has_activity`]).
 pub fn contrast_sets_of_gene(
     activity_of_pair: &[f32],
     anchor_pairs: &[u32],
@@ -48,11 +58,7 @@ pub fn contrast_sets_of_gene(
     let mut member_pair = Vec::new();
     let mut member_activity = Vec::new();
     for &anchor in anchor_pairs {
-        let set_total: f32 = matched
-            .members_of_set(anchor)
-            .map(|m| activity_of_pair[m as usize])
-            .sum();
-        if set_total <= 0.0 {
+        if !set_has_activity(matched.members_of_set(anchor), activity_of_pair) {
             continue;
         }
         for m in matched.members_of_set(anchor) {
@@ -106,23 +112,34 @@ pub struct GatheredSets {
     section: Vec<u32>,
 }
 
-impl GatheredSets {
-    /// `sets` on `states`, each member with its section from
+/// What a fit reads of each set member, side by side in member order:
+/// `[members × width]` state coordinates, their squared norm (the step's
+/// curvature bound, [`MembersOfSets::kept_activity_and_curvature`]), donor
+/// and section. Gathered the same way for a gene's sets on the CPU path
+/// ([`GatheredSets`]) and for every anchor set on the device
+/// (`batched_contrast_fit::SetsOnDevice`).
+pub(super) struct GatheredMembers {
+    pub coordinates: Vec<f32>,
+    pub squared_norm: Vec<f32>,
+    pub donor: Vec<u32>,
+    pub section: Vec<u32>,
+}
+
+impl GatheredMembers {
+    /// The members `member_pair` on `states`, each with its section from
     /// `section_index_of_pair`.
-    pub fn new(
-        sets: &ContrastSetsOfGene,
+    pub(super) fn of(
+        member_pair: &[u32],
         states: &PairStates,
         section_index_of_pair: &[usize],
     ) -> Self {
         let width = states.coordinates_per_pair;
-        let mut coordinates = Vec::with_capacity(sets.member_pair.len() * width);
-        for &pair in &sets.member_pair {
+        let mut coordinates = Vec::with_capacity(member_pair.len() * width);
+        for &pair in member_pair {
             coordinates.extend_from_slice(states.coordinates_of(pair));
         }
-        let pairs = sets.member_pair.iter().map(|&p| p as usize);
-        GatheredSets {
-            width,
-            members_per_set: sets.members_per_set,
+        let pairs = member_pair.iter().map(|&p| p as usize);
+        GatheredMembers {
             squared_norm: coordinates
                 .chunks(width.max(1))
                 .map(|z| z.iter().map(|x| x * x).sum())
@@ -132,8 +149,28 @@ impl GatheredSets {
                 .clone()
                 .map(|p| states.donor_index_of_pair[p] as u32)
                 .collect(),
-            activity: sets.member_activity.clone(),
             section: pairs.map(|p| section_index_of_pair[p] as u32).collect(),
+        }
+    }
+}
+
+impl GatheredSets {
+    /// `sets` on `states`, each member with its section from
+    /// `section_index_of_pair`.
+    pub fn new(
+        sets: &ContrastSetsOfGene,
+        states: &PairStates,
+        section_index_of_pair: &[usize],
+    ) -> Self {
+        let members = GatheredMembers::of(&sets.member_pair, states, section_index_of_pair);
+        GatheredSets {
+            width: states.coordinates_per_pair,
+            members_per_set: sets.members_per_set,
+            coordinates: members.coordinates,
+            squared_norm: members.squared_norm,
+            donor: members.donor,
+            activity: sets.member_activity.clone(),
+            section: members.section,
         }
     }
 
@@ -145,45 +182,19 @@ impl GatheredSets {
         set * self.members_per_set..(set + 1) * self.members_per_set
     }
 
-    /// Whether member `m` is outside the section `left_out` leaves out. A
-    /// member counts in that fit when it and its set's anchor (the set's
-    /// first member) both are; a set whose anchor is not has no kept
-    /// activity ([`GatheredSets::kept_activity_and_curvature`]) and is
-    /// skipped whole.
     fn outside(&self, m: usize, left_out: Option<u32>) -> bool {
-        left_out.is_none_or(|s| self.section[m] != s)
+        outside(self.section[m], left_out)
     }
 
-    /// In a fit leaving out `left_out`: each set's kept activity (0 for a set
-    /// anchored in it), and a bound on the smooth loss's curvature, each
-    /// kept set's largest squared norm of a kept member averaged by the
-    /// set's kept activity (the loss's Hessian averages each set's softmax
-    /// covariance of its members' coordinates the same way, and a covariance
-    /// is at most the largest squared norm). Both are fixed for the fit.
+    /// See [`MembersOfSets::kept_activity_and_curvature`].
     pub(super) fn kept_activity_and_curvature(&self, left_out: Option<u32>) -> (Vec<f32>, f32) {
-        let (mut weighted, mut total) = (0f64, 0f64);
-        let kept_activity = (0..self.number_of_sets())
-            .map(|set| {
-                let members = self.members(set);
-                if !self.outside(members.start, left_out) {
-                    return 0.0;
-                }
-                let (mut activity, mut largest) = (0f32, 0f32);
-                for m in members.filter(|&m| self.outside(m, left_out)) {
-                    activity += self.activity[m];
-                    largest = largest.max(self.squared_norm[m]);
-                }
-                weighted += activity as f64 * largest as f64;
-                total += activity as f64;
-                activity
-            })
-            .collect();
-        let bound = if total > 0.0 {
-            ((weighted / total) as f32).max(1e-6)
-        } else {
-            1e-6
-        };
-        (kept_activity, bound)
+        MembersOfSets {
+            activity: &self.activity,
+            squared_norm: &self.squared_norm,
+            section: &self.section,
+            members_per_set: self.members_per_set,
+        }
+        .kept_activity_and_curvature(left_out)
     }
 
     /// For every fit still running, the gradient of the smooth part of its
@@ -260,6 +271,118 @@ impl GatheredSets {
     }
 }
 
+/// Whether a member of `section` is outside the section `left_out` leaves
+/// out. A member counts in that fit when it and its set's anchor (the set's
+/// first member) both are; a set whose anchor is not has no kept activity
+/// ([`MembersOfSets::kept_activity_and_curvature`]) and is skipped whole.
+fn outside(section: u32, left_out: Option<u32>) -> bool {
+    left_out.is_none_or(|s| section != s)
+}
+
+/// A gene's sets, member by member in set order: what each fit's kept
+/// activity and step are read from, on the CPU path ([`GatheredSets`]) and
+/// the device path (`batched_contrast_fit`) alike.
+pub(super) struct MembersOfSets<'a> {
+    pub activity: &'a [f32],
+    pub squared_norm: &'a [f32],
+    pub section: &'a [u32],
+    pub members_per_set: usize,
+}
+
+impl MembersOfSets<'_> {
+    /// In a fit leaving out `left_out`: each set's kept activity (0 for a
+    /// set anchored in it), and a bound on the smooth loss's curvature,
+    /// each kept set's largest squared norm of a kept member averaged by
+    /// the set's kept activity (the loss's Hessian averages each set's
+    /// softmax covariance of its members' coordinates the same way, and a
+    /// covariance is at most the largest squared norm). Both are fixed for
+    /// the fit.
+    pub(super) fn kept_activity_and_curvature(&self, left_out: Option<u32>) -> (Vec<f32>, f32) {
+        let (mut weighted, mut total) = (0f64, 0f64);
+        let kept_activity = self
+            .activity
+            .chunks(self.members_per_set.max(1))
+            .zip(self.squared_norm.chunks(self.members_per_set.max(1)))
+            .zip(self.section.chunks(self.members_per_set.max(1)))
+            .map(|((activity, squared_norm), section)| {
+                if !outside(section[0], left_out) {
+                    return 0.0;
+                }
+                let (mut kept, mut largest) = (0f32, 0f32);
+                for ((&a, &n), _) in activity
+                    .iter()
+                    .zip(squared_norm)
+                    .zip(section)
+                    .filter(|(_, &s)| outside(s, left_out))
+                {
+                    kept += a;
+                    largest = largest.max(n);
+                }
+                weighted += kept as f64 * largest as f64;
+                total += kept as f64;
+                kept
+            })
+            .collect();
+        let bound = if total > 0.0 {
+            ((weighted / total) as f32).max(1e-6)
+        } else {
+            1e-6
+        };
+        (kept_activity, bound)
+    }
+}
+
+/// What a fit's FISTA is scaled by: its total kept activity (the loss's
+/// normalizer; a fit with none never runs) and its step, `1 / L` with `L`
+/// its curvature bound. The same for a fit on the CPU and on the device.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FitScale {
+    pub total_activity: f64,
+    pub step: f32,
+}
+
+impl FitScale {
+    /// From each kept set's activity and the curvature bound
+    /// ([`MembersOfSets::kept_activity_and_curvature`]).
+    pub(super) fn of(kept_activity: &[f32], curvature_bound: f32) -> Self {
+        FitScale {
+            total_activity: kept_activity.iter().map(|&a| a as f64).sum(),
+            step: 1.0 / curvature_bound,
+        }
+    }
+}
+
+/// The iterations a gene's fits ran: their sum, number and largest.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct IterationCounts {
+    pub total: usize,
+    pub fits: usize,
+    pub largest: usize,
+}
+
+impl IterationCounts {
+    /// Of fits that ran `iterations` each.
+    pub(super) fn of(iterations: impl Iterator<Item = usize>) -> Self {
+        iterations.fold(Self::default(), |counts, i| Self {
+            total: counts.total + i,
+            fits: counts.fits + 1,
+            largest: counts.largest.max(i),
+        })
+    }
+
+    pub(super) fn with(self, other: &Self) -> Self {
+        Self {
+            total: self.total + other.total,
+            fits: self.fits + other.fits,
+            largest: self.largest.max(other.largest),
+        }
+    }
+
+    pub(super) fn mean(&self) -> f64 {
+        self.total as f64 / self.fits.max(1) as f64
+    }
+}
+
 /// One fit in progress: FISTA's iterates, the section it leaves out, and
 /// what that fixes (each set's kept activity, their total, the step).
 struct Fit {
@@ -273,24 +396,29 @@ struct Fit {
     loss: f64,
     momentum: f32,
     running: bool,
+    iterations: usize,
 }
 
 impl Fit {
     /// A fit on `gathered` from `start`, leaving out `left_out`.
     fn new(gathered: &GatheredSets, start: Vec<f32>, left_out: Option<u32>) -> Self {
         let (kept_activity, curvature) = gathered.kept_activity_and_curvature(left_out);
-        let total_activity = kept_activity.iter().map(|&a| a as f64).sum();
+        let FitScale {
+            total_activity,
+            step,
+        } = FitScale::of(&kept_activity, curvature);
         Fit {
             left_out,
             kept_activity,
             total_activity,
-            step: 1.0 / curvature,
+            step,
             extrapolated: start.clone(),
             gradient: vec![0f32; start.len()],
             deviation: start,
             loss: 0.0,
             momentum: 1.0,
             running: total_activity > 0.0,
+            iterations: 0,
         }
     }
 }
@@ -326,7 +454,7 @@ pub fn contrast_loss_and_gradient(
     fits[0].loss as f32
 }
 
-fn dot(a: &[f32], b: &[f32]) -> f32 {
+pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
@@ -350,6 +478,8 @@ pub fn shrink_each_donor_row_by_group_lasso(deviation: &mut [f32], width: usize,
 pub struct FitOfGene {
     pub deviation: DeviationOfGene,
     pub reached_iteration_cap: bool,
+    /// The iterations it ran.
+    pub iterations: usize,
 }
 
 /// How the per-gene fit runs.
@@ -411,6 +541,7 @@ pub fn fit_together(
         gathered.gradients(&mut fits, false);
         for fit in fits.iter_mut().filter(|f| f.running) {
             let step = fit.step;
+            fit.iterations += 1;
             let mut next: Vec<f32> = fit
                 .extrapolated
                 .iter()
@@ -459,6 +590,7 @@ pub fn fit_together(
     fits.into_iter()
         .map(|f| FitOfGene {
             reached_iteration_cap: f.running,
+            iterations: f.iterations,
             deviation: f.deviation,
         })
         .collect()
