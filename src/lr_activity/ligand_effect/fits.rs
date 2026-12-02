@@ -363,10 +363,16 @@ impl<'a> ThresholdFits<'a> {
         design: DesignView<'_>,
         cf: &CrossFit,
         lambda: f64,
-    ) -> anyhow::Result<(&PropensityInfluence, Vec<&[f64]>)> {
+    ) -> anyhow::Result<(Arc<PropensityInfluence>, Vec<&[f64]>)> {
         let prop = self.propensity(None)?;
         let cols = slices(&self.ligand_cols);
-        if prop.influence.get().is_none() {
+        // held while building, so another response of the pair waits for this
+        // build instead of making its own
+        let mut slot = prop
+            .influence
+            .lock()
+            .map_err(|_| anyhow::anyhow!("a propensity's influence lock poisoned"))?;
+        if slot.is_none() {
             let task = super::batched_propensity::Task {
                 t: &self.exposure.t,
                 cols: cols.clone(),
@@ -374,10 +380,9 @@ impl<'a> ThresholdFits<'a> {
             let built = timing::time(timing::INFLUENCE, || {
                 PropensityInfluence::new(design, cf, &task, &prop.coef, lambda)
             })?;
-            // another pair may have built it meanwhile: the same either way
-            let _ = prop.influence.set(built);
+            *slot = Some(Arc::new(built));
         }
-        let inf = prop.influence.get().expect("built above");
+        let inf = Arc::clone(slot.as_ref().expect("built above"));
         Ok((inf, cols))
     }
 }

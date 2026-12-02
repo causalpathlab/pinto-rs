@@ -119,7 +119,7 @@ pub struct LraInputArgs {
                      fits kept, all replicates read from one pass of them.\n\
                      refit: each replicate refits the nuisance models without the tile,\n\
                      so their own error counts. Conservative, at a large cost in power and\n\
-                     one refit per tile.\n\
+                     one refit per tile of every region row.\n\
                      Neither removes confounding finer than the spatial smooth follows: a\n\
                      hidden field at that scale, driving both ligand and response inside a\n\
                      region, biases its row as it biases the pooled one."

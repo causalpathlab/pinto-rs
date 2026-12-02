@@ -39,7 +39,7 @@
 //!   over both orientations of every contact. Null: ligand permuted across
 //!   cells within each section, its p the same z-score test.
 //! - The co-expression log odds ratio `pinto lra` reports
-//!   ([`coexpression`], Jeffreys), with its normal p.
+//!   ([`coexpression`], Jeffreys), with its tile-clustered SE and its p on t.
 //!
 //! The cell-type test's p is `(1 + #{null ≥ observed}) / (1 + permutations run)`.
 //! Permutations run in seeded chunks, a round of chunks in parallel, so a

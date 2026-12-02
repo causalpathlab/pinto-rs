@@ -201,7 +201,7 @@ pub fn effects_on(
         tiles: rows.jackknife,
         propensity: influence
             .as_ref()
-            .map(|(inf, cols)| (*inf, rows.design.view(), cols.as_slice())),
+            .map(|(inf, cols)| (&**inf, rows.design.view(), cols.as_slice())),
         cf: rows.cf,
         t,
         y: &r.y,
@@ -532,41 +532,46 @@ impl ScopeReader<'_> {
         let (inf, design, cols) = self.propensity?;
         let m = self.terms.main.as_ref()?;
         let n = self.t.len();
-        let mut a = DMatrix::<f32>::zeros(n, 5 * scope_rows.len());
-        for (k, inside) in scope_rows.iter().enumerate() {
-            let (comp, incomp): (Vec<u32>, Vec<u32>) =
-                inside.iter().partition(|&&i| competent[i as usize]);
-            let mut sens: [Vec<f64>; 5] = std::array::from_fn(|_| vec![0.0; n]);
-            self.augmented_sensitivity(m, &comp, 1.0, &mut sens[0]);
-            self.overlap_weight_sensitivity(m, &comp, &mut sens[1]);
-            self.outcome_sensitivity(m, &comp, &mut sens[2]);
-            self.augmented_sensitivity(m, &comp, 1.0, &mut sens[3]);
-            self.augmented_sensitivity(m, &incomp, -1.0, &mut sens[3]);
-            if k > 0 {
-                let others: Vec<u32> = complement(&scope_rows[0], inside)
-                    .into_iter()
-                    .filter(|&i| competent[i as usize])
-                    .collect();
-                self.augmented_sensitivity(m, &comp, 1.0, &mut sens[4]);
-                self.augmented_sensitivity(m, &others, -1.0, &mut sens[4]);
-            }
-            for (j, s) in sens.iter().enumerate() {
-                let mut col = a.column_mut(5 * k + j);
-                for (v, &x) in col.iter_mut().zip(s) {
-                    *v = x as f32;
+        // the scopes in chunks whose sensitivities stay within
+        // [`SENSITIVITY_BYTES`], each chunk one read
+        let per_chunk = (SENSITIVITY_BYTES / (n * 5 * 4).max(1)).max(1);
+        let mut moved = Vec::with_capacity(scope_rows.len());
+        for first in (0..scope_rows.len()).step_by(per_chunk) {
+            let chunk = per_chunk.min(scope_rows.len() - first);
+            let mut a = DMatrix::<f32>::zeros(n, 5 * chunk);
+            for (c, inside) in scope_rows[first..first + chunk].iter().enumerate() {
+                let k = first + c;
+                let (comp, incomp): (Vec<u32>, Vec<u32>) =
+                    inside.iter().partition(|&&i| competent[i as usize]);
+                let mut sens: [Vec<f64>; 5] = std::array::from_fn(|_| vec![0.0; n]);
+                self.augmented_sensitivity(m, &comp, 1.0, &mut sens[0]);
+                self.overlap_weight_sensitivity(m, &comp, &mut sens[1]);
+                self.outcome_sensitivity(m, &comp, &mut sens[2]);
+                self.augmented_sensitivity(m, &comp, 1.0, &mut sens[3]);
+                self.augmented_sensitivity(m, &incomp, -1.0, &mut sens[3]);
+                if k > 0 {
+                    let others: Vec<u32> = complement(&scope_rows[0], inside)
+                        .into_iter()
+                        .filter(|&i| competent[i as usize])
+                        .collect();
+                    self.augmented_sensitivity(m, &comp, 1.0, &mut sens[4]);
+                    self.augmented_sensitivity(m, &others, -1.0, &mut sens[4]);
+                }
+                for (j, s) in sens.iter().enumerate() {
+                    let mut col = a.column_mut(5 * c + j);
+                    for (v, &x) in col.iter_mut().zip(s) {
+                        *v = x as f32;
+                    }
                 }
             }
+            let shifts = super::timing::time(super::timing::SHIFTS, || {
+                inf.tile_shifts(design, cols, self.cf, &a)
+            });
+            moved.extend((0..chunk).map(|c| {
+                std::array::from_fn(|j| shifts.column(5 * c + j).iter().copied().collect())
+            }));
         }
-        let shifts = super::timing::time(super::timing::SHIFTS, || {
-            inf.tile_shifts(design, cols, self.cf, &a)
-        });
-        Some(
-            (0..scope_rows.len())
-                .map(|k| {
-                    std::array::from_fn(|j| shifts.column(5 * k + j).iter().copied().collect())
-                })
-                .collect(),
-        )
+        Some(moved)
     }
 
     /// Each row of `rows`' sensitivity of the overlap-weight contrast over
@@ -742,6 +747,10 @@ fn ratio_replicates(
         })
         .collect()
 }
+
+/// The most a chunk of scopes' propensity sensitivities holds
+/// ([`ScopeReader::propensity_moves`]).
+const SENSITIVITY_BYTES: usize = 64 << 20;
 
 /// A scope's jackknife: the tiles its replicates delete and, with the
 /// propensity's influence, each estimate's tile shifts through the

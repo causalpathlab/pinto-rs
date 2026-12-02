@@ -37,10 +37,19 @@ pub(super) fn pair_memory(vectors: usize, tissue: &Tissue) -> usize {
     held(vectors, PROPENSITIES_KEPT, tissue)
 }
 
-/// Memory one live ligand holds: its live pair, and its share's
-/// propensities ([`held`]).
-pub(super) fn ligand_memory(vectors: usize, tissue: &Tissue) -> usize {
-    held(vectors, SHARED_BASES, tissue)
+/// Memory one live ligand holds: its live pair, its share's propensities
+/// ([`held`]), and the infinitesimal jackknife each of its main ones builds
+/// ([`influence_bytes`]), `own` its own columns.
+pub(super) fn ligand_memory(vectors: usize, own: usize, tissue: &Tissue) -> usize {
+    let main = SHARED_BASES - super::tissue::STEP_NAMES.len();
+    held(vectors, SHARED_BASES, tissue) + main * influence_bytes(own, tissue)
+}
+
+/// One propensity's infinitesimal jackknife
+/// ([`super::propensity_influence::PropensityInfluence`]): per fold, the
+/// solved tiles' scores, `(design columns + own) × tiles` doubles.
+pub(super) fn influence_bytes(own: usize, tissue: &Tissue) -> usize {
+    tissue.cf.k * (tissue.design.p() + own) * tissue.cf.n_clusters() * 8
 }
 
 /// The design's bytes that stay in a core's share of the cache: every pass

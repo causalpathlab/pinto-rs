@@ -291,9 +291,12 @@ pub fn scope_tiles(tissue: &Tissue, rows: Rows<'_>) -> Vec<Vec<u32>> {
 /// replicates move them by the tile's exact leave-out ridge solve
 /// ([`super::overlap::OutcomeInfluence`]); the same replicates give it its
 /// SE at each threshold ([`Replicates`]), which weighs its thresholds. The
-/// other estimators are first-order insensitive to the fits (the augmented
-/// one) or have none to move (the unadjusted difference), and the overlap
-/// weights' propensity is held fixed.
+/// propensity's coefficients move too, by its infinitesimal jackknife
+/// ([`super::propensity_influence`]), in the augmented, overlap-weight and
+/// outcome replicates and the contrasts: the overlap-weighted estimand is
+/// not orthogonal in the propensity where the effect varies. The augmented
+/// estimate is first-order insensitive to the outcome model, and the
+/// unadjusted difference has no fit to move.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EstimatorJackknife {
     /// `(se, df)` of each of [`ESTIMATORS`].

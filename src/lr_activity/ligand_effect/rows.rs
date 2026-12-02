@@ -51,8 +51,9 @@ pub struct EffectRow {
     /// reference with its df: the effective clusters less one, Barnard and
     /// Rubin's once choices are combined ([`super::inference::Estimate::p`]).
     pub effect_dr_p: f64,
-    /// One-sided (positive) normal p of the co-expression log odds ratio,
-    /// and its local fdr among the section's pairs under the null fitted to
+    /// One-sided (positive) p of the co-expression log odds ratio on t with
+    /// its df (`coexpr_df`; NaN where its contacts lie in one tile, which
+    /// leaves no variance to estimate), and its local fdr among the section's pairs under the null fitted to
     /// their bulk, signal above the null only ([`super::report::report`]);
     /// NaN in a section too small to fit.
     pub coexpr_p: f64,

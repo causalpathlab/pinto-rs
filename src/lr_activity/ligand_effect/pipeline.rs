@@ -371,7 +371,8 @@ fn ligands_at_once(prep: &Prepared, ligands: usize) -> usize {
     let (tissue, eopts) = (&prep.tissue, &prep.eopts);
     let nc = eopts.competences.len();
     let threshold_fits = 2 * nc + 2 + 1 + 3;
-    let per_ligand = ligand_memory(34 + threshold_fits, tissue);
+    let own = super::fits::ligand_col_count(tissue);
+    let per_ligand = ligand_memory(34 + threshold_fits, own, tissue);
     pair_workers(per_ligand, tissue, prep.memory_budget).min(ligands)
 }
 
@@ -434,7 +435,7 @@ const LIGANDS_TOGETHER: usize = 48;
 /// receiver-length vector's worth) ([`ligand_memory`]).
 fn ligands_together(prep: &Prepared) -> usize {
     let own = super::fits::ligand_col_count(&prep.tissue);
-    let per_ligand = ligand_memory(own + 1, &prep.tissue);
+    let per_ligand = ligand_memory(own + 1, own, &prep.tissue);
     (pair_memory_budget(prep.memory_budget) / 2 / per_ligand.max(1)).clamp(1, LIGANDS_TOGETHER)
 }
 
