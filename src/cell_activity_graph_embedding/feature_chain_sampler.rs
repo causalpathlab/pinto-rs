@@ -23,8 +23,9 @@ use crate::cell_activity_graph_embedding::feature_gating::FeatureActiveEdges;
 /// Precomputed positive distribution for one `(feature, batch)` pair.
 pub struct FeatureExpBatchEntry {
     /// `WeightedIndex` over the feature-batch intersected super-edge list.
-    /// Weights are per-super-edge SUMS of the fine endpoint products
-    /// `a_g[u] · a_g[v]` (or uniform when the sum would underflow).
+    /// Weights are per-super-edge SUMS, over its fine edges, of the endpoint
+    /// sums `a_g[u] + a_g[v]` (each endpoint's count divided by its fold;
+    /// uniform when the total would underflow).
     pub pos: WeightedIndex<f32>,
     /// Maps each local index in `pos` back to the global SUPER-EDGE id
     /// in `PbFrame::super_edges`. Required by

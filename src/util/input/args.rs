@@ -169,9 +169,10 @@ pub struct SrtInputArgs {
         long,
         short = 'd',
         default_value_t = DEFAULT_N_PSEUDOBULK,
-        help = "Target number of pseudobulk samples at coarsest level",
-        long_help = "Target number of pseudobulk cell groups at the coarsest level.\n\
-                     Coarsening merges cells until roughly this many remain.\n\
+        help = "Target number of pseudobulk samples at the finest level",
+        long_help = "Target number of pseudobulk cell groups at the finest level.\n\
+                     Coarsening merges cells until roughly this many remain; the\n\
+                     coarser levels step down linearly from it to 16 (--num-levels).\n\
                      They feed Poisson-Gamma estimation.\n\
                      Larger values give finer granularity. They also coarsen more slowly."
     )]

@@ -82,7 +82,8 @@ pub fn build_feature_active_fine_edges(
     // (feature, cell, count) entries, then concat once on the main thread.
     // Avoids the per-row mutex on a shared CooMatrix. The COO→CSR conversion
     // SUMS duplicate entries, which is what folds a feature's channel rows
-    // together; `log1p` is applied to the summed value afterwards.
+    // together. The summed value stays a raw count (no `log1p`); below, each
+    // endpoint's count is divided by its fold and the two are added.
     let intervals = generate_minibatch_intervals(n_cells, n_rows.max(1), None);
 
     let per_block: Vec<Vec<(usize, usize, f32)>> = intervals
