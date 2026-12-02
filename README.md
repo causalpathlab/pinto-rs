@@ -1,6 +1,6 @@
 # PINTO
 
-**P**roximity-based **I**nteraction **N**etwork analysis to dissect **T**issue
+**P**roximity-derived **I**nteraction **N**etwork analysis to dissect **T**issue
 **O**rganizations.
 
 PINTO segments spatial transcriptomics tissue into coherent regions by
