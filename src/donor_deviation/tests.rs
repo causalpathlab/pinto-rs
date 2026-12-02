@@ -3,6 +3,7 @@
 //! planted three-donor set (no full fits, no performance thresholds).
 
 use super::contrast_fit::*;
+use super::contrast_gradient_op::KernelLayout;
 use super::matched_other_donor_pairs::*;
 use super::same_section_gene_factor::*;
 use crate::util::common::*;
@@ -312,48 +313,130 @@ fn a_gene_gained_by_one_donor_in_one_state_deviates_in_that_donor_only() {
     assert!(deviation[2 * 2 + 1] > 0.0);
 }
 
-/// The two planted genes on the line, fitted with their section jackknife
-/// by the rayon path and by the batched candle path on the CPU device.
+/// Three genes on the line with two sections per donor: one every donor
+/// carries alike, one donor 2 carries 8 times more at the high end, and one
+/// with counts on a few pairs of donors 0 and 2 only (most sets have none).
+struct ThreeGenesOnTheLine {
+    coordinates: Vec<f32>,
+    donors: Vec<usize>,
+    matched: MatchedOtherDonorPairs,
+    sections: Vec<usize>,
+    genes: [Vec<f32>; 3],
+}
+
+impl ThreeGenesOnTheLine {
+    fn new() -> Self {
+        let (coordinates, donors, state) = pairs_on_a_line(3, 20);
+        let shared_alike = state.iter().map(|s| 2.0 + 10.0 * s).collect();
+        let gained_by_donor_2 = state
+            .iter()
+            .zip(&donors)
+            .map(|(&s, &d)| if d == 2 && s > 0.5 { 40.0 } else { 5.0 })
+            .collect();
+        let sparse = (0..60)
+            .map(|p| if p % 20 < 4 && p / 20 != 1 { 3.0 } else { 0.0 })
+            .collect();
+        ThreeGenesOnTheLine {
+            coordinates,
+            donors,
+            matched: matched_at_same_state(3, 20),
+            sections: two_sections_per_donor(3, 20),
+            genes: [shared_alike, gained_by_donor_2, sparse],
+        }
+    }
+
+    fn states(&self) -> PairStates<'_> {
+        PairStates {
+            state_coordinates: &self.coordinates,
+            coordinates_per_pair: 2,
+            donor_index_of_pair: &self.donors,
+            number_of_donors: 3,
+        }
+    }
+
+    /// Two per donor.
+    const SECTIONS: usize = 6;
+
+    fn anchors() -> Vec<u32> {
+        (0..60).collect()
+    }
+
+    fn settings() -> ContrastFitSettings {
+        ContrastFitSettings {
+            group_lasso_penalty: 0.01,
+            max_iterations: 20000,
+            gradient_mapping_tolerance: 1e-7,
+        }
+    }
+
+    /// Every gene's full fit and refits by the device path on `device`,
+    /// its kernel split as `layout` says.
+    fn fit_on(
+        &self,
+        device: &legume_numeric::candle::candle_core::Device,
+        layout: KernelLayout,
+    ) -> Vec<super::outputs::FittedGene> {
+        use super::batched_contrast_fit::{fit_block_of_genes, SetsOnDevice};
+        let (states, anchors) = (self.states(), Self::anchors());
+        let sets = SetsOnDevice::with_layout(
+            &anchors,
+            &self.matched,
+            &states,
+            &self.sections,
+            Self::SECTIONS,
+            layout,
+            device,
+        )
+        .unwrap();
+        let rows: Vec<_> = self.genes.iter().map(|a| sets.rows_of_gene(a)).collect();
+        assert!(rows[2].number_of_rows() < rows[1].number_of_rows());
+        fit_block_of_genes(&sets, &rows, &Self::settings()).unwrap()
+    }
+}
+
+/// `a` and `b` alike to `tolerance` in every coefficient.
+fn close(a: &[f32], b: &[f32], tolerance: f32) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < tolerance)
+}
+
+/// The same genes' full fits and refits alike to `tolerance`.
+fn assert_fitted_genes_close(
+    a: &[super::outputs::FittedGene],
+    b: &[super::outputs::FittedGene],
+    tolerance: f32,
+) {
+    assert_eq!(a.len(), b.len());
+    for (x, y) in a.iter().zip(b) {
+        assert!(
+            close(&x.deviation, &y.deviation, tolerance),
+            "{:?} vs {:?}",
+            x.deviation,
+            y.deviation
+        );
+        assert_eq!(
+            x.deviation_without_section.len(),
+            y.deviation_without_section.len()
+        );
+        for (p, q) in x
+            .deviation_without_section
+            .iter()
+            .zip(&y.deviation_without_section)
+        {
+            assert!(close(p, q, tolerance), "refit {p:?} vs {q:?}");
+        }
+    }
+}
+
+/// The three genes on the line, fitted with their section jackknife by the
+/// rayon path and by the device path (its gradient op's CPU arithmetic) on
+/// the CPU device.
 #[test]
-fn batched_candle_fit_agrees_with_the_cpu_fit_and_its_jackknife() {
-    use super::batched_contrast_fit::{fit_block_of_genes, SharedContrastTensors};
-    use legume_numeric::candle::candle_core::Device;
-    let (coordinates, donors, state) = pairs_on_a_line(3, 20);
-    let matched = matched_at_same_state(3, 20);
-    let sections = two_sections_per_donor(3, 20);
-    let states = PairStates {
-        state_coordinates: &coordinates,
-        coordinates_per_pair: 2,
-        donor_index_of_pair: &donors,
-        number_of_donors: 3,
-    };
-    let settings = ContrastFitSettings {
-        group_lasso_penalty: 0.01,
-        max_iterations: 20000,
-        gradient_mapping_tolerance: 1e-7,
-    };
-    let shared_alike: Vec<f32> = state.iter().map(|s| 2.0 + 10.0 * s).collect();
-    let gained_by_donor_2: Vec<f32> = state
-        .iter()
-        .zip(&donors)
-        .map(|(&s, &d)| if d == 2 && s > 0.5 { 40.0 } else { 5.0 })
-        .collect();
-    let anchors: Vec<u32> = (0..60).collect();
-    let shared =
-        SharedContrastTensors::new(&anchors, &matched, &states, &sections, 6, &Device::Cpu)
-            .unwrap();
-    let genes = [shared_alike, gained_by_donor_2];
-    let member_activity: Vec<Vec<f32>> = genes
-        .iter()
-        .map(|activity| {
-            shared
-                .member_pair
-                .iter()
-                .map(|&p| activity[p as usize])
-                .collect()
-        })
-        .collect();
-    let batched = fit_block_of_genes(&shared, &member_activity, &settings).unwrap();
+fn device_fit_agrees_with_the_cpu_fit_and_its_jackknife() {
+    let line = ThreeGenesOnTheLine::new();
+    let batched = line.fit_on(
+        &legume_numeric::candle::candle_core::Device::Cpu,
+        KernelLayout::GPU,
+    );
     assert!(
         batched[0].deviation.iter().all(|&c| c == 0.0),
         "shared alike: {:?}",
@@ -361,23 +444,73 @@ fn batched_candle_fit_agrees_with_the_cpu_fit_and_its_jackknife() {
     );
     assert!(row_norm(&batched[1].deviation, 2) > 1.0);
     assert_eq!(row_norm(&batched[1].deviation, 0), 0.0);
-    for (activity, fit) in genes.iter().zip(&batched) {
-        let sets = contrast_sets_of_gene(activity, &anchors, &matched);
+    let (states, anchors, settings) = (
+        line.states(),
+        ThreeGenesOnTheLine::anchors(),
+        ThreeGenesOnTheLine::settings(),
+    );
+    for (activity, fit) in line.genes.iter().zip(&batched) {
+        let sets = contrast_sets_of_gene(activity, &anchors, &line.matched);
         let deviation = fit_deviation_of_gene(&sets, &states, None, None, &settings).deviation;
-        let gathered = GatheredSets::new(&sets, &states, &sections);
+        let gathered = GatheredSets::new(&sets, &states, &line.sections);
         let refits = super::section_jackknife::refit_without_each_section(
-            &gathered, &deviation, 6, &settings,
+            &gathered,
+            &deviation,
+            ThreeGenesOnTheLine::SECTIONS,
+            &settings,
         );
-        let close = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3);
         assert!(
-            close(&fit.deviation, &deviation),
+            close(&fit.deviation, &deviation, 1e-3),
             "{:?} vs {deviation:?}",
             fit.deviation
         );
-        assert_eq!(fit.deviation_without_section.len(), 6);
+        assert_eq!(
+            fit.deviation_without_section.len(),
+            ThreeGenesOnTheLine::SECTIONS
+        );
         for (b, c) in fit.deviation_without_section.iter().zip(&refits) {
-            assert!(close(b, &c.deviation), "refit {b:?} vs {:?}", c.deviation);
+            assert!(
+                close(b, &c.deviation, 1e-3),
+                "refit {b:?} vs {:?}",
+                c.deviation
+            );
         }
+    }
+}
+
+/// A kernel layout so small that each gene's 60 sets span many chunks
+/// (2 rows each for 4 fits, 8 for the full fit) and its 6 refits two
+/// launches (4, then 2).
+const TINY_LAYOUT: KernelLayout = KernelLayout {
+    threads: 8,
+    passes_per_chunk: 1,
+    max_fits_per_launch: 4,
+};
+
+/// Splitting a gene's rows over chunks and its fits over launches changes
+/// nothing: the tiny layout fits as the GPU's does.
+#[test]
+fn device_fit_is_the_same_split_over_chunks_and_launches() {
+    let line = ThreeGenesOnTheLine::new();
+    let device = legume_numeric::candle::candle_core::Device::Cpu;
+    let whole = line.fit_on(&device, KernelLayout::GPU);
+    let split = line.fit_on(&device, TINY_LAYOUT);
+    assert_fitted_genes_close(&whole, &split, 1e-6);
+}
+
+/// The CUDA kernel fits as its CPU arithmetic does, full fits and refits
+/// alike, with the GPU's layout and the tiny one (`cargo test --features
+/// cuda -- --ignored` where a GPU is).
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "needs a CUDA device"]
+fn cuda_kernel_fits_as_its_cpu_arithmetic() {
+    use legume_numeric::candle::candle_core::Device;
+    let line = ThreeGenesOnTheLine::new();
+    let on_cpu = line.fit_on(&Device::Cpu, KernelLayout::GPU);
+    let gpu = Device::new_cuda(0).unwrap();
+    for layout in [KernelLayout::GPU, TINY_LAYOUT] {
+        assert_fitted_genes_close(&on_cpu, &line.fit_on(&gpu, layout), 1e-4);
     }
 }
 

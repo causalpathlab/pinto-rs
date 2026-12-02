@@ -29,7 +29,7 @@
 //!   quantity's uncertainty from.
 //! * `{out}.donor_deviation.json`: the settings and donors of the run.
 
-use super::contrast_fit::{DeviationOfGene, PairStates};
+use super::contrast_fit::{DeviationOfGene, IterationCounts, PairStates};
 use super::fit_units::FitUnits;
 use super::matched_other_donor_pairs::MatchedOtherDonorPairs;
 use super::stage1_inputs::Stage1CellPairs;
@@ -69,6 +69,8 @@ pub(crate) struct FittedGene {
     pub deviation_without_section: Vec<DeviationOfGene>,
     /// Of its full fit and refits, how many reached `--max-iterations`.
     pub fits_at_iteration_cap: usize,
+    /// The iterations its full fit and refits ran.
+    pub iterations: IterationCounts,
 }
 
 /// Everything the tables are written from.
@@ -234,6 +236,7 @@ fn write_pair_state_table(path: &str, results: &DonorDeviationResults) -> anyhow
 
 pub(crate) fn write_settings_record(
     args: &DonorDeviationArgs,
+    pairs: super::fit_units::FitUnitKind,
     donor_names: &[Box<str>],
     settings: &super::contrast_fit::ContrastFitSettings,
     number_of_anchor_pairs: usize,
@@ -249,7 +252,7 @@ pub(crate) fn write_settings_record(
         "anchor_pairs": number_of_anchor_pairs,
         "fit": settings,
         "seed": args.seed,
-        "pairs": args.pairs,
+        "pairs": pairs,
         "section_jackknife": "each section left out in turn, refitted from the full fit",
     });
     let [path, ..] = output_paths(&args.out);

@@ -1,12 +1,13 @@
-//! The units stage 2 is fitted on (`--pairs`): the stage-1 run's cell pairs
-//! themselves, or its pb pairs, the cell pairs collapsed by the super-cells
-//! of their two cells.
+//! The units stage 2 is fitted on (`--pairs`): edges either way, never
+//! samples. By default the stage-1 run's super edges (`pb`), the edges of
+//! its super-cell graph (cell pairs where the run has no super-cells); or,
+//! asked for, the cell pairs themselves.
 //!
-//! A pb pair is every cell pair whose cells sit in the same two super-cells
-//! (`{run}.cell_pb.parquet`, cage's finest coarsening), folded by
-//! `data_beans::alg::cell_pairs::collapse_pairs`. A cell pair inside one
-//! super-cell folds into that super-cell's self-loop `(a, a)`: a contact
-//! within a super-cell is still a contact. Every cell pair is in exactly one
+//! A super edge (a pb pair) merges every cell pair whose cells sit in the
+//! same two super-cells (`{run}.cell_pb.parquet`, cage's finest
+//! coarsening), by `data_beans::alg::cell_pairs::collapse_pairs`. A cell
+//! pair inside one super-cell joins that super-cell's self-loop `(a, a)`: a
+//! contact within a super-cell is still a contact. Every cell pair is in exactly one
 //! pb pair, and a pb pair lies in one section (a super-cell never spans
 //! one, which is checked).
 //!
@@ -181,6 +182,14 @@ impl<'a> FitUnits<'a> {
             pb_pair_name_of_unit: Some(pb_pair_name_of_unit),
         })
     }
+}
+
+/// Whether the stage-1 run recorded super-cells (`cell_pb`, as cage
+/// does), which `--pairs pb` folds cell pairs by.
+pub fn run_has_super_cells(run: &Run) -> anyhow::Result<bool> {
+    Ok(run
+        .recorded_output(run.meta.outputs.cell_pb.as_deref(), "cell_pb.parquet")?
+        .is_some())
 }
 
 /// Each cell's super-cell, from the run's `cell_pb.parquet` (`cell`, `pb`).

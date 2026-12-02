@@ -27,6 +27,7 @@
 
 mod batched_contrast_fit;
 mod contrast_fit;
+mod contrast_gradient_op;
 mod fit_genes;
 mod fit_units;
 mod matched_other_donor_pairs;
@@ -112,17 +113,19 @@ pub struct DonorDeviationArgs {
 
     #[arg(
         long,
-        default_value_t = FitUnitKind::Cell,
         value_enum,
-        help = "What the contrast is fitted on: cell pairs, or pb pairs",
-        long_help = "What the contrast is fitted on. cell: every cell pair of the\n\
-                     run. pb: the cell pairs collapsed by their cells' super-cells\n\
-                     (the run's cell_pb; a cell pair inside one super-cell is its\n\
-                     self-loop), counts and coordinates averaged per cell pair: far fewer\n\
-                     units to fit. Either way the deviations are read out on every\n\
-                     cell pair at its own state coordinates."
+        help = "What the contrast is fitted on: super edges (pb, default), or cell pairs",
+        long_help = "What the contrast is fitted on. pb (the default): super edges,\n\
+                     the edges of the super-cell graph (the run's cell_pb), each\n\
+                     merging the cell pairs between its two super-cells (a cell pair\n\
+                     inside one super-cell joins its self-loop), counts and\n\
+                     coordinates averaged per cell pair: far fewer units to fit. A\n\
+                     stage-1 run with no super-cells (lc, dsvd) is fitted on cell pairs\n\
+                     unless pb is asked for, which it refuses. cell: every cell pair\n\
+                     of the run. Either way the deviations are read out on every cell\n\
+                     pair at its own state coordinates."
     )]
-    pub pairs: FitUnitKind,
+    pub pairs: Option<FitUnitKind>,
 
     #[arg(
         long,
@@ -172,17 +175,20 @@ pub struct DonorDeviationArgs {
         value_enum,
         help = "Compute device for the per-gene fits",
         long_help = "Compute device for the per-gene fits and their section\n\
-                     jackknife. cpu: one gene per thread. cuda or metal: blocks of\n\
-                     genes fitted together on the device (one run per GPU at a\n\
-                     time); results agree with cpu to the fit's tolerance, not\n\
-                     bit for bit."
+                     jackknife. cpu: one gene per thread. cuda: blocks of genes on\n\
+                     the GPU (one run per GPU at a time), each gene over its own\n\
+                     sets with counts, its refits together; results agree with cpu\n\
+                     to the fit's tolerance, not bit for bit. A run the cuda kernel\n\
+                     cannot take (more than 127 --matched-pairs, or donors x state\n\
+                     axes in the thousands) fits on cpu threads, with a warning.\n\
+                     metal: no kernel for this fit, so it runs on cpu threads."
     )]
     pub device: ComputeDevice,
 
     #[arg(
         long,
         default_value_t = 0,
-        help = "Device ordinal (for cuda/metal)",
+        help = "Device ordinal (for cuda)",
         hide = true
     )]
     pub device_no: usize,
@@ -236,7 +242,18 @@ pub fn run_donor_deviation(args: &DonorDeviationArgs) -> anyhow::Result<()> {
             &pairs.stage1_pair_embedding,
             args.state_axes,
         );
-    let units = match args.pairs {
+    let fit_unit_kind = match args.pairs {
+        Some(kind) => kind,
+        None if fit_units::run_has_super_cells(&run)? => FitUnitKind::Pb,
+        None => {
+            info!(
+                "{}: no super-cells (cell_pb), so the contrast is fitted on cell pairs",
+                run.prefix
+            );
+            FitUnitKind::Cell
+        }
+    };
+    let units = match fit_unit_kind {
         FitUnitKind::Cell => {
             FitUnits::cell_pairs(&pairs, cell_pair_counts, &cell_pair_state_coordinates)
         }
@@ -279,7 +296,7 @@ pub fn run_donor_deviation(args: &DonorDeviationArgs) -> anyhow::Result<()> {
     info!(
         "Fitting {} genes on {number_of_units} {} pairs: {} anchors, {} matched each, {} state coordinates",
         units.counts.gene_names.len(),
-        args.pairs,
+        fit_unit_kind,
         anchor_pairs.len(),
         args.matched_pairs,
         coordinates_per_pair
@@ -289,35 +306,55 @@ pub fn run_donor_deviation(args: &DonorDeviationArgs) -> anyhow::Result<()> {
         pairs_matching_pair: &pairs_matching_pair,
         sections: &sections,
     };
-    let fitted_genes: Vec<outputs::FittedGene> = match args.device {
-        ComputeDevice::Cpu => fit_genes::fit_genes_on_cpu_threads(
+    // the device's kernel, or cpu threads where there is none for this run
+    let cannot_fit_on_device = match args.device {
+        ComputeDevice::Cpu => None,
+        ComputeDevice::Metal => Some("no metal kernel for the per-gene fits".to_string()),
+        ComputeDevice::Cuda => batched_contrast_fit::cuda_cannot_fit(
+            matched.members_per_set(),
+            number_of_donors,
+            coordinates_per_pair,
+        ),
+    };
+    if let Some(reason) = &cannot_fit_on_device {
+        warn!("--device {}: {reason}; fitting on cpu threads", args.device);
+    }
+    let fitting_started = std::time::Instant::now();
+    let fitted_genes = if args.device == ComputeDevice::Cpu || cannot_fit_on_device.is_some() {
+        fit_genes::fit_genes_on_cpu_threads(
             &units.counts.nonzero_pairs_of_gene,
             &activity_inputs,
             &anchor_pairs,
             &unit_states,
             &settings,
-        ),
-        ComputeDevice::Cuda | ComputeDevice::Metal => {
-            let device = args.device.to_device(args.device_no)?;
-            let shared = batched_contrast_fit::SharedContrastTensors::new(
-                &anchor_pairs,
-                &matched,
-                &unit_states,
-                &sections.section_index_of_pair,
-                sections.section_names.len(),
-                &device,
-            )?;
-            let genes_per_block = fit_genes::genes_per_block(&shared, args.gpu_mem_fraction);
-            info!("On {}: {genes_per_block} genes per block", args.device);
-            fit_genes::fit_genes_in_blocks(
-                &units.counts.nonzero_pairs_of_gene,
-                &activity_inputs,
-                &shared,
-                &settings,
-                genes_per_block,
-            )?
-        }
+        )
+    } else {
+        let device = args.device.to_device(args.device_no)?;
+        let sets = batched_contrast_fit::SetsOnDevice::new(
+            &anchor_pairs,
+            &matched,
+            &unit_states,
+            &sections.section_index_of_pair,
+            sections.section_names.len(),
+            &device,
+        )?;
+        fit_genes::fit_genes_on_device(
+            &units.counts.nonzero_pairs_of_gene,
+            &activity_inputs,
+            &sets,
+            &settings,
+            args.gpu_mem_fraction,
+        )?
     };
+    let iterations = fit_genes::iterations_of(&fitted_genes);
+    info!(
+        "{} genes fitted in {:.0} s: {} fits, {:.0} iterations per fit, at most {}",
+        fitted_genes.len(),
+        fitting_started.elapsed().as_secs_f64(),
+        iterations.fits,
+        iterations.mean(),
+        iterations.largest
+    );
 
     let fits_at_cap: usize = fitted_genes
         .iter()
@@ -351,7 +388,13 @@ pub fn run_donor_deviation(args: &DonorDeviationArgs) -> anyhow::Result<()> {
             fitted_genes: &fitted_genes,
         },
     )?;
-    outputs::write_settings_record(args, &donors.donor_names, &settings, anchor_pairs.len())?;
+    outputs::write_settings_record(
+        args,
+        fit_unit_kind,
+        &donors.donor_names,
+        &settings,
+        anchor_pairs.len(),
+    )?;
     Ok(())
 }
 

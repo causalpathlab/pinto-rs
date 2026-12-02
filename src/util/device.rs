@@ -108,6 +108,28 @@ fn hold_lock(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A custom CUDA kernel's PTX, compiled from `source` through nvrtc once per
+/// process and kept in `compiled`, for candle's `get_or_load_custom_func`
+/// (which loads it once per device); `kernel` names it in the error.
+#[cfg(feature = "cuda")]
+pub fn ptx_compiled_once(
+    compiled: &'static std::sync::OnceLock<Result<String, String>>,
+    source: impl FnOnce() -> String,
+    kernel: &str,
+) -> legume_numeric::candle::candle_core::Result<&'static str> {
+    use legume_numeric::candle::candle_core::cuda_backend::cudarc::nvrtc::compile_ptx;
+    match compiled.get_or_init(|| {
+        compile_ptx(source())
+            .map(|p| p.to_src())
+            .map_err(|e| format!("{e:?}"))
+    }) {
+        Ok(ptx) => Ok(ptx.as_str()),
+        Err(e) => Err(legume_numeric::candle::candle_core::Error::Msg(format!(
+            "{kernel}: nvrtc failed: {e}"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

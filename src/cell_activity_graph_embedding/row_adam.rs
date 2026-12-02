@@ -336,18 +336,9 @@ extern "C" __global__ void set_rows_f32(
 /// The kernel's PTX, compiled once per process through nvrtc.
 #[cfg(feature = "cuda")]
 fn cuda_ptx() -> Result<&'static str> {
-    use std::sync::OnceLock;
-    static PTX: OnceLock<std::result::Result<String, String>> = OnceLock::new();
-    match PTX.get_or_init(|| {
-        legume_numeric::candle::candle_core::cuda_backend::cudarc::nvrtc::compile_ptx(CUDA_SRC)
-            .map(|p| p.to_src())
-            .map_err(|e| format!("{e:?}"))
-    }) {
-        Ok(ptx) => Ok(ptx.as_str()),
-        Err(e) => Err(legume_numeric::candle::candle_core::Error::Msg(format!(
-            "set_rows: nvrtc failed: {e}"
-        ))),
-    }
+    static PTX: std::sync::OnceLock<std::result::Result<String, String>> =
+        std::sync::OnceLock::new();
+    crate::util::device::ptx_compiled_once(&PTX, || CUDA_SRC.to_string(), "set_rows")
 }
 
 #[cfg(test)]
