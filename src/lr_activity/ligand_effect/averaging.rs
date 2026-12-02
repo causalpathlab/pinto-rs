@@ -11,6 +11,11 @@ use crate::util::common::upper_median;
 /// the analyzes' smallest df as the complete-data df: the between-analysis
 /// spread, estimated from `R` analyzes, costs degrees of freedom in proportion
 /// to its share of the variance.
+///
+/// The overlap diagnostics (`mean_h`, `ess`) are the mean over the analyzes
+/// combined; with none estimable, the mean over every analysis that has them
+/// (a fit the guard rejected keeps its own, [`super::options::EffectOpts::guard`]),
+/// so a line with no estimate still describes the fits it was refused on.
 pub fn combine(parts: &[Estimate]) -> Estimate {
     let ok: Vec<&Estimate> = parts.iter().filter(|e| usable(e)).collect();
     let Some(first) = ok.first() else {
@@ -25,7 +30,12 @@ pub fn combine(parts: &[Estimate]) -> Estimate {
                 .all(|d| d.df == super::inference::ONE_CLUSTER_DF);
         let nan = Estimate::nan(e.n, e.n_treated);
         let df = if one_cluster { e.df } else { nan.df };
-        return Estimate { df, ..nan };
+        return Estimate {
+            df,
+            mean_h: finite_mean(parts.iter().map(|d| d.mean_h)),
+            ess: finite_mean(parts.iter().map(|d| d.ess)),
+            ..nan
+        };
     };
     let r = ok.len() as f64;
     let mean = |f: &dyn Fn(&Estimate) -> f64| ok.iter().map(|e| f(e)).sum::<f64>() / r;
@@ -67,13 +77,23 @@ pub fn combine(parts: &[Estimate]) -> Estimate {
     }
 }
 
+/// The mean of the finite values of `x`; NaN without one.
+fn finite_mean(x: impl Iterator<Item = f64>) -> f64 {
+    let (sum, count) = x
+        .filter(|v| v.is_finite())
+        .fold((0.0, 0usize), |(s, c), v| (s + v, c + 1));
+    if count == 0 {
+        f64::NAN
+    } else {
+        sum / count as f64
+    }
+}
+
 /// What the data say about the exposure threshold, for one estimand: the
-/// evidence for an effect at any threshold against none, and the threshold
-/// the average leans on. NaN without an estimate.
+/// threshold the average leans on, and its weight. NaN without an
+/// estimate.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct AbfSummary {
-    /// log10 of the mean Bayes factor over the thresholds.
-    pub log10_bf: f64,
     /// The threshold of the largest weight, and that weight.
     pub top_tau: f64,
     pub top_weight: f64,
@@ -81,7 +101,6 @@ pub struct AbfSummary {
 
 impl AbfSummary {
     pub const NONE: Self = Self {
-        log10_bf: f64::NAN,
         top_tau: f64::NAN,
         top_weight: f64::NAN,
     };
@@ -95,7 +114,7 @@ impl AbfSummary {
 /// units. An estimate with a zero standard error has no z and takes no weight
 /// (a guard: the pipeline's estimates with one variance cluster are already
 /// unusable).
-pub fn abf_weights(parts: &[Estimate], prior_scale: f64) -> (Vec<(usize, f64)>, f64) {
+pub fn abf_weights(parts: &[Estimate], prior_scale: f64) -> Vec<(usize, f64)> {
     let scored: Vec<(usize, f64, f64)> = parts
         .iter()
         .enumerate()
@@ -104,7 +123,7 @@ pub fn abf_weights(parts: &[Estimate], prior_scale: f64) -> (Vec<(usize, f64)>, 
         .collect();
     let mut variances: Vec<f64> = scored.iter().map(|x| x.1).collect();
     let Some(median) = upper_median(&mut variances) else {
-        return (Vec::new(), f64::NAN);
+        return Vec::new();
     };
     let prior_var = prior_scale * prior_scale * median;
     let log_bf: Vec<(usize, f64)> = scored
@@ -117,13 +136,11 @@ pub fn abf_weights(parts: &[Estimate], prior_scale: f64) -> (Vec<(usize, f64)>, 
     let top = log_bf.iter().map(|x| x.1).fold(f64::NEG_INFINITY, f64::max);
     let relative: Vec<f64> = log_bf.iter().map(|x| (x.1 - top).exp()).collect();
     let total: f64 = relative.iter().sum();
-    let weights: Vec<(usize, f64)> = log_bf
+    log_bf
         .iter()
         .zip(&relative)
         .map(|(&(k, _), r)| (k, r / total))
-        .collect();
-    let mean_log = top + (total / log_bf.len() as f64).ln();
-    (weights, mean_log / std::f64::consts::LN_10)
+        .collect()
 }
 
 /// The largest of `weights`.
@@ -136,13 +153,12 @@ fn heaviest(weights: &[(usize, f64)]) -> (usize, f64) {
 
 /// The evidence behind [`abf_average`] of `parts`, the estimates at `taus`.
 pub fn abf_summary(parts: &[Estimate], taus: &[f64], prior_scale: f64) -> AbfSummary {
-    let (weights, log10_bf) = abf_weights(parts, prior_scale);
+    let weights = abf_weights(parts, prior_scale);
     if weights.is_empty() {
         return AbfSummary::NONE;
     }
     let (k, top_weight) = heaviest(&weights);
     AbfSummary {
-        log10_bf,
         top_tau: taus[k],
         top_weight,
     }
@@ -158,7 +174,7 @@ pub fn abf_summary(parts: &[Estimate], taus: &[f64], prior_scale: f64) -> AbfSum
 /// the largest z: its null is not the t reference's, which is why a finding also
 /// has to exceed the negative control averaged the same way.
 pub fn abf_average(parts: &[Estimate], prior_scale: f64) -> Estimate {
-    let (weights, _) = abf_weights(parts, prior_scale);
+    let weights = abf_weights(parts, prior_scale);
     if weights.is_empty() {
         return combine(parts);
     }

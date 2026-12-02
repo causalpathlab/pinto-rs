@@ -125,7 +125,8 @@ impl LraInput {
     pub fn lc_prefix(&self) -> anyhow::Result<String> {
         self.run_file(
             "link_community.parquet",
-            "the co-expression methods' link communities (a `pinto fit lc` run)",
+            "the link communities of --method coexpression-test and coexpression-scores (a \
+             `pinto fit lc` run)",
         )?;
         Ok(self.run.as_ref().expect("run_file checked").prefix.clone())
     }

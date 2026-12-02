@@ -11,6 +11,7 @@ use super::super::shard::Shard;
 use super::super::tissue::ALL_SECTIONS;
 use super::super::{RunInputs, Settings};
 use super::lra_path;
+use super::stratum_kind::{assert_every_line_names_its_stratum_kind, kind_set};
 use super::{lattice_contacts, type_names};
 use crate::lr_activity::args::{ReferenceSpecies, RegionJackknife};
 use crate::lr_activity::recorded;
@@ -317,6 +318,10 @@ fn a_run_writes_every_method_on_every_line_and_records_its_tables() {
     assert!(s[0].iter().any(|r| &**r == ALL_SECTIONS), "{:?}", s[0]);
     assert!(s[0].iter().any(|r| &**r != ALL_SECTIONS), "{:?}", s[0]);
     assert_every_line_has_every_method(&table, &["section"]);
+    assert_eq!(
+        assert_every_line_names_its_stratum_kind(&table, &["section"]),
+        kind_set(&["whole", "section", "receiver_type"])
+    );
     let lra = PintoMetadata::read(&manifest).unwrap().outputs.lra;
     assert_eq!(
         lra.table.as_deref(),
@@ -328,6 +333,7 @@ fn a_run_writes_every_method_on_every_line_and_records_its_tables() {
     let sub_table =
         super::super::link_community_scope::table_and_thresholds_paths(&out, &subset, None).0;
     assert_every_line_has_every_method(&sub_table, &["section"]);
+    assert_every_line_names_its_stratum_kind(&sub_table, &["section"]);
     let lra = PintoMetadata::read(&manifest).unwrap().outputs.lra;
     assert!(
         lra.subsets
@@ -392,6 +398,10 @@ fn shards_merged_write_the_tables_of_the_whole_run() {
             "{b}"
         );
     }
+    assert_eq!(
+        assert_every_line_names_its_stratum_kind(&lra_path(&merged), &["section"]),
+        kind_set(&["whole", "section", "receiver_type"])
+    );
     let lra = PintoMetadata::read(&manifest).unwrap().outputs.lra;
     assert_eq!(
         lra.table.as_deref(),

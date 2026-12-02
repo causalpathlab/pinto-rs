@@ -37,8 +37,10 @@ pub struct LraInputArgs {
         long_help = "A prior pinto run's manifest ({prefix}.pinto.json) from lc, cage,\n\
                      dsvd or any run that wrote cell pairs. Its data files, coordinates\n\
                      and spatial contacts are reused; relative paths in it are read\n\
-                     against the manifest's own directory. The co-expression methods\n\
-                     also need its link communities (a `pinto fit lc` run).\n\
+                     against the manifest's own directory. --method coexpression-test\n\
+                     and coexpression-scores also need its link communities (a `pinto\n\
+                     fit lc` run); contact-effect does not, and its table's co-expression\n\
+                     log odds (coexpression_*) need none.\n\
                      Without --out the results go next to the run: {prefix}.lra.*."
     )]
     pub from: Option<Box<str>>,
@@ -85,7 +87,9 @@ pub struct LraInputArgs {
                      column; without those names, the first two columns. They stand in for\n\
                      the --from run's newest lupin round: confounder columns for the\n\
                      receiver's type and its neighbours' types, and a row per type. Cells\n\
-                     it leaves out share the type `unassigned`."
+                     it leaves out are `unassigned`: a level of the adjustment but no\n\
+                     type, so it gets no row and no stratum, its cells counted in the\n\
+                     pooled, section and region rows."
     )]
     pub cell_types: Option<Box<str>>,
 
@@ -111,15 +115,20 @@ pub struct LraInputArgs {
         default_value_t = RegionJackknife::NoRefit,
         help_heading = "Input",
         help = "How a region row's SE is widened by the tile jackknife",
-        long_help = "How every --region row, its effect and its contrast with the rest, is\n\
-                     checked by a delete-one-tile jackknife over the tiles of its sections;\n\
-                     its SEs are widened by the jackknife over the clustered SE, never\n\
-                     narrowed.\n\
-                     no-refit (default): the tile leaves the averages alone, the nuisance\n\
-                     fits kept, all replicates read from one pass of them.\n\
-                     refit: each replicate refits the nuisance models without the tile,\n\
-                     so their own error counts. Conservative, at a large cost in power and\n\
-                     one refit per tile of every region row.\n\
+        long_help = "Every row's estimators carry the delete-one-tile jackknife SE over the\n\
+                     tiles of its sections: no full refit, each tile left out of the averages\n\
+                     with the propensity's and the outcome model's coefficients moved by the\n\
+                     tile's influence. On every --region row, effect_dr, effect_dr_contrast\n\
+                     and effect_dr_vs_rest keep their clustered SE where it is larger, never\n\
+                     narrowed; effect_ipw, effect_outcome and effect_unadj carry the jackknife\n\
+                     SE as on every other row.\n\
+                     no-refit (default): that alone.\n\
+                     refit: on region rows, each tile of the region's sections is also\n\
+                     deleted with every nuisance model refitted without it, and the effect\n\
+                     and its two contrasts are widened by that jackknife's ratio to the\n\
+                     clustered SE (never narrowed); its contrast with the rest is refitted\n\
+                     over those tiles alone. Conservative, at a large cost in power and one\n\
+                     refit per tile of every region row.\n\
                      Neither removes confounding finer than the spatial smooth follows: a\n\
                      hidden field at that scale, driving both ligand and response inside a\n\
                      region, biases its row as it biases the pooled one."
@@ -150,7 +159,10 @@ pub struct LraInputArgs {
                      lengths (default 25): the nuisance models are cross-fitted on whole\n\
                      tiles dealt to folds, the standard errors cluster by tile and the\n\
                      jackknife deletes one tile at a time. A tissue too small for 8 tiles\n\
-                     in each fold narrows them. Narrower tiles give more clusters and\n\
+                     in each fold narrows them, decided on the whole tissue: a link\n\
+                     community or cell-type stratum keeps those tiles and can hold fewer\n\
+                     in a fold (the log warns; each row's _df follows the tiles it rests\n\
+                     on). Narrower tiles give more clusters and\n\
                      tighter SEs, but tiles narrower than the residuals' spatial\n\
                      correlation leave SEs too small; check with `pinto lra simulate`,\n\
                      passing the same width (it does not read the run's). At least 3."
@@ -214,8 +226,8 @@ pub struct SrtLrActivityArgs {
         help = "Ligand-receptor pairs (two-column TSV/CSV), added to the reference",
         long_help = "Ligand-receptor pair file, one pair per line: ligand gene, receptor\n\
                      gene, separated by tab, comma or whitespace. contact-effect adds\n\
-                     them to the reference pairs; the co-expression methods test only\n\
-                     these and require the file. Pairs naming a gene missing from the\n\
+                     them to the reference pairs; --method coexpression-test and\n\
+                     coexpression-scores test only these and require the file. Pairs naming a gene missing from the\n\
                      data are dropped with a warning."
     )]
     pub lr_pairs: Option<Box<str>>,
@@ -264,7 +276,12 @@ pub struct SrtLrActivityArgs {
                      community-K links, and only the receivers with at least one such\n\
                      link are fitted and reported: a cell without one is out of scope,\n\
                      never an unexposed control. Confounders, spillover and competence\n\
-                     keep the full contact graph. The table goes to\n\
+                     keep the full contact graph. Stage 1 clusters links by the expression\n\
+                     at both ends, which can include the ligand, receptor and targets: the\n\
+                     community selects receivers and links by that, so its rows are the\n\
+                     contact effect among its links, not an unconfounded effect on the\n\
+                     tissue's receivers (`pinto lra simulate --causal-link-communities`\n\
+                     checks the fits on fixed communities). The table goes to\n\
                      {out}.lra.link-community-K.parquet (its thresholds table\n\
                      beside it), recorded apart in the manifest (outputs.lra.subsets),\n\
                      its local fdrs fitted within the community. One job per community\n\
@@ -283,16 +300,23 @@ pub struct SrtLrActivityArgs {
                      own run's, one with fewer than --min-receivers receivers left out (the\n\
                      log says which):\n\
                      - link communities, when its --from run has them: through each in turn,\n\
-                       as --link-community K would, collected into\n\
-                       {out}.lra.by-link-community.parquet with a link_community column\n\
-                       (`all` for the whole tissue), as `pinto lra merge` collects them;\n\
+                       as --link-community K would (receivers and links selected by\n\
+                       expression-clustered membership, so not unconfounded subgroups),\n\
+                       collected into {out}.lra.by-link-community.parquet with a\n\
+                       link_community column (`all` for the whole tissue), as\n\
+                       `pinto lra merge` collects them; a run whose link-community table\n\
+                       cannot be read estimates the whole tissue alone;\n\
                      - cell types, when they are named (--cell-types, or the --from run's\n\
                        lupin round): within each receiving type (its cells the receivers,\n\
                        their dose through every contact) and each sending -> receiving type\n\
                        pair with a contact (the receiving type's cells touching the sending\n\
                        type, their dose through those contacts alone), every estimator its\n\
                        own with its SE, collected into {out}.lra.by-cell-type.parquet with\n\
-                       sender_type and receiver_type columns (`*`: any).\n\
+                       sender_type and receiver_type columns (`*`: any). A stratum has no\n\
+                       type: rows; the whole tissue's type:B row (the shared fit, with\n\
+                       per-type effect modifiers) is not the * -> B stratum's all row (B's\n\
+                       own fit).\n\
+                     A full run first removes an earlier run's collected tables.\n\
                      Both, side by side, when the input has both. A run with --link-community,\n\
                      --shard or --only estimates the one scope it names."
     )]
@@ -305,9 +329,13 @@ pub struct SrtLrActivityArgs {
         hide = true,
         help = "Fewest receivers of a link community or cell-type stratum to fit it",
         long_help = "Fewest receivers of a link community (cells with at least one link\n\
-                     in it) to fit it: --link-community refuses a smaller one with a\n\
-                     message, a stratified run leaves it out. Each receiver\n\
-                     is a row of the fits, which need exposed and unexposed receivers both."
+                     in it) or cell-type stratum to fit it: --link-community refuses a\n\
+                     smaller one with a message, a stratified run leaves it out. Each\n\
+                     receiver is a row of the fits, which need exposed and unexposed\n\
+                     receivers both. A stratum keeps the tissue's confounder columns\n\
+                     (about 160 at the defaults) and its ridge penalty, which is absolute,\n\
+                     not scaled by the rows: near this many receivers the nuisance fits\n\
+                     have about as many columns as training rows and are noisy."
     )]
     pub min_receivers: usize,
 
@@ -341,19 +369,25 @@ pub struct SrtLrActivityArgs {
         help = "Also estimate every pair under K permutation draws of its ligand (a null table)",
         long_help = "Also estimate every pair (contact-effect) again under K draws of its\n\
                      ligand shuffled within each identity bin x spatial tile, and write\n\
-                     each draw's estimates (the outcome regression, the headline, and the\n\
-                     doubly robust) to {table}.null.parquet beside the table, recorded in\n\
-                     the manifest as outputs.lra.null. A comparison for the reader, not\n\
-                     a verdict: lra reads nothing from it. Each draw costs about one\n\
-                     more run. Off (0) by default."
+                     each draw's two estimates to {table}.null.parquet beside the table,\n\
+                     recorded in the manifest as outputs.lra.null: one row per pair,\n\
+                     section, draw and estimator, `estimator` dr (the doubly robust\n\
+                     effect, the table's effect_dr) or outcome (the outcome regression,\n\
+                     its effect_outcome), each with estimate, se, df and p as the table\n\
+                     has them. A comparison for the reader, not a verdict: lra reads\n\
+                     nothing from it. Each draw costs about one more run's fits; the\n\
+                     field methods, marginal_cor, the sensitivity fits and the\n\
+                     threshold-response curve are not read on a draw. Off (0)\n\
+                     by default."
     )]
     pub null_permutations: u32,
 
-    // * Co-expression methods
+    // * The link-community co-expression methods (--method coexpression-test,
+    // coexpression-scores)
     #[arg(
         long,
         default_value_t = 1000,
-        help_heading = "Co-expression methods",
+        help_heading = "Link-community co-expression methods",
         help = "Sample permutations for the null (coexpression-test)"
     )]
     pub n_permutations: usize,
@@ -361,7 +395,7 @@ pub struct SrtLrActivityArgs {
     #[arg(
         long,
         default_value_t = 50.0,
-        help_heading = "Co-expression methods",
+        help_heading = "Link-community co-expression methods",
         help = "Minimum total count of a ligand or receptor gene for its pair to be scored"
     )]
     pub min_gene_count: f32,
@@ -371,9 +405,9 @@ pub struct SrtLrActivityArgs {
 /// `--region-jackknife`).
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum RegionJackknife {
-    /// Each replicate refits the nuisance models without its tile
+    /// Region rows also refit the nuisance models without each tile
     Refit,
-    /// The tile leaves the average only; the nuisance fits are the full ones
+    /// No full refit: the estimator jackknife alone, the nuisance fits' coefficients moved by each tile's influence
     #[default]
     NoRefit,
 }
@@ -430,9 +464,14 @@ pub struct LraSimulateArgs {
         value_name = "REGION",
         help = "Plant the effect only on receivers in this --region label",
         long_help = "Plant every scenario's effect only on receivers in this region (a\n\
-                     label of the --region table), and read the estimate, its truth and\n\
-                     its p on that region's row as well as the pooled one. The\n\
-                     hidden confounders still act everywhere. Needs --region."
+                     label of the --region table), and read the run on that region's row\n\
+                     as well as the pooled one: its line in\n\
+                     {out}.lra-simulate.by-stratum.parquet (section region:<name>) holds\n\
+                     every method lra reports on a region's row, with the region's\n\
+                     truths; the region_* columns of {out}.lra-simulate.parquet repeat\n\
+                     its truths, lra's effect on it and its contrast with the rest, and\n\
+                     their jackknife ratios. The hidden\n\
+                     confounders still act everywhere. Needs --region."
     )]
     pub plant_region: Option<Box<str>>,
 
@@ -469,7 +508,10 @@ pub struct LraSimulateArgs {
                      causal for a run when the effect was planted in it, at least one of its\n\
                      competent receivers truly responds (reached_share > 0), and the effect\n\
                      is identifiable there: its truth, the effect contrasted between the arms\n\
-                     the estimator sees, is defined and nonzero."
+                     the estimator sees, is defined, nonzero and of the planted sign (heavy\n\
+                     misclassification can flip it); a planted, reached group failing this\n\
+                     reads as reached. A run with no effect drawn reaches no group: each\n\
+                     reads as untouched."
     )]
     pub causal_link_communities: Option<u32>,
 
@@ -530,7 +572,10 @@ pub struct LraSimulateArgs {
                      causal for a run when the effect was planted in it, at least one of its\n\
                      competent receivers truly responds (reached_share > 0), and the effect\n\
                      is identifiable there: its truth, the effect contrasted between the arms\n\
-                     the estimator sees, is defined and nonzero."
+                     the estimator sees, is defined, nonzero and of the planted sign (heavy\n\
+                     misclassification can flip it); a planted, reached group failing this\n\
+                     reads as reached. A run with no effect drawn reaches no group: each\n\
+                     reads as untouched."
     )]
     pub causal_cell_types: Option<u32>,
 

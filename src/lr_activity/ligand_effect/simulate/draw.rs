@@ -4,7 +4,7 @@ use super::calibrate::{marker_bins, n_bins, receivers_by_bin, Producers, SimBase
 use super::communities::{group_signs, SimCellTypes, SimCommunities};
 use super::fields::{confounding, field_sha256, SimShared};
 use super::reference_data::{CountDistributions, ReferenceProgramGenes};
-use super::row::{RegionRead, SimRow, StratumKey, StratumRead};
+use super::row::{SimRow, StratumKey, StratumRead};
 use super::scenario::{Scenario, MAX_EFFECT_COEF};
 use crate::lr_activity::ligand_effect::averaging::abf_weights;
 use crate::lr_activity::ligand_effect::contacts::Contacts;
@@ -14,14 +14,14 @@ use crate::lr_activity::ligand_effect::dose::{
 use crate::lr_activity::ligand_effect::effects::{ScopeEffects, Sensitivity};
 use crate::lr_activity::ligand_effect::estimate::{stratum_row, PairData};
 use crate::lr_activity::ligand_effect::fits::Rows;
-use crate::lr_activity::ligand_effect::jackknife::{jackknife, scope_tiles, Jackknife, PairFit};
+use crate::lr_activity::ligand_effect::jackknife::{
+    over_thresholds_jackknifed, Jackknife, PairFit,
+};
 use crate::lr_activity::ligand_effect::options::EffectOpts;
 use crate::lr_activity::ligand_effect::response::{expected_bleed, Response};
 use crate::lr_activity::ligand_effect::rows::EffectRow;
-use crate::lr_activity::ligand_effect::thresholds::{
-    over_thresholds, thresholds, ThresholdAverage,
-};
-use crate::lr_activity::ligand_effect::tissue::{CommunityView, Tissue};
+use crate::lr_activity::ligand_effect::thresholds::{pair_exposure, thresholds, ThresholdAverage};
+use crate::lr_activity::ligand_effect::tissue::{CommunityView, Scope, Tissue, ALL_SECTIONS};
 use legume_numeric::matrix::rand_util::mix_seed;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
@@ -276,18 +276,22 @@ struct EffectTerm {
     inside: Option<usize>,
 }
 
-fn latent_exposure(run: &Run<'_>, rate: &[f64]) -> LatentExposure {
+/// The planted exposure from the true ligand `rate`: each term's threshold
+/// rule read over the doses of the competent receivers (`comp`) among those
+/// it reaches, as the estimator reads its own threshold over the competent
+/// receivers its arms count
+/// ([`crate::lr_activity::ligand_effect::thresholds::pair_exposure`]).
+fn latent_exposure(run: &Run<'_>, rate: &[f64], comp: &[bool]) -> LatentExposure {
     let tissue = run.tissue;
     let n = tissue.n();
     // under causal link communities, each one's dose through its carrying
-    // links, its threshold rule read over its receivers' doses, as the
-    // estimator reads it over the receivers it fits
+    // links, its threshold rule read over its competent receivers' doses
     let doses: Vec<(&Contacts, Option<usize>)> = match &run.planted {
         Planted::LinkCommunities { c, causal } => causal
             .iter()
             .map(|&k| (&c.communities[k].carrying, Some(k)))
             .collect(),
-        Planted::CellTypes { .. } => return cell_type_exposure(run, rate),
+        Planted::CellTypes { .. } => return cell_type_exposure(run, rate, comp),
         _ => vec![(&tissue.contacts, None)],
     };
     let mut t = vec![false; n];
@@ -295,8 +299,13 @@ fn latent_exposure(run: &Run<'_>, rate: &[f64]) -> LatentExposure {
         .into_iter()
         .map(|(contacts, inside)| {
             let dose = contacts.sum(rate);
-            let rows = inside.map(|k| run.planted.receivers_of(k));
-            let tau = choose_threshold(&receiver_doses(&dose, rows), run.opts);
+            let rows: Vec<bool> = match inside {
+                Some(k) => (run.planted.receivers_of(k).iter().zip(comp))
+                    .map(|(&r, &c)| r && c)
+                    .collect(),
+                None => comp.to_vec(),
+            };
+            let tau = choose_threshold(&receiver_doses(&dose, Some(&rows)), run.opts);
             let exposed_here = exposed(&dose, tau);
             let share = dose_share(run.scen, &dose);
             let x = (0..n)
@@ -312,17 +321,17 @@ fn latent_exposure(run: &Run<'_>, rate: &[f64]) -> LatentExposure {
 }
 
 /// [`latent_exposure`] under causal cell types: one dose through every
-/// contact, its threshold read over every receiver as the pooled fit reads
-/// it, and one term per causal type, the dose's reach on its receivers
-/// alone.
-fn cell_type_exposure(run: &Run<'_>, rate: &[f64]) -> LatentExposure {
+/// contact, its threshold read over every competent receiver (`comp`) as
+/// the pooled fit reads it, and one term per causal type, the dose's reach
+/// on its receivers alone.
+fn cell_type_exposure(run: &Run<'_>, rate: &[f64], comp: &[bool]) -> LatentExposure {
     let Planted::CellTypes { c, causal } = &run.planted else {
         unreachable!("called under causal cell types")
     };
     let dose = run.tissue.contacts.sum(rate);
     let t = exposed(
         &dose,
-        choose_threshold(&receiver_doses(&dose, None), run.opts),
+        choose_threshold(&receiver_doses(&dose, Some(comp)), run.opts),
     );
     let share = dose_share(run.scen, &dose);
     let terms = causal
@@ -577,10 +586,12 @@ pub fn simulate(
         )?
         .into(),
     };
-    let region_rows = scen
+    // the planted region's line label and rows
+    let region_scope = scen
         .region
-        .map(|code| tissue.region_rows(code))
+        .map(|code| tissue.region_scope(code))
         .transpose()?;
+    let region_rows = region_scope.map(|(_, rows)| rows);
     let effect = scen.effect_pve > 0.0;
     // the groups the effect is planted in; the others are only read
     let planting = (
@@ -633,11 +644,23 @@ pub fn simulate(
     // The ligand and the program draw from this one stream, ligand first.
     let mut rng = SmallRng::seed_from_u64(mix_seed(seed, 2));
     let ligand = draw_ligand(&run, shared, &mut rng);
-    let latent = latent_exposure(&run, &ligand.rate);
-    // what the estimator sees: its own exposure rule on the detected counts
-    let exposure = &Exposure::build(tissue, &ligand.counts, run.opts);
     let receivers = who_responds(&run, &ligand, run.base.competent);
     let comp = &receivers.comp;
+    let latent = latent_exposure(&run, &ligand.rate, comp);
+    // The pooled scope, and the planted region's when there is one.
+    let scope_rows: Vec<Vec<u32>> = std::iter::once(tissue.scope_rows[0].as_slice())
+        .chain(region_rows)
+        .map(<[u32]>::to_vec)
+        .collect();
+    let rows = Rows {
+        scope_rows: &scope_rows,
+        ..Rows::cells(tissue)
+    };
+    // what the estimator sees: its own exposure rule on the detected counts,
+    // its own threshold read over the competent receivers its arms count
+    let ligand_exposure = Exposure::build(tissue, &ligand.counts, run.opts);
+    let exposure: &Exposure =
+        &pair_exposure(rows, &ligand_exposure, std::slice::from_ref(comp), run.opts);
 
     let beta = log_rate_coef(scen.response_field_pve * run.log_mean_variance);
     let lifts = sign_lifts(&run.f, beta, &ligand.marker, bin);
@@ -658,33 +681,13 @@ pub fn simulate(
 
     let response = Response::new(tissue, y_seen, &bleed);
 
-    // The pooled scope, and the planted region's when there is one.
-    let scope_rows: Vec<Vec<u32>> = std::iter::once(tissue.scope_rows[0].as_slice())
-        .chain(region_rows)
-        .map(<[u32]>::to_vec)
-        .collect();
-    let rows = Rows {
-        scope_rows: &scope_rows,
-        ..Rows::cells(tissue)
-    };
     let fit = PairFit {
         ex: exposure,
         responses: std::slice::from_ref(&response),
         levels: std::slice::from_ref(comp),
         opts,
     };
-    let mut avg = read_rows(tissue, rows, &fit)?;
-    // The planted region's row is jackknifed in every run, as `lra` jackknifes
-    // every region row: the benchmark measures the widened row.
-    let jack = match region_rows {
-        Some(_) => {
-            let j = jackknife(rows, tissue, &scope_rows[1], &fit)?;
-            j.widen(&mut avg.scopes[1]);
-            j
-        }
-        None => Jackknife::NONE,
-    };
-    let e = avg.scopes[0];
+    let (avg, records) = read_rows(tissue, rows, &fit)?;
     let outcomes = Outcomes {
         y1: &y1,
         y0: &y0,
@@ -692,27 +695,14 @@ pub fn simulate(
         dose: &exposure.dose,
     };
     let (truth, truth_exposed) = effect_truths(&outcomes, comp, &avg, opts, 0);
-    // the planted region's row, when the effect was planted in one
-    let region = match &run.planted {
-        Planted::Region(inside) => Some(inside),
-        _ => None,
-    }
-    .map(|inside| {
-        let comp_in: Vec<bool> = (0..n).map(|i| comp[i] && inside[i]).collect();
-        let (truth, truth_exposed) = effect_truths(&outcomes, &comp_in, &avg, opts, 1);
-        RegionRead {
-            truth,
-            truth_exposed,
-            estimate: avg.scopes[1].competent,
-            versus_rest: avg.scopes[1].versus_rest,
-            jackknife: jack,
-        }
-    });
+    // Who truly responds to the drawn effect: the exposed responders, none
+    // in a null run (no effect drawn), whatever the planting reaches, as the
+    // group plantings draw no causal group without an effect.
+    let affected: Vec<bool> = (0..n)
+        .map(|i| effect && latent.t[i] && receivers.responds[i])
+        .collect();
     // every link community and receiver cell type, each fitted on its own
     // as stratified `lra` fits it, whichever the effect was planted in
-    let affected: Vec<bool> = (0..n)
-        .map(|i| latent.t[i] && receivers.responds[i])
-        .collect();
     let (link_communities, cell_types) = GroupReads {
         run: &run,
         counts: &ligand.counts,
@@ -727,7 +717,7 @@ pub fn simulate(
     // with its truths. A planted pair's sign is its truth's (the groups
     // planted in may differ in sign, --effect-sign-mix); a null pair (no
     // effect drawn) has none.
-    let sign = match run.scen.effect_pve > 0.0 {
+    let sign = match effect {
         true if truth.is_finite() && truth != 0.0 => truth.signum(),
         true => 1.0,
         false => 0.0,
@@ -740,13 +730,39 @@ pub fn simulate(
         reached_share: reached_share(comp, &affected),
         row: run_row(
             &run,
-            (None, &tissue.scope_rows[0]),
+            ((ALL_SECTIONS, Scope::All), None, &tissue.scope_rows[0]),
             &ligand.counts,
             exposure,
             &response,
             comp,
-            e,
+            (avg.scopes[0], records[0]),
         ),
+    };
+    // The planted region as a stratum: its row of the pooled fit, as `lra
+    // --region` writes a region's row, with the region's truths; its sign the
+    // region's one term's (+1) for a planted pair, none for a null pair.
+    let planted_region = match (&run.planted, scen.region, region_scope) {
+        (Planted::Region(inside), Some(code), Some((label, rows_in_region))) => {
+            let comp_in: Vec<bool> = (0..n).map(|i| comp[i] && inside[i]).collect();
+            let (truth, truth_exposed) = effect_truths(&outcomes, &comp_in, &avg, opts, 1);
+            Some(StratumRead {
+                stratum: StratumKey::PlantedRegion(code),
+                sign: if effect { run.signs[0] } else { 0.0 },
+                truth,
+                truth_exposed,
+                reached_share: reached_share(&comp_in, &affected),
+                row: run_row(
+                    &run,
+                    ((label, Scope::Region(code)), None, rows_in_region),
+                    &ligand.counts,
+                    exposure,
+                    &response,
+                    comp,
+                    (avg.scopes[1], records[1]),
+                ),
+            })
+        }
+        _ => None,
     };
     Ok(SimRow {
         ligand: base.ligand.into(),
@@ -754,15 +770,15 @@ pub fn simulate(
         scenario: *scen,
         misclassified,
         seconds: start.elapsed().as_secs_f64(),
-        region,
         strata: std::iter::once(whole)
+            .chain(planted_region)
             .chain(link_communities)
             .chain(cell_types)
             .collect(),
         causal_link_communities: match &run.planted {
             Planted::LinkCommunities { c, causal } => causal
                 .iter()
-                .map(|&k| c.communities[k].view.community.link_community)
+                .filter_map(|&k| c.communities[k].link_community())
                 .collect(),
             _ => Vec::new(),
         },

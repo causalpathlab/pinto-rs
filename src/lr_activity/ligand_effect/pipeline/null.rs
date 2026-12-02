@@ -2,10 +2,15 @@
 //! draws of its ligand ([`super::super::null_draws`]). A draw is estimated as
 //! the real run is ([`super::estimate_in_chunks`]): each ligand's
 //! propensities on its draw's counts fitted with the other ligands', then
-//! its pairs. A draw runs none of the sensitivity fits: it reports the
-//! headline and the outcome regression alone, which they leave as they are.
+//! its pairs, lra's estimators each with its delete-one-tile jackknife SE.
+//! A draw's lines carry lra's estimators alone
+//! ([`LinesFor::NullDraw`]): the null table holds the doubly robust effect
+//! and the outcome regression ([`super::super::null_draws::NULL_ESTIMATORS`]),
+//! which the sensitivity fits, the field methods, `marginal_cor` and the
+//! threshold–response curve leave as they are, so none of those is read on
+//! a draw.
 
-use super::super::effects::Sensitivity;
+use super::super::estimate::LinesFor;
 use super::super::null_draws::{draw_seed, null_rows, permuted_within_strata, NullRow};
 use super::{estimate_in_chunks, ligand_groups, Prepared, Progress};
 
@@ -27,7 +32,7 @@ pub(super) fn estimate_null_draws(
             let seed_of_draw = draw_seed(seed, &first.ligand, draw);
             permuted_within_strata(&prep.tissue, &prep.ligand_counts(first), seed_of_draw)
         };
-        for (k, effect) in estimate_in_chunks(prep, &groups, permuted, Sensitivity::NONE, &pb)? {
+        for (k, effect) in estimate_in_chunks(prep, &groups, permuted, LinesFor::NullDraw, &pb)? {
             rows[k].extend(null_rows(&effect, draw));
         }
     }

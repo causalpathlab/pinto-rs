@@ -237,6 +237,32 @@ fn cell_type_confounding_is_removed_by_the_identity_step() {
     }
 }
 
+/// A section line's jackknife deletes the tiles of its own section, while
+/// its contrast with the rest deletes every tile of the tissue, the rest's
+/// too: its df counts more clusters than the section holds.
+#[test]
+fn the_contrast_with_the_rest_deletes_every_tile_of_the_tissue() {
+    use crate::lr_activity::ligand_effect::fits::Rows;
+    use crate::lr_activity::ligand_effect::jackknife::scope_tiles;
+    let w = world(7);
+    let tiles = scope_tiles(&w.tissue, Rows::cells(&w.tissue));
+    assert_eq!(tiles.len(), 3, "pooled plus two sections");
+    let mut both: Vec<u32> = [tiles[1].clone(), tiles[2].clone()].concat();
+    both.sort_unstable();
+    assert_eq!(tiles[0], both, "the pooled list is every tile, once");
+    let rows = pooled_effects(&w);
+    for k in 1..3 {
+        let (line, own) = (&rows[k], tiles[k].len());
+        assert_eq!(line.jackknife.replicates, own);
+        let v = line.effects.versus_rest;
+        assert!(
+            v.se.is_finite() && v.df > (own - 1) as f64,
+            "section {k}: vs-rest df {} over {own} own tiles",
+            v.df
+        );
+    }
+}
+
 /// Two sections on the same coordinates (each slide has its own frame), with
 /// opposite smooth fields that raise both the ligand and the response; the
 /// ligand does nothing.

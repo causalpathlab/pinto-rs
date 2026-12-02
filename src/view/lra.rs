@@ -52,7 +52,8 @@ const DRAWN_KEPT: usize = 3;
 /// How the pair list is ordered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Sort {
-    /// Headline p, smallest first.
+    /// The p of the estimate the list shows ([`Filter::estimator`]),
+    /// smallest first.
     #[default]
     P,
     /// Largest change first, either sign.
@@ -73,8 +74,8 @@ pub struct Filter {
     /// Genes: each word must be in the ligand's or the receptor's name.
     pub search: String,
     pub sort: Sort,
-    /// The estimate the list shows and sorts by (the headline, the outcome
-    /// regression, unless asked).
+    /// The estimate the list shows and sorts by: the reader's choice,
+    /// [`Estimator::default`] (the outcome regression) until one is made.
     pub estimator: Estimator,
 }
 
@@ -922,7 +923,7 @@ impl LraView {
 
 /// The exposure threshold a pair's potential outcomes are drawn at: the one
 /// lra's average over thresholds leans on most (`tau_top`), else the
-/// headline's.
+/// pair's own (`exposure_threshold`).
 fn outcome_threshold(row: &PairRow) -> f64 {
     if row.tau_top.is_finite() {
         row.tau_top

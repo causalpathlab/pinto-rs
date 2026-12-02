@@ -20,7 +20,7 @@ const PROPENSITIES_KEPT: usize = 1 + super::tissue::STEP_NAMES.len();
 
 /// Propensities a ligand's share keeps ([`super::fits::LigandShare`]): one
 /// at each threshold of the grid (τ = 0, the curve quantiles and the
-/// headline) and each adjustment step's at the headline, each a
+/// pair's own threshold) and each adjustment step's at the pair's own threshold, each a
 /// receiver-length vector.
 const SHARED_BASES: usize = MAIN_PROPENSITIES + super::tissue::STEP_NAMES.len();
 
@@ -45,6 +45,49 @@ pub(super) fn pair_memory(vectors: usize, tissue: &Tissue) -> usize {
 /// ([`influence_bytes`]), `own` its own columns.
 pub(super) fn ligand_memory(vectors: usize, own: usize, tissue: &Tissue) -> usize {
     held(vectors, SHARED_BASES, tissue) + MAIN_PROPENSITIES * influence_bytes(own, tissue)
+}
+
+/// The most memory the share of a ligand with `pairs` pairs holds from its
+/// fit until its pairs are done: each pair reads the ligand's exposure at
+/// its own threshold and its curve's, over the receivers its arms count, so
+/// each pair may add a full set ([`ligand_memory`]: its propensities, the
+/// main ones' infinitesimal jackknives, and who is exposed at each
+/// threshold, under one receiver-length vector), beside the ligand's `own`
+/// columns.
+pub(super) fn ligand_share_memory(pairs: usize, own: usize, tissue: &Tissue) -> usize {
+    held(own, 0, tissue) + pairs.max(1) * ligand_memory(1, own, tissue)
+}
+
+/// Most ligands whose propensities are fitted in one batched solve: enough
+/// for large matrix products.
+const LIGANDS_TOGETHER: usize = 48;
+
+/// `groups` (each a ligand's pairs) in the chunks fitted together, in
+/// order: at most [`LIGANDS_TOGETHER`] ligands, fewer where half the memory
+/// budget (`budget` the bytes set, if any, [`pair_memory_budget`]) would
+/// not hold their shares, each the most a ligand of its pairs holds until
+/// they are done ([`ligand_share_memory`]); at least one ligand a chunk.
+pub(super) fn ligand_chunks<'g>(
+    groups: &'g [Vec<usize>],
+    tissue: &Tissue,
+    budget: Option<usize>,
+) -> Vec<&'g [Vec<usize>]> {
+    let own = super::fits::ligand_col_count(tissue);
+    let budget = pair_memory_budget(budget) / 2;
+    let mut chunks = Vec::new();
+    let (mut start, mut held) = (0, 0usize);
+    for (k, g) in groups.iter().enumerate() {
+        let bytes = ligand_share_memory(g.len(), own, tissue);
+        if k > start && (k - start == LIGANDS_TOGETHER || held + bytes > budget) {
+            chunks.push(&groups[start..k]);
+            (start, held) = (k, 0);
+        }
+        held += bytes;
+    }
+    if start < groups.len() {
+        chunks.push(&groups[start..]);
+    }
+    chunks
 }
 
 /// One propensity's infinitesimal jackknife

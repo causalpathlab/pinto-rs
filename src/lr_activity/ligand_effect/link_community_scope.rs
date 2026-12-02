@@ -15,8 +15,25 @@
 //!
 //! Confounders, spillover, bleed, niche and competence keep the full contact
 //! graph, so the adjustment is the marginal run's.
+//!
+//! A link community is not a fixed property of the tissue: stage 1 clusters
+//! links by the expression at both of their ends, which can include the
+//! ligand, the receptor and their targets. Membership can then be a
+//! descendant of exposure and of response, and a community's stratum
+//! selects its receivers and its exposure links by it, which is
+//! conditioning on that descendant. Its lines describe the contact effect
+//! among those links, not an unconfounded effect of the ligand on the
+//! tissue's receivers, and a pair whose genes helped define the community
+//! can show an effect within it under the null. The shared confounders
+//! leave the communities out for that reason ([`super::confounders`]).
+//! `pinto lra simulate --causal-link-communities` reads its runs through the
+//! same communities, which checks the fits on those receivers and links;
+//! its communities are the run's, held fixed rather than rebuilt from the
+//! simulated expression, so it does not reproduce that selection.
 
+use super::cell_type_strata::CellTypeStratum;
 use super::contacts::Contacts;
+use super::crossfit::MIN_TILES_PER_FOLD;
 
 /// `--min-receivers`' default: the fewest receivers of a community to fit it.
 pub const MIN_RECEIVERS: usize = 200;
@@ -36,9 +53,9 @@ pub struct LinkCommunityInputs {
     pub min_receivers: usize,
 }
 
-/// Why a link community is not fitted: fewer receivers than
-/// `--min-receivers`, or a cross-fitting fold holding none of them. A
-/// stratified run leaves such a community out; `--link-community` refuses it.
+/// Why a link community or cell-type stratum is not fitted: fewer receivers
+/// than `--min-receivers`, or a cross-fitting fold holding none of them. A
+/// stratified run leaves such a stratum out; `--link-community` refuses it.
 #[derive(Debug)]
 pub struct CommunityNotFitted(pub String);
 
@@ -61,21 +78,42 @@ pub fn fitted_or_left_out<T>(result: anyhow::Result<T>) -> anyhow::Result<Option
     }
 }
 
-/// One link community on the tissue's rows.
+/// What a stratum of the tissue is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StratumKind {
+    /// Link community `K`: its receivers the cells with a community-`K`
+    /// link, their dose through those links.
+    LinkCommunity(i64),
+    /// A cell-type stratum ([`super::cell_type_strata`]): the receiving
+    /// type's cells (touching the sending type, when there is one), their
+    /// dose through their contacts (to the sending type).
+    CellTypes(CellTypeStratum),
+}
+
+/// One stratum on the tissue's rows: a link community or a cell-type
+/// stratum, fitted as `--link-community` fits a community.
 pub struct CommunityScope {
-    pub link_community: i64,
-    /// The community's links between rows: the graph the exposure dose is
+    /// What the stratum is.
+    pub kind: StratumKind,
+    /// How messages name it: `link community K`, or a cell-type stratum's
+    /// `cell types A -> B`.
+    pub name: String,
+    /// The stratum's links between rows: the graph the exposure dose is
     /// summed over.
     pub exposure_contacts: Contacts,
-    /// Whether each row is a receiver of the community.
+    /// Whether each row is a receiver of the stratum.
     pub in_community: Vec<bool>,
-    /// The receivers of the community, ascending rows.
+    /// The receivers of the stratum, ascending rows.
     pub receiver_rows: Vec<u32>,
-    /// A cell-type stratum's (sender, receiver) type codes, the sender
-    /// `None` for any: the type pairs its CellPhoneDB test tests
-    /// ([`super::field_methods`]); `None` for a link community, which tests
-    /// them all.
-    pub sender_receiver_type_pair: Option<(Option<u32>, u32)>,
+    /// Whether some receiver's dose is summed over fewer contacts than it
+    /// has, so the count of its exposure contacts is not the design's
+    /// contact count ([`super::confounders::contact_count_basis`]): true for
+    /// a link community or a sender → receiver type stratum where a receiver
+    /// has a contact outside it, false for a receiving type over every
+    /// sender, whose receivers keep every contact. Only then does the
+    /// exposure carry the stratum's own count
+    /// ([`super::dose::Exposure::stratum_contact_count`]).
+    pub exposure_contact_count_differs: bool,
 }
 
 /// The links of community `link_community`, of `pairs` (each pair's community
@@ -93,13 +131,16 @@ pub fn pairs_of_link_community(
         .collect()
 }
 
-/// The community on the tissue's `number_of_rows` rows (`row_of` each data
-/// column's row, `usize::MAX` for none); an error below `min_receivers`.
+/// The community on the rows of the tissue whose contacts are
+/// `tissue_contacts` (`row_of` each data column's row, `usize::MAX` for
+/// none); an error below `min_receivers` receivers (cells with a link in
+/// it).
 pub fn community_scope(
     inputs: &LinkCommunityInputs,
     row_of: &[usize],
-    number_of_rows: usize,
+    tissue_contacts: &Contacts,
 ) -> anyhow::Result<CommunityScope> {
+    let number_of_rows = tissue_contacts.adj.len();
     let exposure_contacts =
         super::receivers::contacts_between_rows(&inputs.pairs, row_of, number_of_rows);
     let in_community: Vec<bool> = (0..number_of_rows)
@@ -107,43 +148,67 @@ pub fn community_scope(
         .collect();
     let k = inputs.link_community;
     CommunityScope::new(
-        k,
+        (StratumKind::LinkCommunity(k), format!("link community {k}")),
         exposure_contacts,
         in_community,
+        tissue_contacts,
         inputs.min_receivers,
-        |n| format!("link community {k} has {n} receivers (cells with a link in it)"),
     )
 }
 
 impl CommunityScope {
-    /// The scope numbered `id` whose receivers are the rows `in_community`,
-    /// their dose summed over `exposure_contacts`: a link community, or a
-    /// cell-type stratum. [`CommunityNotFitted`] below `min_receivers`
-    /// receivers, said as `has` says the scope has so many.
+    /// The stratum `kind`, named `name` in messages, whose receivers are the
+    /// rows `in_community`, their dose summed over `exposure_contacts`, on
+    /// the tissue whose contacts are `tissue_contacts`.
+    /// [`CommunityNotFitted`] below `min_receivers` receivers.
     pub fn new(
-        id: i64,
+        (kind, name): (StratumKind, String),
         exposure_contacts: Contacts,
         in_community: Vec<bool>,
+        tissue_contacts: &Contacts,
         min_receivers: usize,
-        has: impl FnOnce(usize) -> String,
     ) -> anyhow::Result<Self> {
         let receiver_rows: Vec<u32> = (0..in_community.len() as u32)
             .filter(|&row| in_community[row as usize])
             .collect();
         if receiver_rows.len() < min_receivers {
             return Err(CommunityNotFitted(format!(
-                "{}, fewer than --min-receivers {min_receivers}",
-                has(receiver_rows.len())
+                "{name} has {} receivers, fewer than --min-receivers {min_receivers}",
+                receiver_rows.len()
             ))
             .into());
         }
+        let exposure_contact_count_differs = receiver_rows.iter().any(|&row| {
+            exposure_contacts.degree(row as usize) != tissue_contacts.degree(row as usize)
+        });
         Ok(Self {
-            link_community: id,
+            kind,
+            name,
             exposure_contacts,
             in_community,
             receiver_rows,
-            sender_receiver_type_pair: None,
+            exposure_contact_count_differs,
         })
+    }
+
+    /// A cell-type stratum's (sender, receiver) type codes, the sender
+    /// `None` for any: the type pairs its CellPhoneDB test tests
+    /// ([`super::field_methods`]); `None` for a link community, which tests
+    /// them all.
+    pub fn sender_receiver_type_pair(&self) -> Option<(Option<u32>, u32)> {
+        match self.kind {
+            StratumKind::CellTypes(s) => Some((s.sender, s.receiver)),
+            StratumKind::LinkCommunity(_) => None,
+        }
+    }
+
+    /// A link community's id among the run's link communities; `None` for a
+    /// cell-type stratum.
+    pub fn link_community(&self) -> Option<i64> {
+        match self.kind {
+            StratumKind::LinkCommunity(k) => Some(k),
+            StratumKind::CellTypes(_) => None,
+        }
     }
 }
 
@@ -267,8 +332,12 @@ pub fn link_community_in_name(name: &str) -> Option<i64> {
 }
 
 /// The cross-fitting folds with every row outside `community` left out, so
-/// only its receivers train and are predicted; an error when a fold keeps
-/// none of them.
+/// only its receivers train and are predicted; [`CommunityNotFitted`] when a
+/// fold keeps none of them. The tiles are the tissue's, the same for every
+/// stratum and for `--link-community`, so they are not narrowed again: a
+/// stratum can hold fewer than [`MIN_TILES_PER_FOLD`] tiles in a fold
+/// ([`warn_of_few_tiles`]), its SEs' degrees of freedom counting the tiles
+/// it has.
 pub fn restrict_folds_to_community(
     folds: &super::crossfit::CrossFit,
     community: &CommunityScope,
@@ -277,15 +346,34 @@ pub fn restrict_folds_to_community(
         .filter(|&row| !community.in_community[row])
         .collect();
     let restricted = folds.leaving_out(&outside);
-    if restricted.test.iter().any(|rows| rows.is_empty()) {
+    if restricted.test.iter().any(Vec::is_empty) {
         return Err(CommunityNotFitted(format!(
-            "link community {}: a cross-fitting fold holds none of its {} receivers",
-            community.link_community,
+            "{}: a cross-fitting fold holds none of its {} receivers",
+            community.name,
             community.receiver_rows.len()
         ))
         .into());
     }
     Ok(restricted)
+}
+
+/// A warning, logged, when the stratum `community` fitted on `folds` (its
+/// restricted folds) holds fewer than [`MIN_TILES_PER_FOLD`] tiles in some
+/// fold, the count the whole tissue's tiles are narrowed to give: its
+/// cross-fitting and its tile-clustered SEs and jackknife rest on fewer
+/// tiles than the tissue's. Each of its lines' `_df` follows the tiles that
+/// carry it, so its t reference widens with few.
+pub fn warn_of_few_tiles(folds: &super::crossfit::CrossFit, community: &CommunityScope) {
+    let fewest = folds.fewest_tiles_per_fold();
+    if fewest < MIN_TILES_PER_FOLD {
+        log::warn!(
+            "{}: its {} receivers leave a cross-fitting fold {fewest} of the tissue's tiles, \
+             short of the {MIN_TILES_PER_FOLD} the tissue's tiles are narrowed to give the \
+             whole tissue; its SEs rest on few tiles (each line's _df follows them)",
+            community.name,
+            community.receiver_rows.len()
+        );
+    }
 }
 
 /// `--link-community K`'s community and its links among the run's contacts;
@@ -362,6 +450,28 @@ pub fn recorded_link_community_sizes(from: &str) -> anyhow::Result<Vec<LinkCommu
     let path = run.required_recorded_output(run.meta.link_community(), "link_community.parquet")?;
     let (pairs, communities, _) = crate::util::parquet_io::read_link_community(&path)?;
     Ok(community_sizes(&pairs, &communities))
+}
+
+/// Whether the run `from` (its `.pinto.json` or prefix) records a
+/// link-community table that is there and holds the columns a stratified
+/// `pinto lra` reads ([`crate::lr_activity::input::link_community_of_contacts`]),
+/// which estimates the whole tissue alone without them.
+#[cfg(feature = "view")]
+pub fn has_link_community_table(from: &str) -> bool {
+    use legume_numeric::matrix::parquet::peek_parquet_field_names;
+    let Ok(run) = crate::util::metadata::Run::open(from) else {
+        return false;
+    };
+    let Ok(path) =
+        run.required_recorded_output(run.meta.link_community(), "link_community.parquet")
+    else {
+        return false;
+    };
+    peek_parquet_field_names(&path.to_string_lossy()).is_ok_and(|names| {
+        ["left_cell", "right_cell", "community"]
+            .iter()
+            .all(|c| names.iter().any(|n| &**n == *c))
+    })
 }
 
 /// [`link_community_sizes`] of the communities among `pairs` (each pair's in

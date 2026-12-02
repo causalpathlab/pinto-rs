@@ -6,10 +6,12 @@ mod cell_type_strata;
 mod clusters;
 mod combining;
 mod covariates;
+mod exposure_thresholds;
 mod field_methods;
 mod interface;
 mod link_community;
 mod marginal_run;
+mod memory;
 mod null_draws;
 mod only;
 mod overlap;
@@ -26,7 +28,9 @@ mod reporting;
 mod simulate;
 mod single_scenario;
 mod stratified;
+mod stratum_kind;
 mod targets;
+mod tile_jackknife;
 
 // * Shared helpers
 
@@ -141,6 +145,24 @@ pub(super) fn type_names() -> Vec<Box<str>> {
 }
 
 /// The rows where `mask` holds, ascending.
+/// An estimate `theta` with SE `se` and `df` degrees of freedom, of 100
+/// receivers, 40 exposed.
+pub(super) fn est(
+    theta: f64,
+    se: f64,
+    df: f64,
+) -> crate::lr_activity::ligand_effect::inference::Estimate {
+    crate::lr_activity::ligand_effect::inference::Estimate {
+        theta,
+        se,
+        n: 100,
+        n_treated: 40,
+        mean_h: 0.2,
+        ess: 80.0,
+        df,
+    }
+}
+
 pub(super) fn rows_of(mask: &[bool]) -> Vec<u32> {
     (0..mask.len() as u32)
         .filter(|&i| mask[i as usize])
@@ -168,6 +190,8 @@ fn community_reads(r: &SimRow) -> Vec<&StratumRead> {
 fn code(r: &StratumRead) -> i64 {
     match r.stratum {
         StratumKey::LinkCommunity(k) | StratumKey::CellType(k) => k,
-        StratumKey::Whole => panic!("the whole tissue is no group"),
+        StratumKey::Whole | StratumKey::PlantedRegion(_) => {
+            panic!("the whole tissue and the planted region are no group")
+        }
     }
 }

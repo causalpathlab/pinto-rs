@@ -1,11 +1,11 @@
 //! The pair columns aimed at segmentation bleed and at a fine niche, and the
 //! t reference after Rubin's rules.
 
+use super::est;
 use super::simulate::fixture;
 use crate::lr_activity::ligand_effect::averaging::combine;
 use crate::lr_activity::ligand_effect::contacts::Contacts;
 use crate::lr_activity::ligand_effect::dose::niche_ligand;
-use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::response::program_columns;
 
 // * Bleed
@@ -75,18 +75,6 @@ fn second_neighbours_are_two_steps_away() {
 }
 
 // * Degrees of freedom
-
-fn est(theta: f64, se: f64, df: f64) -> Estimate {
-    Estimate {
-        theta,
-        se,
-        n: 100,
-        n_treated: 40,
-        mean_h: 0.2,
-        ess: 80.0,
-        df,
-    }
-}
 
 /// One draw keeps its df; identical draws lose a little (Barnard–Rubin's
 /// observed-data df); draws that disagree lose more, and never exceed the

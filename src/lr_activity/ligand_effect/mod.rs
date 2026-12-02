@@ -13,34 +13,44 @@
 //! neighbours carry ligand above a threshold, `Y` = the receiver's signed
 //! target program, `C` = the receiver's identity expresses the receptor:
 //!
-//! - `effect_outcome`, the competent effect by the outcome regression,
-//!   **the headline** (what the run summary, `run_lra` and the viewer rank
-//!   and show first): the overlap-weighted `m₁ − m₀` in receptor-competent
-//!   receivers;
-//! - `effect_dr`, the same effect doubly robust (augmented overlap
-//!   weighting), beside it: the controls and contrasts below are its, and
-//!   the average over thresholds weighs each by its evidence;
+//! - `effect_dr`, the competent effect doubly robust (augmented overlap
+//!   weighting), consistent if either the outcome model or the propensity
+//!   is right: the controls and contrasts below are its;
+//! - `effect_outcome`, the same effect by the outcome regression alone, the
+//!   overlap-weighted `m₁ − m₀` in receptor-competent receivers, consistent
+//!   if the outcome model is right;
 //! - `effect_dr_incompetent`, the incompetent effect: the same in incompetent
 //!   receivers (≈ 0 is a negative control);
 //! - `effect_dr_contrast`, the contrast: competent effect − incompetent effect.
 //!   Competence is read from identity bins, so competent and incompetent
 //!   receivers are different cell types by construction and the contrast
-//!   conflates the receptor with cell type; it is no headline, but it says
-//!   whether the effect is specific to receptor-carrying receivers;
-//! - for comparison: the field methods ([`field_methods`]: the
+//!   conflates the receptor with cell type; it says whether the effect is
+//!   specific to receptor-carrying receivers;
+//! - beside them: the field methods ([`field_methods`]: the
 //!   CellPhoneDB/CellChat cell-type test, SpatialDM's bivariate Moran's I,
 //!   the NICHES/COMMOT contact score, the co-expression log odds) on the
-//!   same stratum; `marginal_cor`, the correlation of response and contact ligand; `effect_unadj`, the
-//!   exposed minus unexposed difference in mean response; `effect_ipw`, the
-//!   overlap weights alone, `effect_dr`'s other half. `effect_ipw` and
+//!   same stratum; `marginal_cor`, the correlation of response and contact
+//!   ligand; `effect_unadj`, the exposed minus unexposed difference in mean
+//!   response; `effect_ipw`, the competent effect by overlap weights alone,
+//!   `effect_dr`'s other half, consistent if the propensity is right (the
+//!   Hájek overlap-weighted contrast, the overlap population's effect, not
+//!   inverse-probability weighting despite its name). `effect_ipw` and
 //!   `effect_outcome` carry an SE, df, p and 95% interval. Each is averaged
 //!   over the thresholds by its own evidence, so leans to its own largest z
 //!   and its p is not the t reference's; the negative controls, averaged
 //!   the same way, guard the doubly robust effect alone, and
 //!   `effect_outcome` can target a different contrast when exposure is
 //!   misclassified.
-//!   Every estimator's SE is its no-refit delete-one-tile jackknife
-//!   ([`jackknife::EstimatorJackknife`]).
+//!   Every estimator's SE is its delete-one-tile jackknife
+//!   ([`jackknife::EstimatorJackknife`]): no full refit, the propensity
+//!   and outcome coefficients moved per tile; NaN where a tile deletion
+//!   leaves it undefined, as the warnings say.
+//!
+//! lra reports every estimator side by side, none above another, and the
+//! reader chooses. Where one has to be read first, the run summary,
+//! `run_lra` and the viewer read [`output::Estimator::default`] (the outcome
+//! regression) unless the reader chooses another, and each says which it
+//! reads; the warnings name every estimator they are about.
 //!
 //! **Across pairs** ([`report::report`]): nothing is judged. The causal
 //! statistics (the competent effect, the effect in receptor-negative
@@ -48,10 +58,7 @@
 //! two-sided p: the effect's and the contrast's SE from the tile
 //! jackknife, the receptor-negative effect's the clustered one. Co-expression, a
 //! baseline, also gets Efron's local fdr ([`crate::util::local_fdr`])
-//! within the pooled rows and within each section. When the ligand marks a
-//! cell type, exposure is nearly "has a neighbour of that type" and cannot
-//! be told from neighbour identity: `exposure_eta2` measures how much of the
-//! exposure the dominant neighbour's identity bin explains.
+//! within the pooled rows and within each section.
 //!
 //! "Effect" is a contrast of two stochastic interventions: each receiver's
 //! dose drawn from its own plausible doses above versus below the

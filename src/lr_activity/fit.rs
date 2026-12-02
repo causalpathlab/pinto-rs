@@ -109,15 +109,16 @@ const MIN_EDGES_PER_COMMUNITY: usize = 100;
 const GENE_DELIMITER: char = '_';
 
 /// The flags only `--method contact-effect` takes, refused with a
-/// co-expression method before any data is read.
+/// link-community co-expression method (`--method coexpression-test`,
+/// `coexpression-scores`) before any data is read.
 pub(crate) fn check_method_flags(args: &SrtLrActivityArgs) -> anyhow::Result<()> {
     if args.method == LraMethod::ContactEffect {
         return Ok(());
     }
     anyhow::ensure!(
         args.only.is_empty(),
-        "--only applies to --method contact-effect; the co-expression methods test the \
-         pairs of --lr-pairs"
+        "--only applies to --method contact-effect; --method coexpression-test and \
+         coexpression-scores test the pairs of --lr-pairs"
     );
     anyhow::ensure!(
         args.shard.is_none(),
@@ -125,13 +126,13 @@ pub(crate) fn check_method_flags(args: &SrtLrActivityArgs) -> anyhow::Result<()>
     );
     anyhow::ensure!(
         args.input.region.is_none() && args.input.cell_types.is_none(),
-        "--region and --cell-types apply to --method contact-effect; the co-expression \
-         methods stratify by the run's link communities"
+        "--region and --cell-types apply to --method contact-effect; --method \
+         coexpression-test and coexpression-scores stratify by the run's link communities"
     );
     anyhow::ensure!(
         args.link_community.is_none() && !args.marginal_only,
-        "--link-community and --marginal-only apply to --method contact-effect; the \
-         co-expression methods already report each link community"
+        "--link-community and --marginal-only apply to --method contact-effect; --method \
+         coexpression-test and coexpression-scores already report each link community"
     );
     anyhow::ensure!(
         args.null_permutations == 0,
@@ -204,10 +205,11 @@ pub fn fit_srt_lr_activity(args: &SrtLrActivityArgs) -> anyhow::Result<()> {
     //////////////////////////////////////
     // 2. Parse LR pairs, resolve genes //
     //////////////////////////////////////
-    let lr_pairs_file = args
-        .lr_pairs
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("--lr-pairs is required by the co-expression methods"))?;
+    let lr_pairs_file = args.lr_pairs.as_deref().ok_or_else(|| {
+        anyhow::anyhow!(
+            "--lr-pairs is required by --method coexpression-test and coexpression-scores"
+        )
+    })?;
     info!("Reading LR pairs from {}...", lr_pairs_file);
     let raw_pairs = read_lr_pairs(lr_pairs_file)?;
     let mut resolved_pairs: Vec<(Box<str>, Box<str>, usize, usize)> = Vec::new();
@@ -715,12 +717,11 @@ fn contact_effect(args: &SrtLrActivityArgs, input: &LraInput, out: &str) -> anyh
         link_community_of_pair: link_community_of_pair.as_deref(),
     };
     let by_cell_type = !one_scope(args) && names_cell_types(contacts.cell_type.as_ref());
-    // a full run's by-cell-type table is its own or none: an older run's
-    // never stands beside it
+    // a full run's collected tables are its own or none: an older run's
+    // never stands beside it, also when this one estimates the whole tissue
+    // alone (--marginal-only, or link communities it cannot read)
     if args.link_community.is_none() && args.shard.is_none() && args.only.is_empty() {
-        crate::util::staging::remove_file_if_present(
-            crate::lr_activity::ligand_effect::cell_type_strata::by_cell_type_path(out),
-        )?;
+        crate::lr_activity::ligand_effect::stratified::remove_earlier_collected_tables(out)?;
     }
     if stratify || by_cell_type {
         crate::lr_activity::ligand_effect::stratified::run_strata(&inputs, stratify, by_cell_type)

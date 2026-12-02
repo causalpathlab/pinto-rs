@@ -182,6 +182,20 @@ impl Scenario {
         );
         Ok(())
     }
+
+    /// The scenario of the planted pairs this run is benchmarked beside: a
+    /// single-scenario call's null pair (its effect withheld,
+    /// [`Self::noise_effect_pve`] the planted pairs' effect PVE) gives back
+    /// its call's planted scenario, so planted and null pairs of one call
+    /// read as one scenario; any other scenario (a planted pair's, every
+    /// grid scenario's, a null grid scenario's included) is itself.
+    pub fn planted_pairs_scenario(&self) -> Scenario {
+        Scenario {
+            effect_pve: self.noise_effect_pve.unwrap_or(self.effect_pve),
+            noise_effect_pve: None,
+            ..*self
+        }
+    }
 }
 
 /// A scenario as `lra-simulate --set` names it: each key the

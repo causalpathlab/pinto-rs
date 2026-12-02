@@ -235,24 +235,26 @@ fn pair_propensity(
 }
 
 /// How many own columns a ligand has on `tissue` ([`ligand_cols`]): own
-/// ligand and niche, and over a stratum's own contacts their count, log and
-/// linear.
+/// ligand and niche, and, under a stratum whose exposure contacts' count
+/// differs from the design's, that count, log and linear.
 pub(super) fn ligand_col_count(tissue: &Tissue) -> usize {
     2 + super::confounders::CONTACT_COUNT_COLS
         * usize::from(super::dose::counts_stratum_contacts(
-            tissue,
-            tissue.exposure_contacts(),
+            tissue.community.as_ref(),
         ))
 }
 
 /// A ligand's own propensity columns at `exposure`: own ligand and niche,
-/// and over a stratum's own contacts their count (log and linear, as the
-/// design counts the tissue's), standardized. Being own columns, a
-/// stratum's count enters every adjustment step's propensity, where the
-/// tissue's, a design group after depth, enters the full fit's alone: a
-/// stratum's `section`, `spatial` and `identity` steps adjust for its
-/// contact count, the tissue's do not. What its share's propensities are fitted on
-/// ([`super::ligand_propensities`]), and what a pair reads them with.
+/// and the stratum's contact count where it differs from the design's
+/// ([`Exposure::stratum_contact_count`]: a link community, or a sender →
+/// receiver type stratum; log and linear, as the design counts the
+/// tissue's), standardized. Being own columns, such a count enters every
+/// adjustment step's propensity, where the design's, a group after depth,
+/// enters the full fit's alone: the `section`, `spatial` and `identity`
+/// steps of those strata adjust for their contact count, the tissue's and
+/// a receiving type's over every sender do not. What its share's
+/// propensities are fitted on ([`super::ligand_propensities`]), and what a
+/// pair reads them with.
 pub(super) fn ligand_cols(exposure: &Exposure) -> Vec<Vec<f64>> {
     let mut cols = vec![standardize(&exposure.own), standardize(&exposure.niche)];
     if let Some(basis) = &exposure.stratum_contact_count {

@@ -196,8 +196,15 @@ pub fn lra_long_about() -> String {
          Nothing is judged: each pair's effect, its effect in receptor-negative\n\
          receivers and their contrast are reported with SE, df and p (the effect's\n\
          and the contrast's SE from a tile jackknife, the receptor-negative\n\
-         effect's clustered), and co-expression with its local fdr.\n\
-         `warnings` says why a pair has no estimate.\n\
+         effect's clustered). Every contact-effect table line also carries four\n\
+         field methods on its stratum, none needing an lc run: the cell-type\n\
+         test (CellChat's product score under CellPhoneDB's label permutation),\n\
+         SpatialDM's bivariate Moran's I, the NICHES/COMMOT contact score and the\n\
+         co-expression log odds, each with SE, df (NaN for the first three,\n\
+         tested on their permutation nulls' moments) and p, and the log odds'\n\
+         local fdr (coexpression_lfdr). These are not --method coexpression-test\n\
+         or coexpression-scores, which need an lc run.\n\
+         `warnings` names each estimator without an estimate and why.\n\
          Check what this tissue can detect with `pinto lra simulate`.\n\
          \n\
          Example:\n\

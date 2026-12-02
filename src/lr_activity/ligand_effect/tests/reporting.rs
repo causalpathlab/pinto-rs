@@ -1,11 +1,7 @@
 //! Across pairs: the t and normal references, the p-values and warnings,
-//! co-expression's local fdr over a family of pairs, and the cell-type
-//! identifiability diagnostic on the synthetic grid tissue.
+//! and co-expression's local fdr over a family of pairs.
 
-use super::rows_of;
-use super::simulate::fixture;
 use crate::lr_activity::ligand_effect::averaging::AbfSummary;
-use crate::lr_activity::ligand_effect::dose::eta_squared;
 use crate::lr_activity::ligand_effect::effects::ScopeEffects;
 use crate::lr_activity::ligand_effect::field_methods::{FieldMethodResults, MethodResult};
 use crate::lr_activity::ligand_effect::inference::{
@@ -70,11 +66,20 @@ fn coexpression_at(z: f64) -> MethodResult {
     }
 }
 
-/// A row with a headline z and a co-expression z.
+/// A row of the whole tissue, its pooled line (`all`) or a section's,
+/// with an `effect_dr` z (the other estimators of the competent effect
+/// alike) and a co-expression z.
 fn row(section: &str, ligand: &str, z: f64, zc: f64) -> EffectRow {
+    use crate::lr_activity::ligand_effect::rows::stratum_kind;
+    use crate::lr_activity::ligand_effect::tissue::{Scope, ALL_SECTIONS};
     let nan = Estimate::nan(0, 0);
+    let scope = match section {
+        ALL_SECTIONS => Scope::All,
+        _ => Scope::Section(0),
+    };
     EffectRow {
         section: section.into(),
+        stratum_kind: stratum_kind(None, scope),
         ligand: ligand.into(),
         receptor: "R".into(),
         n_targets: 10,
@@ -87,19 +92,15 @@ fn row(section: &str, ligand: &str, z: f64, zc: f64) -> EffectRow {
         effects: ScopeEffects {
             effect: est(z * 0.05, 0.05),
             competent: est(z * 0.05, 0.05),
-            unadj: nan,
-            ipw: nan,
-            outcome: nan,
+            unadj: est(z * 0.05, 0.05),
+            ipw: est(z * 0.05, 0.05),
+            outcome: est(z * 0.05, 0.05),
             incompetent: est(0.0, 0.05),
             versus_rest: nan,
             steps: [nan; 3],
             nospill: nan,
-            near_determined: 0.0,
             abf: AbfSummary::NONE,
         },
-        exposure_eta2: 0.1,
-        n_competent_bins: 1,
-        n_incompetent_bins: 1,
         curve: Vec::new(),
         field_methods: FieldMethodResults {
             coexpression_log_odds: coexpression_at(zc),
@@ -107,8 +108,6 @@ fn row(section: &str, ligand: &str, z: f64, zc: f64) -> EffectRow {
         },
         jackknife: crate::lr_activity::ligand_effect::jackknife::Jackknife::NONE,
         coexpression_lfdr: f64::NAN,
-        coexpression_lfdr_theoretical_null: f64::NAN,
-        n_pairs_same_ligand: 0,
         warnings: String::new(),
     }
 }
@@ -151,33 +150,116 @@ fn report_gives_p_values_and_says_why_a_pair_has_no_estimate() {
         "{}",
         rows[2].warnings
     );
-    // Ligands are counted within a section.
-    assert_eq!(rows[0].n_pairs_same_ligand, 2);
-    assert_eq!(rows[3].n_pairs_same_ligand, 1);
     // A section too small has no local fdr.
     assert!(rows[3].coexpression_lfdr.is_nan());
     // Far out the null is gone, at its centre it is all there is.
-    assert!(rows[0].coexpression_lfdr < 1e-6 && rows[0].coexpression_lfdr_theoretical_null < 1e-6);
+    assert!(rows[0].coexpression_lfdr < 1e-6);
     // One-sided: a negative co-expression score is null.
     assert_eq!(rows[1].coexpression_lfdr, 1.0);
 }
 
+/// Each warning names the estimators it is about. The guard's refusal of
+/// `effect_dr` leaves `effect_ipw` and `effect_outcome` without an
+/// estimate too, but not `effect_unadj`, which needs no fit; an estimator
+/// that passed the guard and still has none is named alone; the tile
+/// jackknife's lost SEs are named by estimator, `effect_dr` among them.
+#[test]
+fn warnings_name_each_estimator_without_an_estimate() {
+    let nan = Estimate::nan(400, 3);
+    let mut refused = row("all", "L1", f64::NAN, 0.0);
+    refused.effects.unadj = est(0.1, 0.05);
+    refused.effects.competent = nan;
+    let mut without_ipw = row("all", "L2", 3.0, 0.0);
+    without_ipw.effects.ipw = Estimate::nan(400, 150);
+    let mut dr_without_se = row("all", "L3", 3.0, 0.0);
+    dr_without_se.effects.competent.se = f64::NAN;
+    dr_without_se.jackknife.without_se[0] = true;
+    // no usable SE for the unadjusted difference (both arms filled) beside
+    // the guard's refusal of the fitted ones: two reasons, each named
+    let mut unadj_without_se = row("all", "L4", f64::NAN, 0.0);
+    unadj_without_se.effects.competent = nan;
+    unadj_without_se.effects.unadj = Estimate::nan(400, 3);
+    let mut rows = vec![refused, without_ipw, dr_without_se, unadj_without_se];
+    report(&mut rows, INTERNALS.min_arm);
+    assert!(
+        rows[0].warnings.starts_with(
+            "effect_dr, effect_ipw, effect_outcome not estimable: thin arm (3 exposed"
+        ),
+        "{}",
+        rows[0].warnings
+    );
+    assert!(!rows[0].warnings.contains("effect_unadj"));
+    assert!(
+        rows[1]
+            .warnings
+            .starts_with("effect_ipw not estimable: at no exposure threshold"),
+        "{}",
+        rows[1].warnings
+    );
+    assert_eq!(
+        rows[2].warnings,
+        "no standard error for effect_dr: deleting a tile leaves the estimate undefined, so \
+         its tile jackknife (on a region line under --region-jackknife refit, the refitting \
+         one) has none"
+    );
+    let w = &rows[3].warnings;
+    assert!(
+        w.starts_with("effect_dr, effect_ipw, effect_outcome not estimable: thin arm"),
+        "{w}"
+    );
+    assert!(
+        w.contains("; effect_unadj not estimable: at no exposure threshold"),
+        "{w}"
+    );
+}
+
+/// The run summary counts and ranks by the estimator it names, so a line
+/// whose `effect_dr` has no SE but whose `effect_outcome` has an estimate
+/// counts as having one, and its warnings speak of `effect_dr` alone.
+#[test]
+fn the_run_summary_names_the_estimator_it_counts() {
+    use crate::lr_activity::ligand_effect::output::{console_summary, Estimator};
+    let mut dr_without_se = row("all", "L1", 3.0, 0.0);
+    dr_without_se.effects.competent.se = f64::NAN;
+    dr_without_se.jackknife.without_se[0] = true;
+    let mut rows = vec![dr_without_se, row("all", "L2", f64::NAN, 0.0)];
+    report(&mut rows, INTERNALS.min_arm);
+    assert_eq!(Estimator::default().column(), "effect_outcome");
+    let text = console_summary(&rows, "o.lra.parquet", Some("checked"));
+    assert!(
+        text.starts_with("lra: 2 pairs, 1 with an effect_outcome estimate\n"),
+        "{text}"
+    );
+    assert!(text.contains("smallest effect_outcome p: L1-R"), "{text}");
+    assert!(
+        !rows[0].warnings.contains("effect_outcome"),
+        "{}",
+        rows[0].warnings
+    );
+}
+
 /// Spatial autocorrelation moves every co-expression score alike: the null
-/// fitted to the bulk widens with it, the theoretical one does not.
+/// fitted to the bulk widens with it, where `N(0, 1)` would not.
 #[test]
 fn an_inflated_coexpression_family_is_read_against_its_own_null() {
+    use crate::lr_activity::ligand_effect::inference::normal_score_of_upper_p;
+    use crate::util::local_fdr::{two_groups, NormalNull};
     let mut rows = among_nulls(vec![row("all", "L1", 0.0, 4.5)]);
     for r in rows.iter_mut() {
         let z = r.field_methods.coexpression_log_odds.statistic / 0.1;
         r.field_methods.coexpression_log_odds = coexpression_at(1.6 * z);
     }
     report(&mut rows, INTERNALS.min_arm);
+    let z: Vec<f64> = rows
+        .iter()
+        .map(|r| normal_score_of_upper_p(r.field_methods.coexpression_log_odds.p_value))
+        .collect();
+    let theoretical = two_groups(&z, NormalNull::THEORETICAL).lfdr[0];
     let r = &rows[0];
     assert!(
-        r.coexpression_lfdr > r.coexpression_lfdr_theoretical_null,
-        "{} {}",
-        r.coexpression_lfdr,
-        r.coexpression_lfdr_theoretical_null
+        r.coexpression_lfdr > theoretical,
+        "{} {theoretical}",
+        r.coexpression_lfdr
     );
 }
 
@@ -195,35 +277,46 @@ fn the_strongest_coexpression_stays_in_the_local_fdr() {
     assert_eq!(rows[0].coexpression_lfdr, 0.0);
 }
 
-// * Identifiability
+// * One lra run's family in `lra-simulate`'s by-stratum table
 
+/// A single-scenario call's planted and null pairs are one `lra` run: the
+/// null pairs' scenario (effect withheld, the planted pairs' noise) reads
+/// as their planted pairs', so each stratum's family holds both labels;
+/// each replicate is a run of its own, and a grid's null scenario is its
+/// own.
 #[test]
-fn exposure_eta2_tracks_neighbour_identity() {
-    let fx = fixture();
-    let tissue = &fx.tissue;
-    let n = tissue.n();
-    let nb = tissue.neighbour_bin.clone();
-    assert!(nb.iter().all(|&b| b < 2), "every grid cell has contacts");
-    let all = rows_of(&vec![true; n]);
-
-    // Exposure a function of the dominant neighbour's bin.
-    let t: Vec<f64> = nb.iter().map(|&b| (b == 1) as u8 as f64).collect();
-    let e = eta_squared(&nb, &t, &all);
-    assert!((e - 1.0).abs() < 1e-12, "{e}");
-
-    // Exposure independent of it: a hash of the row.
-    let t: Vec<f64> = (0..n)
-        .map(|i| ((i.wrapping_mul(2_654_435_761) >> 7) & 1) as f64)
-        .collect();
-    let e = eta_squared(&nb, &t, &all);
-    assert!(e < 0.01, "{e}");
-
-    // The real fixture's exposure: type-1 neighbours carry the ligand.
-    let a = tissue.contacts.sum(&fx.ligand);
-    let t: Vec<f64> = a.iter().map(|&v| (v > 1.0) as u8 as f64).collect();
-    let e = eta_squared(&nb, &t, &all);
-    assert!(e > 0.5, "ligand marks a cell type: {e}");
-
-    // A constant exposure has no variance to explain.
-    assert!(eta_squared(&nb, &vec![1.0; n], &all).is_nan());
+fn a_call_s_planted_and_null_pairs_are_one_lra_run() {
+    use crate::lr_activity::ligand_effect::output::{lra_run_of, LraRun};
+    use crate::lr_activity::ligand_effect::simulate::{Scenario, SimRow};
+    let planted = Scenario {
+        effect_pve: 0.1,
+        ..Scenario::default()
+    };
+    let null = Scenario {
+        effect_pve: 0.0,
+        noise_effect_pve: Some(0.1),
+        ..planted
+    };
+    for s in [planted, null] {
+        let p = s.planted_pairs_scenario();
+        assert_eq!((p.effect_pve, p.noise_effect_pve), (0.1, None));
+    }
+    let grid_null = Scenario::default().planted_pairs_scenario();
+    assert_eq!(
+        (grid_null.effect_pve, grid_null.noise_effect_pve),
+        (0.0, None)
+    );
+    let run = |scenario: Scenario, rep: usize| SimRow {
+        scenario: Scenario { rep, ..scenario },
+        ..super::regions::planted_run(0)
+    };
+    let runs = |rows: &[SimRow]| -> Vec<LraRun> { rows.iter().map(lra_run_of).collect() };
+    let one_rep = runs(&[run(planted, 0), run(null, 0), run(planted, 0), run(null, 0)]);
+    assert!(one_rep.iter().all(|r| *r == one_rep[0]), "{one_rep:?}");
+    let two_reps = runs(&[run(planted, 0), run(null, 0), run(planted, 1), run(null, 1)]);
+    assert_eq!(two_reps[0], two_reps[1]);
+    assert_eq!(two_reps[2], two_reps[3]);
+    assert_ne!(two_reps[0], two_reps[2]);
+    let grid = runs(&[run(Scenario::default(), 0), run(planted, 0)]);
+    assert_ne!(grid[0], grid[1], "a grid's null scenario is its own run");
 }

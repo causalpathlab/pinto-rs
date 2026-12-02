@@ -294,18 +294,28 @@ fn a_run_is_read_on_the_kind_it_was_not_planted_in_each_in_its_role() {
 }
 
 /// The outcome model's per-type effect modifiers: one indicator per type
-/// but the most common, the reference whose effect is the model's own.
+/// among the fitted receivers but their most common, the reference whose
+/// effect is the model's own.
 #[test]
 fn each_type_but_the_largest_modifies_the_outcome_models_effect() {
     use crate::lr_activity::ligand_effect::tissue::cell_type_modifiers;
-    let m = cell_type_modifiers(&[0, 0, 1, 2, 2, 2]);
+    let every = |n: u32| (0..n).collect::<Vec<u32>>();
+    let m = cell_type_modifiers(&[0, 0, 1, 2, 2, 2], &every(6));
     assert_eq!(
         m,
         [vec![1., 1., 0., 0., 0., 0.], vec![0., 0., 1., 0., 0., 0.]]
     );
     // ties to the smaller code as the reference; one type has none
-    assert_eq!(cell_type_modifiers(&[0, 1]), [vec![0., 1.]]);
-    assert!(cell_type_modifiers(&[3, 3]).is_empty());
+    assert_eq!(cell_type_modifiers(&[0, 1], &every(2)), [vec![0., 1.]]);
+    assert!(cell_type_modifiers(&[3, 3], &every(2)).is_empty());
+    // over some receivers: the reference and the columns are theirs (type 0,
+    // which none of them is, gets no column), each written over every row
+    assert_eq!(
+        cell_type_modifiers(&[0, 0, 0, 1, 2, 2], &[3, 4, 5]),
+        [vec![0., 0., 0., 1., 0., 0.]]
+    );
+    // receivers of one type alone: no modifier, though the tissue has three
+    assert!(cell_type_modifiers(&[0, 1, 2, 1, 1], &[1, 3, 4]).is_empty());
     // a tissue with named types carries them
     let f = fixture_typed(true);
     assert_eq!(f.tissue.type_modifiers.len(), 1);
@@ -330,6 +340,14 @@ fn the_by_stratum_rows_are_regular_lra_rows() {
     super::marginal_run::assert_every_line_has_every_method(
         &path,
         &["link_community", "receiver_type", "section"],
+    );
+    use super::stratum_kind::{assert_every_line_names_its_stratum_kind, kind_set};
+    assert_eq!(
+        assert_every_line_names_its_stratum_kind(
+            &path,
+            &["link_community", "sender_type", "receiver_type", "section"]
+        ),
+        kind_set(&["whole", "receiver_type"])
     );
     let regular = dir
         .path()

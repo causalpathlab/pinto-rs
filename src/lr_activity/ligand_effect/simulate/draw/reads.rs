@@ -4,6 +4,7 @@
 //! potential outcomes.
 
 use super::*;
+use crate::lr_activity::ligand_effect::link_community_scope::StratumKind;
 
 /// `effect` contrasted between the seen arms `t` over the competent receivers,
 /// each arm's mean under `weight`. An empty arm has no contrast.
@@ -23,28 +24,25 @@ pub fn seen_contrast(effect: &[f64], t: &[bool], comp: &[bool], weight: &[f64]) 
 
 /// A pair's estimands over the exposure thresholds on `rows`, as `lra` reads
 /// them: at the curve's thresholds unless one is fixed (no curve read then),
-/// the pooled row's estimators on the tile jackknife.
+/// with every sensitivity fit regular `lra` runs on the pooled scope (the
+/// nested adjustment steps and the no-spill fit, [`Sensitivity::ALL`]),
+/// every scope's estimators on the tile jackknife
+/// ([`over_thresholds_jackknifed`]), every scope after the pooled one a
+/// region row (refitted too under `--region-jackknife refit`, as `lra`
+/// refits every region row: the benchmark measures the row as `lra`
+/// reports it); with each scope's record of it.
 pub(super) fn read_rows(
     tissue: &Tissue,
     rows: Rows<'_>,
     fit: &PairFit<'_>,
-) -> anyhow::Result<ThresholdAverage> {
+) -> anyhow::Result<(ThresholdAverage, Vec<Jackknife>)> {
     let opts = fit.opts;
     let taus = if opts.threshold.is_none() {
-        thresholds(fit.ex, fit.levels, opts)
+        thresholds(rows, fit.ex, fit.levels, opts)
     } else {
         Vec::new()
     };
-    let tiles = scope_tiles(tissue, rows);
-    let jack_rows = Rows {
-        jackknife: Some(&tiles),
-        ..rows
-    };
-    let mut avg = over_thresholds(jack_rows, fit, &taus, Sensitivity::STEPS)?;
-    if let Some(j) = avg.jackknife.first().copied() {
-        j.apply(&mut avg.scopes[0], true);
-    }
-    Ok(avg)
+    over_thresholds_jackknifed(rows, tissue, fit, (&taus, Sensitivity::ALL), |k| k > 0)
 }
 
 /// A run's potential outcomes, true exposure and seen dose, per receiver:
@@ -84,7 +82,7 @@ pub(super) fn effect_truths(
         .iter()
         .map(|p| p[scope])
         .collect();
-    let (weights, _) = abf_weights(&parts, opts.abf_prior_scale);
+    let weights = abf_weights(&parts, opts.abf_prior_scale);
     let truth = if weights.is_empty() {
         f64::NAN
     } else {
@@ -127,24 +125,22 @@ impl GroupReads<'_> {
                 .read(causal)
                 .into_iter()
                 .map(|k| (k, &c.communities[k].view));
-            self.read(views, c.plant.is_some(), StratumKey::LinkCommunity)
+            self.read(views, c.plant.is_some())
         });
         let cell_types = shared.cell_types.map_or_else(Vec::new, |c| {
             let views = c.types.iter().enumerate().map(|(k, t)| (k, &t.view));
-            self.read(views, c.max_causal.is_some(), StratumKey::CellType)
+            self.read(views, c.max_causal.is_some())
         });
         (link_communities, cell_types)
     }
 
     /// The run on each group of `views` (its index among its kind's, and
     /// its view) ([`Self::read_one`]): its sign the planted one when the
-    /// effect was planted in groups of this kind (`plants`), else none; its
-    /// stratum `stratum` of its code.
+    /// effect was planted in groups of this kind (`plants`), else none.
     fn read<'v>(
         &self,
         views: impl Iterator<Item = (usize, &'v CommunityView)>,
         plants: bool,
-        stratum: fn(i64) -> StratumKey,
     ) -> Vec<StratumRead> {
         let run = self.run;
         views
@@ -153,7 +149,7 @@ impl GroupReads<'_> {
                     true => run.planted.sign_of(k, &run.signs),
                     false => 0.0,
                 };
-                self.read_one(view, sign, stratum)
+                self.read_one(view, sign)
             })
             .collect()
     }
@@ -165,70 +161,77 @@ impl GroupReads<'_> {
     /// effect reaches. `sign` is the effect's planted in it, 0 where none
     /// was. A fit that fails is a read without an estimate, as `lra` reports
     /// a pair it cannot fit: the run keeps its other reads.
-    fn read_one(
-        &self,
-        view: &CommunityView,
-        sign: f64,
-        stratum: fn(i64) -> StratumKey,
-    ) -> StratumRead {
+    fn read_one(&self, view: &CommunityView, sign: f64) -> StratumRead {
         let run = self.run;
         let (tissue, opts) = (run.tissue, run.opts);
         let inside = &view.community.in_community;
-        let exposure = self.pooled.through(
-            tissue,
-            (&view.community.exposure_contacts, Some(inside)),
-            self.counts,
-            opts,
-        );
+        let ligand_exposure = self
+            .pooled
+            .through(tissue, &view.community, self.counts, opts);
         let comp: Vec<bool> = self
             .comp
             .iter()
             .zip(inside)
             .map(|(&c, &i)| c && i)
             .collect();
-        let fit = PairFit {
-            ex: &exposure,
-            responses: std::slice::from_ref(self.response),
-            levels: std::slice::from_ref(&comp),
-            opts,
-        };
         let rows = Rows {
             scope_rows: std::slice::from_ref(&view.parts.scope_rows[0]),
             ..view.rows()
         };
-        let group = view.community.link_community;
-        let read = read_rows(tissue, rows, &fit).map(|avg| {
+        let levels = std::slice::from_ref(&comp);
+        let exposure: &Exposure = &pair_exposure(rows, &ligand_exposure, levels, opts);
+        let fit = PairFit {
+            ex: exposure,
+            responses: std::slice::from_ref(self.response),
+            levels,
+            opts,
+        };
+        let read = read_rows(tissue, rows, &fit).map(|(avg, records)| {
             let outcomes = Outcomes {
                 dose: &exposure.dose,
                 ..*self.outcomes
             };
             let (truth, truth_exposed) = effect_truths(&outcomes, &comp, &avg, opts, 0);
-            (truth, truth_exposed, avg.scopes[0])
+            (truth, truth_exposed, (avg.scopes[0], records[0]))
         });
-        let (truth, truth_exposed, effects) = read.unwrap_or_else(|e| {
+        let (truth, truth_exposed, fitted) = read.unwrap_or_else(|e| {
             log::warn!(
-                "{}-{} on group {group} (a link community, or a cell type's code): {e:#}",
+                "{}-{} on {}: {e:#}",
                 run.base.ligand,
-                run.base.receptor
+                run.base.receptor,
+                view.community.name
             );
-            (f64::NAN, f64::NAN, ScopeEffects::none())
+            (f64::NAN, f64::NAN, (ScopeEffects::none(), Jackknife::NONE))
         });
         StratumRead {
-            stratum: stratum(group),
+            stratum: stratum_key(view.community.kind),
             sign,
             truth,
             truth_exposed,
             reached_share: reached_share(&comp, self.affected),
             row: run_row(
                 run,
-                (Some(&view.community), &view.parts.scope_rows[0]),
+                (
+                    (ALL_SECTIONS, Scope::All),
+                    Some(&view.community),
+                    &view.parts.scope_rows[0],
+                ),
                 self.counts,
-                &exposure,
+                exposure,
                 self.response,
                 &comp,
-                effects,
+                fitted,
             ),
         }
+    }
+}
+
+/// The by-stratum row's key of a group: its link community, or its
+/// receiving cell type's code.
+fn stratum_key(kind: StratumKind) -> StratumKey {
+    match kind {
+        StratumKind::LinkCommunity(k) => StratumKey::LinkCommunity(k),
+        StratumKind::CellTypes(s) => StratumKey::CellType(i64::from(s.receiver)),
     }
 }
 
@@ -249,13 +252,16 @@ pub(super) fn reached_share(comp: &[bool], affected: &[bool]) -> f64 {
 
 /// The row regular `lra` writes for `run` on one stratum
 /// ([`stratum_row`]): its pair on the drawn ligand counts `counts` and the
-/// real receptor, read on the stratum `(stratum, inside_rows)` with its
-/// exposure `ex`, the run's `response`, its competent receivers `comp` and
-/// its fitted effects `e`. The program is the run's drawn response, so its
-/// targets are counted from the run's program genes.
+/// real receptor, read on the stratum `(line, stratum, inside_rows)` (the
+/// line's label and scope, the stratum, its receivers) with its exposure
+/// `ex`, the run's `response`, its competent receivers `comp` and its
+/// fitted effects with their tile-jackknife record `fitted`. The program is
+/// the run's drawn response, so its targets are counted from the run's
+/// program genes.
 pub(super) fn run_row(
     run: &Run<'_>,
-    (stratum, inside_rows): (
+    (line, stratum, inside_rows): (
+        (&str, Scope),
         Option<&crate::lr_activity::ligand_effect::link_community_scope::CommunityScope>,
         &[u32],
     ),
@@ -263,7 +269,7 @@ pub(super) fn run_row(
     ex: &Exposure,
     response: &Response,
     comp: &[bool],
-    e: ScopeEffects,
+    fitted: (ScopeEffects, Jackknife),
 ) -> EffectRow {
     let base = run.base;
     let pair = PairData {
@@ -277,12 +283,12 @@ pub(super) fn run_row(
     };
     let row = stratum_row(
         run.tissue,
-        (stratum, inside_rows),
+        (line, stratum, inside_rows),
         &pair,
         ex,
         std::slice::from_ref(response),
         comp,
-        e,
+        fitted,
     );
     EffectRow {
         n_targets: base.target_weights.len(),

@@ -102,6 +102,11 @@ pub fn t_crit_975(df: f64) -> f64 {
     StudentTDistribution::new(df).map_or(f64::NAN, |d| d.two_sided_critical_value(0.05))
 }
 
+/// The share of what an estimate divides by at or above which one tile
+/// holds all of it: summed shares of a single tile land within rounding of
+/// 1, not on it.
+const WHOLE_SHARE: f64 = 1.0 - 1e-9;
+
 /// A tile's first-order shift of an estimate when the tile is deleted: its
 /// sum of the estimate's linearization `ψ_c` over `1 − h_c`, `h_c` the
 /// tile's share of what the estimate divides by (its overlap weight, rows,
@@ -109,37 +114,67 @@ pub fn t_crit_975(df: f64) -> f64 {
 /// deleted, where its `ψ_c`, measured against an estimate it largely made,
 /// is near zero; dividing by `1 − h_c` restores it (CR3: Bell & McCaffrey
 /// 2002, Surv Methodol 28:169; MacKinnon & Webb 2017, J Appl Econom 32:233),
-/// so the variance does not collapse on a few dominant tiles. A share of 1
-/// (one tile alone) leaves the sum as it is; the variance is then NaN.
+/// so the variance does not collapse on a few dominant tiles.
+///
+/// NaN at a share of 1 (to rounding, [`WHOLE_SHARE`]): deleting the one
+/// tile that holds everything the estimate divides by leaves it undefined,
+/// so its shift is too, and so is any variance summed from it
+/// ([`tile_deletion_sd`]). An estimate built from several ratios with their
+/// own denominators (the two arm means of [`super::association::arm_contrast`],
+/// the two sides of [`super::overlap::difference`]) thus has no variance
+/// when any one of them lies in a single tile, as a clustered variance needs
+/// two clusters for each mean it is built from.
 pub fn deletion_shift(sum: f64, share: f64) -> f64 {
-    if share < 1.0 {
+    if share < WHOLE_SHARE {
         sum / (1.0 - share)
     } else {
-        sum
+        f64::NAN
     }
 }
 
 /// The delete-one-tile SD from each tile's shift ([`deletion_shift`]),
 /// `sqrt((C − 1) / C Σ_c d_c²)` as the jackknife has it, and the t
-/// reference's degrees of freedom `C_eff − 1` (NaN below two tiles), `C`
-/// counting the tiles that carry the estimate and `C_eff`
+/// reference's degrees of freedom `C_eff − 1`, `C` counting the tiles that
+/// carry the estimate (a non-zero shift) and `C_eff`
 /// ([`effective_clusters`]) how many of them the variance rests on. With
 /// tiles alike this is the clustered (CR1) SD; it is wider where a few
-/// carry most.
+/// carry most. The df is NaN below two tiles; both are NaN with a NaN shift
+/// (a deletion that leaves the estimate undefined).
 pub fn tile_deletion_sd(shifts: &[f64]) -> (f64, f64) {
+    if shifts.iter().any(|s| !s.is_finite()) {
+        return (f64::NAN, f64::NAN);
+    }
     let used = shifts.iter().filter(|s| **s != 0.0).count();
     let ss: f64 = shifts.iter().map(|s| s * s).sum();
-    let scale = if used > 1 {
-        (used as f64 - 1.0) / used as f64
-    } else {
-        1.0
-    };
-    let df = if used > 1 {
-        effective_clusters(shifts) - 1.0
-    } else {
-        f64::NAN
-    };
-    ((ss * scale).sqrt(), df)
+    if used < 2 {
+        return (ss.sqrt(), f64::NAN);
+    }
+    let scale = (used as f64 - 1.0) / used as f64;
+    ((ss * scale).sqrt(), effective_clusters(shifts) - 1.0)
+}
+
+/// The delete-one-tile SD of an estimate from the shifts `carrying` of the
+/// `C` tiles that hold its rows and the moves `elsewhere` of tiles that
+/// hold none, `sqrt((C − 1)/C Σ_carrying d_c² + Σ_elsewhere m_g²)`, and its
+/// t reference's df, `C_eff − 1` over the carrying tiles alone
+/// ([`effective_clusters`]).
+///
+/// A tile holding none of the estimate's rows still moves it through the
+/// nuisance fits it shares (the propensity's coefficients, the outcome
+/// ridge's): that move is sampling variation and enters the variance as it
+/// is, but the tile is no cluster of the estimate's, so it never enters `C`,
+/// the `(C − 1)/C` scale or the df. Counting it there would let the number
+/// of empty tiles in the scope's sections, not its data, set the df.
+/// Both NaN below two carrying tiles or with a non-finite shift or move.
+pub fn delete_one_tile_sd(carrying: &[f64], elsewhere: &[f64]) -> (f64, f64) {
+    let c = carrying.len();
+    if c < 2 || carrying.iter().chain(elsewhere).any(|d| !d.is_finite()) {
+        return (f64::NAN, f64::NAN);
+    }
+    let squares = |v: &[f64]| v.iter().map(|d| d * d).sum::<f64>();
+    let scale = (c as f64 - 1.0) / c as f64;
+    let se = (scale * squares(carrying) + squares(elsewhere)).sqrt();
+    (se, effective_clusters(carrying) - 1.0)
 }
 
 /// How many of the clusters carrying `sums` the clustered variance rests
@@ -177,16 +212,29 @@ pub fn usable(e: &Estimate) -> bool {
     e.theta.is_finite() && e.se.is_finite() && e.df > 0.0
 }
 
-/// The jackknife SE of replicates `v`, `sqrt((G − 1)/G Σ (v_g − v̄)²)`, and
-/// its t reference's df, `G_eff − 1`, `G_eff` counting the replicates the
-/// variance rests on as [`effective_clusters`] counts clusters; NaN with a
-/// non-finite replicate or fewer than two.
-pub fn jackknife_sd(v: &[f64]) -> (f64, f64) {
-    let se = crate::util::common::jackknife_se(v);
-    if !se.is_finite() {
+/// The delete-one-tile jackknife SD of an estimate `full` from its
+/// replicates `replicates` (the estimate with each tile deleted, the
+/// nuisance fits' moves included), `carrying` saying which of those tiles
+/// hold the estimate's rows: [`delete_one_tile_sd`] of the replicates'
+/// shifts from the full estimate, `θ̂₍₋g₎ − θ̂`.
+///
+/// The shifts are taken from the full estimate, not centred on the
+/// replicates' mean, in the same form as [`tile_deletion_sd`]: a tile
+/// holding none of the estimate's rows then shifts it by its nuisance move
+/// alone, near zero, not by the centring's share of the others' shifts.
+/// NaN with a non-finite replicate (a deletion that leaves the
+/// estimate undefined) or fewer than two carrying tiles.
+pub fn jackknife_sd(replicates: &[f64], full: f64, carrying: &[bool]) -> (f64, f64) {
+    if replicates.len() != carrying.len() || !full.is_finite() {
         return (f64::NAN, f64::NAN);
     }
-    let mean = v.iter().sum::<f64>() / v.len() as f64;
-    let dev: Vec<f64> = v.iter().map(|x| x - mean).collect();
-    (se, effective_clusters(&dev) - 1.0)
+    let (mut inside, mut elsewhere) = (Vec::new(), Vec::new());
+    for (&v, &holds) in replicates.iter().zip(carrying) {
+        if holds {
+            inside.push(v - full);
+        } else {
+            elsewhere.push(v - full);
+        }
+    }
+    delete_one_tile_sd(&inside, &elsewhere)
 }

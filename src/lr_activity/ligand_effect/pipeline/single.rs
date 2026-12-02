@@ -308,7 +308,7 @@ pub fn run_simulate_one(
         "link_communities": communities.as_ref().map(|c| {
             c.communities
                 .iter()
-                .map(|k| k.view.community.link_community)
+                .filter_map(simulate::SimCommunity::link_community)
                 .collect::<Vec<i64>>()
         }),
         "plant_cell_types": super::planted_groups(a)["plant_cell_types"],

@@ -4,7 +4,26 @@ use nalgebra::DMatrix;
 use std::sync::Arc;
 
 /// Ridge penalty on the standardized confounders; the intercept is free.
+/// It is absolute: added as is to a Gram summed over each fold's training
+/// rows, not scaled by their number. Its shrinkage relative to the data
+/// therefore falls as the training rows grow: negligible for the whole
+/// tissue, and still small for a stratum of a few hundred receivers, where
+/// the design's columns (about 160 at the defaults on one to four sections,
+/// more with cell types, regions or more sections,
+/// [`super::confounders::freq_per_section`]) can approach or pass the
+/// training rows. There the propensity can come near separation and the
+/// outcome model near interpolation, so a stratum's estimates are noisier
+/// than the tissue's by more than its receivers alone would make them.
 pub const DEFAULT_RIDGE: f64 = 1.0;
+
+/// The fewest tiles a cross-fitting fold of the whole tissue holds: the
+/// tissue narrows its tiles until every fold has this many
+/// ([`super::tissue::Tissue::build`]), so the tile-clustered SEs and the
+/// delete-one-tile jackknife rest on enough clusters. A link community or
+/// cell-type stratum keeps the tissue's tiles and can hold fewer in a fold;
+/// it is fitted all the same and said so
+/// ([`super::link_community_scope::warn_of_few_tiles`]).
+pub const MIN_TILES_PER_FOLD: usize = 8;
 
 /// The fold of a row left out of every fold, training and held out alike:
 /// a jackknife replicate's deleted tile ([`CrossFit::leaving_out`]).
@@ -53,6 +72,21 @@ impl CrossFit {
         self.n_clusters
     }
 
+    /// The fewest distinct tiles (clusters) among the held-out rows of any
+    /// fold; rows left out of every fold count in none.
+    pub fn fewest_tiles_per_fold(&self) -> usize {
+        self.test
+            .iter()
+            .map(|rows| {
+                let mut tiles: Vec<u32> = rows.iter().map(|&i| self.cluster[i]).collect();
+                tiles.sort_unstable();
+                tiles.dedup();
+                tiles.len()
+            })
+            .min()
+            .unwrap_or(0)
+    }
+
     /// The same folds and clusters with the rows `out` in none of them:
     /// neither trained on nor predicted.
     pub fn leaving_out(&self, out: &[usize]) -> Self {
@@ -66,8 +100,12 @@ impl CrossFit {
 
 /// The confounder matrix with one Gram matrix per held-out fold.
 ///
-/// Column 0 is the intercept; every other column is standardized, so one
-/// ridge penalty means the same thing for every confounder.
+/// Column 0 is the intercept; every other column is standardized over every
+/// row of the tissue, so one ridge penalty means the same thing for every
+/// confounder there. A stratum keeps the tissue's standardization
+/// ([`Design::with_folds`]): a column nearly constant among its receivers
+/// (a cell-type indicator within one type) carries little of its spread
+/// there, and the one penalty is not rescaled to it.
 pub struct Design {
     /// Rows are receivers, column-major `n × p`, stored in f32 to halve the
     /// largest allocation of the run; every sum over it is taken in f64.

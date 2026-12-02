@@ -996,14 +996,14 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
              shard I of the pairs to {out}.lra.shard-I-of-N.cbor (no table, nothing in the \
              manifest), each shard its own job, then run_lra_merge writes the tables; with cluster_shards N, \
              nothing runs: it writes a legume benchmark spec of N shards and their merge for \
-             legume-mcp to run on a cluster. The \
-             co-expression methods \
-             need an lc run and lr_pairs. Runs as a background job unless asked (tens of minutes \
-             on a large whole tissue; job_status shows how many pairs are done); the reply when done holds how many pairs have an \
-             estimate, those with the smallest p (percent change with its 95% CI, p) and the files. Called again with the \
-             same run and out once done, it reads the tables instead of running; a call asking \
-             for other options than those the manifest records for them is refused. Never \
-             written over.",
+             legume-mcp to run on a cluster. method coexpression-test and coexpression-scores need an lc run \
+             and lr_pairs; contact-effect's field methods (co-expression log odds among them) need neither. Runs \
+             as a background job unless asked (tens of minutes on a large whole tissue; job_status shows how many \
+             pairs are done); the reply when done holds how many pairs have an estimate by the estimator it names \
+             (estimate: effect_outcome; effect_dr, effect_outcome and effect_ipw stand side by side, none above \
+             another), those with its smallest p (percent change with its 95% CI, p) and the files. Called again \
+             with the same run and out once done, it reads the tables instead of running; a call asking for \
+             other options than those the manifest records for them is refused. Never written over.",
             with_lra_input(cli, "lra", json!({
                 "type": "object",
                 "properties": {
@@ -1082,9 +1082,9 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
              the tables a run_lra without shard writes, {out}.lra.parquet and \
              {out}.lra.thresholds.parquet, the p-values and co-expression's local fdr over every pair, recorded in the \
              run's manifest (else {out}.pinto.json). Runs as a background job unless asked; the \
-             reply when done is run_lra's: how many pairs have an estimate, those with the \
-             smallest p and the files. Called again with the same out once done, it reads the \
-             tables instead of running. Never written over.",
+             reply when done is run_lra's: how many pairs have an estimate by the estimator it names, those \
+             with its smallest p and the files. Called again with the same out once done, it reads the tables \
+             instead of running. Never written over.",
             json!({
                 "type": "object",
                 "properties": {

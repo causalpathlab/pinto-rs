@@ -1,11 +1,10 @@
 //! The commands from input to tables: `pinto lra` and `pinto lra simulate`.
 
-use super::effects::Sensitivity;
-use super::estimate::{estimate_pair_shared, PairData};
+use super::estimate::{estimate_pair_shared, LinesFor, PairData};
 use super::fits::LigandShare;
 use super::genes::GeneStore;
 use super::ligand_propensities::ligand_shares;
-use super::memory::{ligand_memory, pair_memory, pair_memory_budget, pair_workers, run_bounded};
+use super::memory::{ligand_chunks, ligand_memory, pair_memory, pair_workers, run_bounded};
 use super::null_draws::NullRow;
 use super::options::EffectOpts;
 use super::overlap::NuisanceOpts;
@@ -377,7 +376,7 @@ fn ligands_at_once(prep: &Prepared, ligands: usize) -> usize {
 
 /// Each pair of `groups` (each a ligand's pairs) estimated on its ligand's
 /// counts `counts` (the real ones, or a null draw's), the ligands in chunks
-/// ([`ligands_together`]): every propensity a chunk's pairs will read is
+/// ([`ligand_chunks`]): every propensity a chunk's pairs will read is
 /// fitted first, all its ligands together ([`ligand_shares`]), then its
 /// pairs run, one ligand's after another on one worker, ligands side by
 /// side. Each pair's index with its rows.
@@ -393,15 +392,15 @@ fn estimate_in_chunks(
     prep: &Prepared,
     groups: &[Vec<usize>],
     counts: impl Fn(&[usize]) -> Vec<f64> + Sync,
-    sensitivity: Sensitivity,
+    lines: LinesFor,
     pb: &Progress,
 ) -> anyhow::Result<Vec<(usize, Vec<rows::EffectRow>)>> {
     let concurrent = ligands_at_once(prep, groups.len());
     let mut by_pair = Vec::with_capacity(prep.pairs.len());
-    for chunk in groups.chunks(ligands_together(prep)) {
+    for chunk in ligand_chunks(groups, &prep.tissue, prep.memory_budget) {
         let chunk: Vec<&Vec<usize>> = chunk.iter().collect();
         let lig: Vec<Vec<f64>> = chunk.par_iter().map(|g| counts(g)).collect();
-        let shares = ligand_shares(prep, &chunk, &lig, sensitivity)?;
+        let shares = ligand_shares(prep, &chunk, &lig, lines.sensitivity())?;
         let work: Vec<LigandWork<'_>> = (chunk.into_iter().zip(&lig).zip(&shares))
             .map(|((group, lig), share)| LigandWork { group, lig, share })
             .collect();
@@ -412,7 +411,7 @@ fn estimate_in_chunks(
                 group
                     .iter()
                     .map(|&k| {
-                        let out = estimate_one(prep, &prep.pairs[k], lig, share, sensitivity);
+                        let out = estimate_one(prep, &prep.pairs[k], lig, share, lines);
                         pb.inc();
                         (k, out)
                     })
@@ -423,21 +422,6 @@ fn estimate_in_chunks(
     Ok(by_pair)
 }
 
-/// Most ligands whose propensities are fitted in one batched solve: enough
-/// for large matrix products.
-const LIGANDS_TOGETHER: usize = 48;
-
-/// Ligands fitted together: [`LIGANDS_TOGETHER`], fewer when half the memory
-/// budget would not hold them, each holding until its pairs are done its
-/// share's propensities, its own columns
-/// ([`super::fits::ligand_col_count`]) and its exposures (one
-/// receiver-length vector's worth) ([`ligand_memory`]).
-fn ligands_together(prep: &Prepared) -> usize {
-    let own = super::fits::ligand_col_count(&prep.tissue);
-    let per_ligand = ligand_memory(own + 1, own, &prep.tissue);
-    (pair_memory_budget(prep.memory_budget) / 2 / per_ligand.max(1)).clamp(1, LIGANDS_TOGETHER)
-}
-
 /// The pairs grouped by ligand (its genes, so a complex is one ligand), each
 /// group in pair order.
 fn ligand_groups(pairs: &[Pair]) -> Vec<Vec<usize>> {
@@ -446,27 +430,26 @@ fn ligand_groups(pairs: &[Pair]) -> Vec<Vec<usize>> {
 }
 
 /// One pair's rows on the ligand counts `lig` (its own, or a null draw's),
-/// its propensities its ligand's, from `share`, with the sensitivity fits
-/// `sensitivity` names; a pair that fails
-/// is warned about and has none.
+/// its propensities its ligand's, from `share`, each carrying what `lines`
+/// asks for ([`LinesFor`]); a pair that fails is warned about and has none.
 fn estimate_one(
     prep: &Prepared,
     p: &Pair,
     lig: &[f64],
     share: &LigandShare,
-    sensitivity: Sensitivity,
+    lines: LinesFor,
 ) -> Vec<rows::EffectRow> {
     let rec = prep.receptor_counts(p);
     let (plain, specific) = prep.program_weightings(p);
     let data = prep.pair_data(p, lig, &rec, (&plain, &specific));
-    estimate_pair_shared(&prep.tissue, &data, &prep.eopts, share, sensitivity).unwrap_or_else(|e| {
+    estimate_pair_shared(&prep.tissue, &data, &prep.eopts, share, lines).unwrap_or_else(|e| {
         warn!(target: LOG_TARGET, "{}-{}: {e}", p.ligand, p.receptor);
         Vec::new()
     })
 }
 
 /// Each pair's rows, in pair order. The ligands go in chunks
-/// ([`ligands_together`]): every propensity a chunk's pairs will read is
+/// ([`ligand_chunks`]): every propensity a chunk's pairs will read is
 /// fitted first, all ligands together ([`super::ligand_propensities`]), then
 /// the pairs run, one ligand's after another on one worker, ligands side by
 /// side.
@@ -482,7 +465,7 @@ fn estimate_pairs(prep: &Prepared) -> anyhow::Result<Vec<Vec<rows::EffectRow>>> 
     }
     let t_pairs = std::time::Instant::now();
     let real = |group: &[usize]| prep.ligand_counts(&prep.pairs[group[0]]);
-    let mut by_pair = estimate_in_chunks(prep, &groups, real, Sensitivity::ALL, &pb)?;
+    let mut by_pair = estimate_in_chunks(prep, &groups, real, LinesFor::ContactEffectTable, &pb)?;
     by_pair.sort_by_key(|(k, _)| *k);
     let rows: Vec<Vec<rows::EffectRow>> = by_pair.into_iter().map(|(_, r)| r).collect();
     pb.finish();

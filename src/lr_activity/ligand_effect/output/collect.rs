@@ -5,7 +5,11 @@
 //! Every column of the tables is kept, lined up by name (each part's local fdrs were
 //! fitted within its own table, which its `q_scope` says), and a
 //! `link_community` column is added in front: `all` for the marginal table,
-//! `K` for `{prefix}.lra.link-community-K.parquet`.
+//! `K` for `{prefix}.lra.link-community-K.parquet`. A `K` row's receivers and
+//! links are those of community `K`, a membership stage 1 clusters from
+//! expression that can include the pair's genes: the contact effect among
+//! those links, not an unconfounded effect on the tissue's receivers
+//! ([`super::super::link_community_scope`]).
 
 use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};

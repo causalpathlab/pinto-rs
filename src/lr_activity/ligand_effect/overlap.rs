@@ -525,7 +525,9 @@ fn ratio_estimate(
 }
 
 /// `a − b` for two subgroup estimates from the same fit, with the
-/// variance of the difference from their tiles' delete-one shifts.
+/// variance of the difference from their tiles' delete-one shifts; NaN
+/// when either side lies in a single tile ([`deletion_shift`]), whose
+/// deletion leaves that side undefined.
 pub fn difference(a: &Estimate, sums_a: &[f64], b: &Estimate, sums_b: &[f64]) -> Estimate {
     if !a.theta.is_finite() || !b.theta.is_finite() {
         return Estimate::nan(a.n + b.n, a.n_treated + b.n_treated);

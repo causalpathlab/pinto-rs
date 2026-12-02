@@ -25,6 +25,27 @@ use super::receivers::receiver_rows;
 use super::{RunInputs, Settings};
 use log::info;
 
+/// Removes the collected tables a full run under `out` writes when it
+/// stratifies, `{out}.lra.by-link-community.parquet` and
+/// `{out}.lra.by-cell-type.parquet`, before the run: it writes them again
+/// or, estimating the whole tissue alone, none, so an earlier run's never
+/// stands beside its own.
+pub fn remove_earlier_collected_tables(out: &str) -> std::io::Result<()> {
+    for path in collected_table_paths(out) {
+        crate::util::staging::remove_file_if_present(path)?;
+    }
+    Ok(())
+}
+
+/// The collected tables of a stratified run under `out`: by link community
+/// and by cell type.
+pub fn collected_table_paths(out: &str) -> [String; 2] {
+    [
+        super::output::collect::by_link_community_path(out),
+        super::cell_type_strata::by_cell_type_path(out),
+    ]
+}
+
 /// What a stratified run fitted, and what it left out.
 #[derive(Debug)]
 pub struct Stratified {
@@ -96,12 +117,11 @@ fn link_community_strata(
     let mut tables = vec![whole.to_string()];
     let (mut fitted, mut skipped) = (Vec::new(), Vec::new());
     let (_, row_of) = receiver_rows(inp.coords, inp.pairs);
-    let n_rows = prep.tissue.n();
     let sizes = community_sizes(inp.pairs, community_of_pair);
     for (n, size) in sizes.iter().enumerate() {
         let k = size.link_community;
         let inputs = community_inputs(inp.pairs, community_of_pair, k, a.min_receivers)?;
-        let scope = community_scope(&inputs, &row_of, n_rows);
+        let scope = community_scope(&inputs, &row_of, &prep.tissue.contacts);
         let settings = Settings {
             link_community: Some(k),
             ..a.clone()
@@ -156,12 +176,16 @@ pub(super) fn fit_stratum(
         }
     };
     info!(
-        "{label} ({place}): {} receivers",
+        "{label} ({place}): {} receivers, at least {} tiles in each cross-fitting fold",
         prep.tissue
             .community
             .as_ref()
-            .map_or(0, |c| c.receiver_rows.len())
+            .map_or(0, |c| c.receiver_rows.len()),
+        prep.tissue.cf.fewest_tiles_per_fold()
     );
+    if let Some(scope) = &prep.tissue.community {
+        super::link_community_scope::warn_of_few_tiles(&prep.tissue.cf, scope);
+    }
     let stratum = RunInputs { settings, ..*inp };
     let ran = run_prepared(&stratum, prep);
     prep.tissue.leave_community(whole);

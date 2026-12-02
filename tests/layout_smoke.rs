@@ -17,8 +17,8 @@ const SIZE: Size = Size {
     height: 800,
 };
 
-/// The layouts in the order `u` steps through them.
-const LAYOUTS: [&str; 8] = [
+/// The layouts in the order `u` steps through them (`Method::ALL`).
+const LAYOUTS: [&str; 10] = [
     "UMAP",
     "tUMAP",
     "t-SNE",
@@ -27,6 +27,8 @@ const LAYOUTS: [&str; 8] = [
     "ForceAtlas2",
     "LLE",
     "stress",
+    "Sugiyama",
+    "radial tree",
 ];
 
 /// A smoke run of real layouts on 2,500 cells, about half a minute: not

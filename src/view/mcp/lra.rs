@@ -260,9 +260,9 @@ impl Open {
                         "change": lra_layer::change(r, e),
                     }))
                 }).collect::<serde_json::Map<_, _>>(),
-                "effect_dr": opt_finite(r.effect),
-                "effect_dr_se": opt_finite(r.effect_dr_se),
-                "effect_dr_p": opt_finite(r.effect_dr_p),
+                "effect_dr": opt_finite(r.dr.effect),
+                "effect_dr_se": opt_finite(r.dr.se),
+                "effect_dr_p": opt_finite(r.dr.p),
                 "coexpression_lfdr": opt_finite(r.coexpression_lfdr),
                 "subset_fitted": table.subset_fitted(),
                 "threshold": opt_finite(r.threshold),
@@ -345,23 +345,26 @@ impl Open {
             "list": list,
             "selected": selected,
             "show": super::super::value_name(&v.show),
-            "reading": "change: the headline effect as a percent change (exp(effect) - 1) with \
-                        its 95% CI, averaged over exposure thresholds by their evidence \
-                        (one threshold when lra was given --threshold); \
+            "reading": "change: the competent effect by the estimate filter.estimate names, as \
+                        a percent change (exp(effect) - 1) with its 95% CI, averaged over \
+                        exposure thresholds by their evidence (one threshold when lra was \
+                        given --threshold); \
                         tau_top: the threshold the average weighs most, at weight \
                         tau_top_weight; threshold: the one the counts and the map read; \
                         estimate (filter.estimate): which estimate the list and change \
-                        show, outcome (the headline) unless dr or ipw is asked; \
+                        show and sort by, outcome unless dr or ipw is asked (none above \
+                        another: the reader chooses); \
                         selected.estimates: all three, each its effect, se, p and change; \
-                        controls: the effect minus the negative control \
+                        controls: the doubly robust effect (effect_dr) minus the negative control \
                         (receptor-negative receivers) as a log rate ratio, with its \
                         two-sided p (a small p with a negative difference falls short of \
                         the control): null for a control that could not be checked; \
-                        p: the two-sided p of the effect, its SE widened by a tile \
-                        jackknife; coexpression_lfdr: co-expression's local false discovery \
+                        p: the two-sided p of the estimate shown, its SE its delete-one-tile \
+                        jackknife's; coexpression_lfdr: co-expression's local false discovery \
                         rate under the null fitted to the table's pairs (q_scope), null \
-                        when too few pairs to fit it; warnings: why a pair has no \
-                        estimate. lra judges nothing; the reader decides. With \
+                        when too few pairs to fit it; warnings: each estimator without an \
+                        estimate, named by its column, and why. lra judges nothing; the \
+                        reader decides. With \
                         a pair, view_map draws it: senders (ligand+), receivers exposed or not \
                         (contact exposure above threshold) and receptor+ or not; show: exposure \
                         draws the exposure itself. A --link-community table's exposure runs \

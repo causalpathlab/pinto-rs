@@ -2,13 +2,13 @@
 //!
 //! | Column | Estimand |
 //! |---|---|
-//! | `cellphonedb_score`, `spatialdm_moran_i`, `niches_contact_score`, `coexpression_log_odds` | the field methods on the same stratum (association; [`super::field_methods`]), each with its method's `cellphonedb_se`, `_df`, `_p` (`spatialdm_`, `niches_`, `coexpression_` likewise) |
+//! | `cellphonedb_score`, `spatialdm_moran_i`, `niches_contact_score`, `coexpression_log_odds` | the field methods on the same stratum (association; [`super::field_methods`]), each with its method's `cellphonedb_se`, `_df`, `_p` (`spatialdm_`, `niches_`, `coexpression_` likewise). `cellphonedb_score` is CellChat's law-of-mass-action product (mean ligand in the sender type × mean receptor in the receiver type), not CellPhoneDB's mean of the two means, tested under CellPhoneDB's cell-type label permutation; the first three are tested on their permutation null's moments, so their `_se` and `_df` are NaN by definition, only `coexpression_` has an SE |
 //! | `marginal_cor` | Pearson correlation of the response and `log1p` contact ligand over competent receivers, on its own scale (association) |
 //! | `effect_unadj` | the unadjusted difference: mean response of the exposed minus mean response of the unexposed, over competent receivers, every receiver weighted 1 and nothing adjusted for (association) |
-//! | `effect_ipw` | the competent effect by overlap weights alone, no outcome model; with `_se`, `_lo`, `_hi`, `_df`, `_p` |
-//! | `effect_outcome` | the competent effect by the outcome regression alone, averaged under the overlap weights, no residual correction; with `_se`, `_lo`, `_hi`, `_df`, `_p` |
-//! | `effect_dr` | the competent effect, **the headline**: both combined, doubly robust, overlap-weighted effect where the receptor is expressed, averaged over exposure thresholds |
-//! | `effect_dr_log10_bf`, `tau_top`, `tau_top_weight` | the evidence for an effect at any threshold against none, and the threshold the average leans on most |
+//! | `effect_ipw` | the competent effect by overlap weights alone, no outcome model: the Hájek overlap-weighted contrast (exposed weighted `1 − e`, unexposed `e`, normalized within each arm), the overlap population's (ATO) effect as `effect_dr`'s, despite its name not inverse-probability weighting; consistent if the propensity is right; with `_se`, `_lo`, `_hi`, `_df`, `_p` |
+//! | `effect_outcome` | the competent effect by the outcome regression alone, averaged under the overlap weights, no residual correction; consistent if the outcome model is right; with `_se`, `_lo`, `_hi`, `_df`, `_p` |
+//! | `effect_dr` | the competent effect doubly robust: both combined, the augmented overlap-weighted effect where the receptor is expressed, consistent if either the outcome model or the propensity is right; the negative control and contrasts below are its |
+//! | `tau_top`, `tau_top_weight` | the threshold the average over thresholds leans on most, and its weight |
 //! | `effect_dr_incompetent` | the incompetent effect: the same where it is not; a negative control, ≈ 0 |
 //! | `effect_dr_contrast` | the contrast: competent effect − incompetent effect at each threshold, averaged over thresholds by its own weights (so not the difference of the two averaged columns); a contrast between cell types, not only between receptor states (below) |
 //! | `effect_dr_{section,spatial,identity}` | the competent effect under nested adjustment sets (pooled row only) |
@@ -18,21 +18,31 @@
 //! receivers are different cell types by construction: the contrast conflates the
 //! receptor with everything else that differs between those types (their
 //! baseline responsiveness, their neighbours, their exposure). So the
-//! contrast alone is no finding, and the headline stays the competent effect.
-//! It is reported beside the headline, with its p: an effect that does not
-//! exceed the incompetent one is not specific to the receptor, though two
-//! responsive cell types can show that too.
+//! contrast alone is no finding of a receptor effect. It is reported beside
+//! the competent effect, with its p: an effect that does not exceed the
+//! incompetent one is not specific to the receptor, though two responsive
+//! cell types can show that too.
+//!
+//! Every estimator is reported side by side, none above another, every one
+//! averaged over the exposure thresholds, and the reader chooses.
 //!
 //! Every estimator's SE (`effect_dr`, `effect_ipw`, `effect_outcome`,
-//! `effect_unadj`) is its no-refit delete-one-tile jackknife SE
-//! ([`super::jackknife::EstimatorJackknife`]) on every row; a region row's
-//! headline keeps the region jackknife ([`super::jackknife::jackknife`]).
+//! `effect_unadj`, and the contrasts) is its delete-one-tile jackknife SE
+//! ([`super::jackknife::EstimatorJackknife`]) on every row. "No refit"
+//! means no full refit: every replicate carries the propensity's
+//! infinitesimal-jackknife shift and the outcome ridge's exact
+//! leave-tile-out coefficient shift. Where an estimate had an SE but some
+//! tile deletion leaves its jackknife undefined, its SE is NaN and the row's
+//! warnings say so. A region row's `effect_dr`, `effect_dr_contrast` and
+//! `effect_dr_vs_rest` take the larger of that SE and their clustered one,
+//! and under `--region-jackknife refit` are widened further by the
+//! refitting jackknife ([`super::jackknife::region_refit_jackknife`]).
 //!
-//! `effect_unadj`, `effect_ipw` and `effect_outcome` are averaged over thresholds as
-//! the headline is, each by its own evidence, and read for comparison. The sensitivity fits below (the nested adjustment sets
-//! and the no-spill fit) read the headline threshold alone, so a gap between
-//! them and `effect_dr` can come from the threshold as well as the
-//! adjustment.
+//! `effect_unadj`, `effect_ipw` and `effect_outcome` are averaged over
+//! thresholds as `effect_dr` is, each by its own evidence. The sensitivity
+//! fits below (the nested adjustment sets and the no-spill fit) read the
+//! pair's own threshold alone, so a gap between them and `effect_dr` can
+//! come from the threshold as well as the adjustment.
 //!
 //! The sequential adjustment refits the competent effect adjusting for (a) section only,
 //! (b) + spatial smooth, (c) + cell identity (receiver and neighbour
@@ -98,19 +108,22 @@
 //! the average leans toward large z-scores; the comparison with the
 //! negative control, averaged the same way, guards against that.
 //!
-//! **Threshold–response curve.** The headline τ is chosen per pair
-//! ([`super::dose::choose_threshold`]). Beside it, the competent effect
-//! (pooled) at τ = 0 and at the quartiles of the positive exposures
+//! **Threshold–response curve.** The pair's own τ (`exposure_threshold`) is
+//! chosen per pair over the
+//! doses of the receivers its arms are counted on, the stratum's receivers
+//! competent at the middle competence threshold
+//! ([`super::thresholds::pair_exposure`]). Beside it, the competent effect
+//! (pooled) at τ = 0 and at the quartiles of those receivers' positive doses
 //! ([`super::curve::curve_taus`]) with pointwise intervals and a simultaneous
-//! 95% band ([`super::curve::sup_t_crit`]): how the effect grows with dose, and
-//! whether the headline rests on one threshold.
+//! 95% band ([`super::curve::sup_t_crit`]), each point one analysis (the
+//! plain program at the middle competence threshold): how the effect grows
+//! with dose, and whether the average over thresholds rests on one.
 //!
-//! **Reading an effect** ([`super::rows::Moments`]): θ is a difference in the signed
-//! mean `log1p` program, read as a mean with SD (= SE) and 95% interval,
-//! and as a % change `100 (e^θ − 1)` with the delta-method SD
-//! `100 e^θ SE` and the interval's endpoints mapped the same way: a ratio
-//! of weighted geometric means of `1 + count / sf`, not of the counts
-//! ([`super::rows::Moments`]).
+//! **Reading an effect**: θ is a difference in the signed mean `log1p`
+//! program, written with its SE, df, p and 95% interval (`_lo`, `_hi`);
+//! a reader shows it as a % change `100 (e^θ − 1)`, the interval's
+//! endpoints mapped the same way: a ratio of weighted geometric means of
+//! `1 + count / sf`, not of the counts ([`super::rows::Moments`]).
 //!
 //! **By receiver cell type**: with named cell types
 //! ([`super::tissue::Tissue::with_cell_type_names`]) each pair also gets
@@ -120,15 +133,19 @@
 use super::association::marginal_correlation;
 use super::averaging::combine;
 use super::curve::threshold_curve;
-use super::dose::{eta_squared, Exposure};
+use super::dose::Exposure;
 use super::effects::{ScopeEffects, Sensitivity};
-use super::field_methods::{field_method_results, PairExpression, Stratum, TypeLabels};
-use super::fits::{indicator, LigandShare, Rows};
-use super::jackknife::{jackknife, scope_tiles, Jackknife, PairFit};
+use super::field_methods::{
+    field_method_results, FieldMethodResults, PairExpression, Stratum, TypeLabels,
+};
+use super::fits::{LigandShare, Rows};
+use super::inference::Estimate;
+use super::jackknife::{over_thresholds_jackknifed, PairFit};
+use super::link_community_scope::StratumKind;
 use super::options::EffectOpts;
 use super::response::{genes_and_weights, Response, Targets};
-use super::rows::{CurvePoint, EffectRow};
-use super::thresholds::{aligned, over_thresholds, thresholds};
+use super::rows::{stratum_kind, CurvePoint, EffectRow};
+use super::thresholds::{aligned, pair_exposure, thresholds};
 use super::timing;
 use super::tissue::{Scope, Tissue};
 use legume_numeric::matrix::rand_util::mix_seed;
@@ -158,18 +175,54 @@ pub struct PairData<'a> {
 /// competence at the middle threshold of the grid.
 ///
 /// The pair is one of its ligand's, and its propensities are its ligand's,
-/// from `share`: fitted once for all of the ligand's pairs ([`LigandShare`]). `sensitivity` names the sensitivity fits run beside the headline:
-/// all of them for a real pair, none for a null draw, which reports only the
-/// headline and the outcome regression.
+/// from `share`: fitted once for all of the ligand's pairs ([`LigandShare`]).
+/// `lines` says what the lines are for, and so what each carries
+/// ([`LinesFor`]).
 pub fn estimate_pair_shared(
     tissue: &Tissue,
     pair: &PairData<'_>,
     opts: &EffectOpts,
     share: &LigandShare,
-    sensitivity: Sensitivity,
+    lines: LinesFor,
 ) -> anyhow::Result<Vec<EffectRow>> {
     let rows = Rows::cells(tissue).shared(share);
-    estimate_on(rows, tissue, pair, opts, sensitivity)
+    estimate_on(rows, tissue, pair, opts, lines)
+}
+
+/// What a pair's table lines are estimated for, which decides what each
+/// line carries ([`estimate_pair_shared`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinesFor {
+    /// The contact-effect table: every method on every line, the
+    /// sensitivity fits (the nested adjustment sets and the no-spill fit)
+    /// on the pooled line, and the pooled line's threshold–response curve
+    /// with its simultaneous band.
+    ContactEffectTable,
+    /// One null draw of `--null-permutations`: lra's estimators alone, each
+    /// with its delete-one-tile jackknife SE as on the table, of which the
+    /// null table holds two ([`super::null_draws::NULL_ESTIMATORS`]). No
+    /// sensitivity fit, field method, `marginal_cor` or curve is read: the
+    /// field methods are [`FieldMethodResults::NONE`], `marginal_cor` NaN
+    /// and the curve empty.
+    NullDraw,
+}
+
+impl LinesFor {
+    /// The sensitivity fits run beside the main fit: all of them for the
+    /// contact-effect table, none for a null draw.
+    pub fn sensitivity(self) -> Sensitivity {
+        match self {
+            LinesFor::ContactEffectTable => Sensitivity::ALL,
+            LinesFor::NullDraw => Sensitivity::NONE,
+        }
+    }
+
+    /// Whether each line carries the methods beside lra's estimators (the
+    /// field methods and `marginal_cor`) and the pooled line
+    /// its threshold–response curve: the contact-effect table's lines alone.
+    pub fn every_method(self) -> bool {
+        self == LinesFor::ContactEffectTable
+    }
 }
 
 /// [`estimate_pair_shared`] with every propensity fitted for the pair alone,
@@ -181,7 +234,13 @@ pub fn estimate_pair(
     pair: &PairData<'_>,
     opts: &EffectOpts,
 ) -> anyhow::Result<Vec<EffectRow>> {
-    estimate_on(Rows::cells(tissue), tissue, pair, opts, Sensitivity::ALL)
+    estimate_on(
+        Rows::cells(tissue),
+        tissue,
+        pair,
+        opts,
+        LinesFor::ContactEffectTable,
+    )
 }
 
 fn estimate_on(
@@ -189,61 +248,44 @@ fn estimate_on(
     tissue: &Tissue,
     pair: &PairData<'_>,
     opts: &EffectOpts,
-    sensitivity: Sensitivity,
+    lines: LinesFor,
 ) -> anyhow::Result<Vec<EffectRow>> {
-    let ex = timing::time(timing::FRAME, || {
+    let ligand_exposure = timing::time(timing::FRAME, || {
         Exposure::build(tissue, pair.ligand_counts, opts)
     });
     let comps = competence_levels(tissue, pair.receptor_counts, opts);
-    let taus = thresholds(&ex, &comps, opts);
+    let ex = pair_exposure(rows, &ligand_exposure, &comps, opts);
+    let ex: &Exposure = &ex;
+    let taus = thresholds(rows, ex, &comps, opts);
     let responses = timing::time(timing::FRAME, || pair_responses(tissue, pair));
     let fit = PairFit {
-        ex: &ex,
+        ex,
         responses: &responses,
         levels: &comps,
         opts,
     };
     // Every row's estimators read on the tile jackknife, its replicates
-    // summed in the same pass of the fits; a region row's headline keeps its
-    // own, below.
-    let tiles = scope_tiles(tissue, rows);
-    let jack_rows = Rows {
-        jackknife: Some(&tiles),
-        ..rows
-    };
-    let mut eff = over_thresholds(jack_rows, &fit, &taus, sensitivity)?;
-    for ((e, j), (_, scope)) in eff
-        .scopes
-        .iter_mut()
-        .zip(&eff.jackknife)
-        .zip(&tissue.scopes)
-    {
-        j.apply(e, !matches!(scope, Scope::Region(_)));
-    }
-    let mut jacks = vec![Jackknife::NONE; tissue.scopes.len()];
-    for (k, (_, scope)) in tissue.scopes.iter().enumerate() {
-        let e = &mut eff.scopes[k];
-        // every region row, whatever its p: its SE is widened wherever the
-        // jackknife finds more error, not only where a 5% call could turn
-        if matches!(scope, Scope::Region(_)) {
-            jacks[k] = timing::time(timing::JACKKNIFE, || {
-                jackknife(rows, tissue, &tissue.scope_rows[k], &fit)
-            })?;
-            jacks[k].widen(e);
-        }
-    }
-    let mut curve = Some(threshold_curve(
-        tissue.cf.n_clusters(),
-        &taus,
-        &eff.points,
-        mix_seed(opts.seed, 0xc0_ffee),
-    ));
+    // summed in the same pass of the fits; every region row, whatever its
+    // p, takes it as a floor (and the refits, when asked for).
+    let (eff, jacks) =
+        over_thresholds_jackknifed(rows, tissue, &fit, (&taus, lines.sensitivity()), |k| {
+            matches!(tissue.scopes[k].1, Scope::Region(_))
+        })?;
+    let mut curve = lines.every_method().then(|| {
+        threshold_curve(
+            tissue.cf.n_clusters(),
+            &taus,
+            &eff.points,
+            mix_seed(opts.seed, 0xc0_ffee),
+        )
+    });
     let reads = PairReads::new(
         tissue,
         None,
         pair,
-        (&ex, &responses),
+        (ex, &responses),
         &comps[comps.len() / 2],
+        lines,
     );
     let mut rows = Vec::with_capacity(tissue.scopes.len());
     let scopes = tissue.scopes.iter().zip(&tissue.scope_rows);
@@ -255,16 +297,17 @@ fn estimate_on(
         };
         rows.push(EffectRow {
             jackknife: jack,
-            ..reads.row(label, receiver_type_of(scope), inside_rows, e, curve)
+            ..reads.row((label, *scope), inside_rows, e, curve)
         });
     }
     Ok(rows)
 }
 
-/// The pair's response per weighting of its program: one joint build when the
-/// reweighted program lies on the same genes, else one build each.
-/// Each receiver's receptor competence at each level of the grid, from
-/// its `receptor_counts`. Under `--link-community` a row outside the
+/// Each receiver's receptor competence at each level of the grid
+/// ([`super::contacts::competence`]): competent when, among the tissue's
+/// rows in its identity bin (every section; under `--link-community` rows
+/// outside the community too), the share whose `receptor_counts` are
+/// positive reaches the level. Under `--link-community` a row outside the
 /// community is never a competent receiver: it is out of every fold and
 /// scope already, and so out of the curve's threshold grid too.
 pub(super) fn competence_levels(
@@ -285,6 +328,8 @@ pub(super) fn competence_levels(
     levels
 }
 
+/// The pair's response per weighting of its program: one joint build when the
+/// reweighted program lies on the same genes, else one build each.
 fn pair_responses(tissue: &Tissue, pair: &PairData<'_>) -> Vec<Response> {
     match pair.reweighted.and_then(|b| aligned(pair.targets, b)) {
         Some(wb) => {
@@ -299,10 +344,26 @@ fn pair_responses(tissue: &Tissue, pair: &PairData<'_>) -> Vec<Response> {
 }
 
 /// What every table line of one pair reads: the pair, its exposure and
-/// responses, and the stratum's contacts and cell types every method is
-/// estimated with.
+/// competent receivers, and, for lines that carry them, what the methods
+/// beside lra's estimators read (the stratum's contacts and cell types, the
+/// responses).
 struct PairReads<'a> {
     tissue: &'a Tissue,
+    /// What the run's stratum is: `None` for the whole tissue
+    /// ([`super::rows::stratum_kind`]).
+    run_stratum: Option<StratumKind>,
+    pair: &'a PairData<'a>,
+    ex: &'a Exposure,
+    /// Competence at the middle threshold of the grid.
+    competent: &'a [bool],
+    /// What the methods beside lra's estimators read; `None` for lines that
+    /// carry lra's estimators alone ([`LinesFor::NullDraw`]).
+    beside: Option<BesideEstimatorsInputs<'a>>,
+}
+
+/// What the methods a line carries beside lra's estimators read (the field
+/// methods and `marginal_cor`), once per pair.
+struct BesideEstimatorsInputs<'a> {
     /// The contacts the exposure is summed over: the tissue's, or a link
     /// community's or cell-type stratum's own.
     exposure_contacts: &'a super::contacts::Contacts,
@@ -311,61 +372,103 @@ struct PairReads<'a> {
     sender_receiver_type_pair: Option<(Option<u32>, u32)>,
     /// The pair's ligand and receptor as the field methods read them.
     expression: PairExpression,
-    /// The cell types the CellPhoneDB test reads.
+    /// The cell types the cell-type test (`cellphonedb_*`) reads.
     cell_types: TypeLabels<'a>,
-    pair: &'a PairData<'a>,
-    ex: &'a Exposure,
+    /// The pair's responses, one per weighting of its program, and
+    /// `log1p` of each receiver's dose: what `marginal_cor` correlates.
     responses: &'a [Response],
     log_dose: Vec<f64>,
-    /// Competence at the middle threshold of the grid.
-    competent: &'a [bool],
 }
 
 impl<'a> PairReads<'a> {
     /// What every line of `pair` reads, with its exposure `ex` and its
     /// `responses`, on the stratum `community` (the tissue's own, or the
     /// community it has entered, for `None`), `competent` its competent
-    /// receivers.
+    /// receivers; the methods beside lra's estimators' inputs only for
+    /// `lines` that carry them ([`LinesFor::every_method`]).
     fn new(
         tissue: &'a Tissue,
         community: Option<&'a super::link_community_scope::CommunityScope>,
         pair: &'a PairData<'a>,
         (ex, responses): (&'a Exposure, &'a [Response]),
         competent: &'a [bool],
+        lines: LinesFor,
     ) -> Self {
         let community = community.or(tissue.community.as_ref());
-        Self {
-            tissue,
+        let beside = lines.every_method().then(|| BesideEstimatorsInputs {
             exposure_contacts: community
                 .map_or(tissue.exposure_contacts(), |c| &c.exposure_contacts),
-            sender_receiver_type_pair: community.and_then(|c| c.sender_receiver_type_pair),
+            sender_receiver_type_pair: community
+                .and_then(super::link_community_scope::CommunityScope::sender_receiver_type_pair),
             expression: PairExpression::new(tissue, pair.ligand_counts, pair.receptor_counts),
             cell_types: TypeLabels::of(tissue),
-            pair,
-            ex,
             responses,
             log_dose: ex.dose.iter().map(|d| d.ln_1p()).collect(),
+        });
+        Self {
+            tissue,
+            run_stratum: community.map(|c| c.kind),
+            pair,
+            ex,
             competent,
+            beside,
         }
     }
 
-    /// The table line of the stratum whose receivers are `inside_rows` (all
-    /// of type `receiver_type` on a receiver type's line), every method
-    /// estimated on it, its local fdrs left empty.
+    /// The table line of scope `scope`, labelled `label`, whose receivers
+    /// are `inside_rows` (all of one type on a receiving type's line), every
+    /// method [`LinesFor`] asks for estimated on it, its local fdrs left
+    /// empty; its `stratum_kind` named by the run's stratum and the scope
+    /// ([`super::rows::stratum_kind`]).
     fn row(
         &self,
-        label: &str,
-        receiver_type: Option<u32>,
+        (label, scope): (&str, Scope),
         inside_rows: &[u32],
         e: ScopeEffects,
         curve: Vec<CurvePoint>,
     ) -> EffectRow {
-        let (tissue, pair, ex) = (self.tissue, self.pair, self.ex);
+        let (pair, ex) = (self.pair, self.ex);
         let comp: Vec<u32> = inside_rows
             .iter()
             .copied()
             .filter(|&i| self.competent[i as usize])
             .collect();
+        let (field_methods, marginal_cor) = match &self.beside {
+            Some(beside) => beside.methods(self, receiver_type_of(&scope), inside_rows, &comp),
+            None => (FieldMethodResults::NONE, Estimate::nan(0, 0)),
+        };
+        EffectRow {
+            section: label.into(),
+            stratum_kind: stratum_kind(self.run_stratum, scope),
+            ligand: pair.ligand.into(),
+            receptor: pair.receptor.into(),
+            n_targets: pair.targets.len(),
+            n_removed: pair.n_removed,
+            n_receivers: inside_rows.len(),
+            n_competent: comp.len(),
+            n_exposed: inside_rows.iter().filter(|&&i| ex.t[i as usize]).count(),
+            threshold: ex.tau,
+            marginal_cor,
+            curve,
+            ..EffectRow::pending(e, field_methods)
+        }
+    }
+}
+
+impl BesideEstimatorsInputs<'_> {
+    /// The methods a line of `pair` carries beside lra's estimators, on the
+    /// stratum whose receivers are `inside_rows` (all of type
+    /// `receiver_type` on a receiver type's line; `comp` the competent
+    /// ones): the field methods and `marginal_cor` (combined over the
+    /// program's weightings).
+    fn methods(
+        &self,
+        pair: &PairReads<'_>,
+        receiver_type: Option<u32>,
+        inside_rows: &[u32],
+        comp: &[u32],
+    ) -> (FieldMethodResults, Estimate) {
+        let tissue = pair.tissue;
         let stratum = Stratum {
             receiver_rows: inside_rows,
             exposure_contacts: self.exposure_contacts,
@@ -380,70 +483,47 @@ impl<'a> PairReads<'a> {
             &self
                 .responses
                 .iter()
-                .map(|r| marginal_correlation(&r.y, &self.log_dose, &comp, &tissue.cf))
+                .map(|r| marginal_correlation(&r.y, &self.log_dose, comp, &tissue.cf))
                 .collect::<Vec<_>>(),
         );
-        // How far neighbour identity explains the exposure, at the threshold
-        // the average leans on.
-        let eta2 = eta_squared(
-            &tissue.neighbour_bin,
-            &indicator(&ex.leaned_on(e.abf)),
-            inside_rows,
-        );
-        EffectRow {
-            section: label.into(),
-            ligand: pair.ligand.into(),
-            receptor: pair.receptor.into(),
-            n_targets: pair.targets.len(),
-            n_removed: pair.n_removed,
-            n_receivers: inside_rows.len(),
-            n_competent: comp.len(),
-            n_exposed: inside_rows.iter().filter(|&&i| ex.t[i as usize]).count(),
-            threshold: ex.tau,
-            marginal_cor,
-            n_competent_bins: self.identity_bins(inside_rows, true),
-            n_incompetent_bins: self.identity_bins(inside_rows, false),
-            curve,
-            ..EffectRow::pending(e, field_methods, eta2)
-        }
-    }
-
-    /// How many identity bins the rows on this `side` of competence fall in.
-    fn identity_bins(&self, inside_rows: &[u32], side: bool) -> usize {
-        let set: std::collections::HashSet<usize> = inside_rows
-            .iter()
-            .map(|&i| i as usize)
-            .filter(|&i| self.competent[i] == side)
-            .map(|i| self.tissue.identity_bin[i])
-            .collect();
-        set.len()
+        (field_methods, marginal_cor)
     }
 }
 
 /// The row regular `lra` writes for one stratum of a pair ([`PairReads::row`]):
-/// the pair read on the stratum `(scope, inside_rows)`: its receivers' rows
-/// `inside_rows`, and its scope (the tissue's own contacts for `None`), with its exposure `ex` (through the
-/// stratum's links), its responses, its
-/// competent receivers `competent` and the stratum's fitted effects `e`, as
-/// the stratum's pooled (`all`) row; its p-values and local fdrs left for
-/// [`super::report::report`]. What `lra simulate` reports per stratum, so
-/// its rows are regular `lra` rows.
+/// the pair read on the stratum `(line, stratum, inside_rows)`: its line's
+/// `section` label and scope (`all`, [`Scope::All`], for a stratum's pooled
+/// row; `region:<name>`, [`Scope::Region`], for a region's row of the
+/// pooled fit), the stratum (the tissue's own contacts for `None`), and its
+/// receivers' rows `inside_rows`, with its exposure `ex` (through the
+/// stratum's links), its responses, its competent receivers `competent` and
+/// the stratum's fitted effects with their tile-jackknife record
+/// `(e, jackknife)`, as [`estimate_pair_shared`] attaches each line's; its
+/// p-values and local fdrs left for [`super::report::report`]. What
+/// `lra simulate` reports per stratum, so its rows are regular `lra` rows.
 pub(super) fn stratum_row(
     tissue: &Tissue,
-    (scope, inside_rows): (Option<&super::link_community_scope::CommunityScope>, &[u32]),
+    (line, stratum, inside_rows): (
+        (&str, Scope),
+        Option<&super::link_community_scope::CommunityScope>,
+        &[u32],
+    ),
     pair: &PairData<'_>,
     ex: &Exposure,
     responses: &[Response],
     competent: &[bool],
-    e: ScopeEffects,
+    (e, jackknife): (ScopeEffects, super::jackknife::Jackknife),
 ) -> EffectRow {
-    PairReads::new(tissue, scope, pair, (ex, responses), competent).row(
-        super::tissue::ALL_SECTIONS,
-        None,
-        inside_rows,
-        e,
-        Vec::new(),
+    let row = PairReads::new(
+        tissue,
+        stratum,
+        pair,
+        (ex, responses),
+        competent,
+        LinesFor::ContactEffectTable,
     )
+    .row(line, inside_rows, e, Vec::new());
+    EffectRow { jackknife, ..row }
 }
 
 /// The receiver cell type of a scope's line: its type for a receiver type's

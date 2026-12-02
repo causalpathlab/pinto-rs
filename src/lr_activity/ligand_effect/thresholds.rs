@@ -3,20 +3,25 @@
 
 use super::averaging::{abf_average, abf_summary};
 use super::curve::curve_taus;
-use super::dose::Exposure;
+use super::dose::{choose_threshold, receiver_doses, Exposure};
 use super::effects::{combine_scopes, effects_on, LevelEffects, ScopeEffects, Sensitivity};
 use super::fits::{Reads, Rows, ThresholdFits};
 use super::inference::Estimate;
-use super::jackknife::{EstimatorJackknife, Replicates, ESTIMATORS};
+use super::jackknife::{slot, EstimatorJackknife, Replicates, ESTIMATORS};
 use super::options::EffectOpts;
 use super::response::Response;
 use super::timing;
 use rayon::prelude::*;
 use std::borrow::Cow;
 
-/// One threshold fitted: its `tau`, the effect there, that effect's cluster
-/// sums, and the outcome regression's effect there (same weighting and
-/// competence), what the thresholds table writes beside.
+/// One threshold fitted, as one analysis: the first program weighting at
+/// the middle competence threshold. Its `tau`, the doubly robust effect
+/// there with its cluster-robust SE, that effect's cluster sums, and the
+/// outcome regression's effect there (same weighting and competence, its SE
+/// and df its delete-one-tile jackknife's), what the thresholds table
+/// writes beside. Not combined over competence thresholds or weightings,
+/// not averaged over thresholds and the effect not jackknifed, as the main
+/// table's `effect_dr` is.
 pub struct ThresholdPoint {
     pub tau: f64,
     pub effect: Estimate,
@@ -28,7 +33,7 @@ pub struct ThresholdPoint {
 /// ([`over_thresholds`]).
 pub struct ThresholdAverage {
     pub scopes: Vec<ScopeEffects>,
-    /// Each threshold fitted, the headline first: its first weighting's
+    /// Each threshold fitted, the pair's own first: its first weighting's
     /// effect at the middle competence threshold, what a curve reads.
     pub points: Vec<ThresholdPoint>,
     /// The main fit's arm weights under the first weighting, one per point of
@@ -53,30 +58,75 @@ pub struct PairFit<'a> {
     pub opts: &'a EffectOpts,
 }
 
-/// The thresholds a pair is read at beyond the headline: none without
-/// [`super::options::EffectOpts::curve`], else [`super::curve::curve_taus`] on
-/// the rows competent at some level.
-pub fn thresholds(ex: &Exposure, levels: &[Vec<bool>], opts: &EffectOpts) -> Vec<(f64, f64)> {
+/// The receivers a pair's arms are counted on, per row: the rows of the
+/// pooled scope (`rows.scope_rows[0]`, a stratum's own receivers under a
+/// link community or cell-type stratum) competent at the middle competence
+/// threshold (`levels[levels.len() / 2]`), the rows [`Reads::of`] guards.
+/// The pair's own threshold, the curve's thresholds and the curve's
+/// `quantile` are all read on them.
+pub(super) fn arm_receivers(rows: Rows<'_>, levels: &[Vec<bool>]) -> Vec<bool> {
+    let Some(middle) = levels.get(levels.len() / 2) else {
+        return Vec::new();
+    };
+    let mut arm = vec![false; middle.len()];
+    for &i in &rows.scope_rows[0] {
+        arm[i as usize] = middle[i as usize];
+    }
+    arm
+}
+
+/// The pair's own exposure: the ligand's exposure `ex` read at the
+/// threshold [`choose_threshold`] picks over the doses of the pair's
+/// [`arm_receivers`], so the rule and the arm guard ([`Reads::of`]) count
+/// the same receivers: where the rule picks τ = 0 the guard passes it.
+/// `ex` itself when its threshold is that one.
+pub fn pair_exposure<'e>(
+    rows: Rows<'_>,
+    ex: &'e Exposure,
+    levels: &[Vec<bool>],
+    opts: &EffectOpts,
+) -> Cow<'e, Exposure> {
+    let arm = arm_receivers(rows, levels);
+    let tau = choose_threshold(&receiver_doses(&ex.dose, Some(&arm)), opts);
+    if tau.to_bits() == ex.tau.to_bits() {
+        Cow::Borrowed(ex)
+    } else {
+        Cow::Owned(ex.at(tau))
+    }
+}
+
+/// The thresholds a pair is read at beyond its own: none without
+/// [`super::options::EffectOpts::curve`], else [`super::curve::curve_taus`]
+/// on the pair's [`arm_receivers`], `ex` being its own exposure
+/// ([`pair_exposure`]).
+pub fn thresholds(
+    rows: Rows<'_>,
+    ex: &Exposure,
+    levels: &[Vec<bool>],
+    opts: &EffectOpts,
+) -> Vec<(f64, f64)> {
     if !opts.curve {
         return Vec::new();
     }
-    let eligible: Vec<bool> = (0..ex.dose.len())
-        .map(|i| levels.iter().any(|c| c[i]))
-        .collect();
-    curve_taus(&ex.dose, ex.tau, &eligible, opts.min_arm)
+    let arm = arm_receivers(rows, levels);
+    curve_taus(&ex.dose, ex.tau, &arm, opts.min_arm)
 }
 
-/// Every estimand of a pair over the headline threshold and `taus`: the fits at
+/// Every estimand of a pair over its own threshold and `taus`: the fits at
 /// each, the estimands combined over competence thresholds and program
 /// weightings by Rubin's rules, then averaged over the exposure thresholds by
 /// their posterior weights, estimand by estimand
 /// ([`super::averaging::abf_average`]), so the control is averaged by its own
 /// evidence and not by the program's.
 ///
-/// A fixed [`super::options::EffectOpts::threshold`] is not averaged: its
-/// estimate is the headline, and `taus` only the curve. A headline threshold
-/// with no estimate ends the pair: the other thresholds are not fitted. `sens`
-/// runs at the headline threshold alone.
+/// The pair's own exposure is `fit.ex` ([`pair_exposure`]), and
+/// `taus` its curve thresholds ([`thresholds`]). A fixed
+/// [`super::options::EffectOpts::threshold`] is not averaged: its
+/// estimate is at its own threshold, and `taus` only the curve. An own threshold
+/// with no estimate ends the pair: the other thresholds are not fitted. The
+/// threshold rule counts the receivers the arm guard counts, so its
+/// rejection is never one of counting other receivers. `sens`
+/// runs at the pair's own threshold alone.
 pub fn over_thresholds(
     rows: Rows<'_>,
     fit: &PairFit<'_>,
@@ -157,9 +207,9 @@ pub fn over_thresholds(
     })
 }
 
-/// The exposures a pair is read at: the headline `ex` first, then each curve
+/// The exposures a pair is read at: its own `ex` first, then each curve
 /// threshold of `taus` ([`threshold_grid`]), the latter only when the
-/// headline has an estimate: without one there is nothing to average or to
+/// own has an estimate: without one there is nothing to average or to
 /// put a curve on. What [`over_thresholds`] reads, and what a ligand's
 /// propensities are fitted for beforehand ([`super::ligand_propensities`]).
 pub(super) fn read_grid<'e>(
@@ -177,7 +227,7 @@ pub(super) fn read_grid<'e>(
     read
 }
 
-/// The thresholds to fit: the headline first; a curve threshold equal to it is
+/// The thresholds to fit: the pair's own first; a curve threshold equal to it is
 /// read off its fits.
 fn threshold_grid(ex: &Exposure, taus: &[(f64, f64)]) -> Vec<f64> {
     let mut grid: Vec<f64> = vec![ex.tau];
@@ -235,21 +285,27 @@ fn jackknife_scopes(
     (0..at_tau[0].len())
         .map(|s| {
             let se_df = std::array::from_fn(|j| {
-                let parts: Vec<Estimate> = at_tau.iter().map(|a| ESTIMATORS[j](&a[s])).collect();
-                let r: Vec<&[f64]> = reps.iter().map(|r| r[s].0[j].as_slice()).collect();
+                let parts: Vec<Estimate> = at_tau.iter().map(|a| ESTIMATORS[j].1(&a[s])).collect();
+                let r: Vec<(&[f64], &[bool])> = reps
+                    .iter()
+                    .map(|r| (r[s].values[j].as_slice(), r[s].carrying[j].as_slice()))
+                    .collect();
                 EstimatorJackknife::of_average(&parts, &r, prior_scale)
             });
-            EstimatorJackknife {
-                se_df,
-                replicates: reps[0][s].0[0].len(),
-            }
+            // the tiles deleted: the scope's, which every estimator of its
+            // own rows shares (the contrast with the rest deletes the
+            // tissue's), at any threshold where some estimator has them
+            let replicates = (reps.iter())
+                .flat_map(|r| r[s].values[slot::COMPETENT_EFFECT].iter().map(Vec::len))
+                .max()
+                .unwrap_or(0);
+            EstimatorJackknife { se_df, replicates }
         })
         .collect()
 }
 
 /// Each scope's estimands averaged over the thresholds `at_tau` by their own
-/// evidence; the near-determined share is the headline threshold's, and `grid`
-/// names the thresholds in the evidence summary.
+/// evidence; `grid` names the thresholds in the evidence summary.
 fn average_scopes(
     at_tau: &[Vec<ScopeEffects>],
     grid: &[f64],
@@ -260,7 +316,6 @@ fn average_scopes(
             let parts: Vec<ScopeEffects> = at_tau.iter().map(|a| a[s]).collect();
             let competent: Vec<Estimate> = parts.iter().map(|p| p.competent).collect();
             ScopeEffects {
-                near_determined: parts[0].near_determined,
                 abf: abf_summary(&competent, grid, prior_scale),
                 ..ScopeEffects::zip_with(&parts, |p| abf_average(p, prior_scale))
             }

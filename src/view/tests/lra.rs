@@ -5,7 +5,9 @@
 
 use crate::lr_activity::input::Contacts;
 use crate::lr_activity::ligand_effect::frame::RunFrame;
-use crate::lr_activity::ligand_effect::output::{Control, EstimateRead, PairRow, Q_SCOPE_ALL};
+use crate::lr_activity::ligand_effect::output::{
+    Control, EstimateRead, Estimator, PairRow, Q_SCOPE_ALL,
+};
 use crate::test_support::boxed;
 use crate::util::feature_axis::FeatureAxis;
 use crate::util::metadata::{LraOptions, LraSubset};
@@ -57,12 +59,9 @@ fn write_table_as(
     let scope = col(n, |_| scope.into());
     let num = |f: &dyn Fn(usize) -> f32| -> Vec<f32> { (0..n).map(f).collect() };
     let p = num(&|i| at(i).2);
-    let pct = num(&|i| at(i).3);
     let effect = num(&|i| (1.0 + at(i).3 / 100.0).ln());
     let tau = num(&|i| at(i).4);
     let se = num(&|_| 0.05);
-    let lo = num(&|i| at(i).3 - 5.0);
-    let hi = num(&|i| at(i).3 + 5.0);
     let log_lo = num(&|i| (1.0 + (at(i).3 - 5.0) / 100.0).ln());
     let log_hi = num(&|i| (1.0 + (at(i).3 + 5.0) / 100.0).ln());
     let counts = num(&|_| 10.0);
@@ -89,10 +88,9 @@ fn write_table_as(
             (name("effect_dr_se").into(), Column::F32(&se)),
             (name("effect_dr_p").into(), Column::F32(&p)),
             (name("coexpr_lfdr").into(), Column::F32(&p)),
-            (name("effect_dr_pct").into(), Column::F32(&pct)),
-            (name("effect_dr_pct_lo").into(), Column::F32(&lo)),
-            (name("effect_dr_pct_hi").into(), Column::F32(&hi)),
-            // the outcome regression, the headline: the same as the doubly robust
+            (name("effect_dr_lo").into(), Column::F32(&log_lo)),
+            (name("effect_dr_hi").into(), Column::F32(&log_hi)),
+            // the outcome regression the same as the doubly robust
             (name("effect_outcome").into(), Column::F32(&effect)),
             (name("effect_outcome_se").into(), Column::F32(&se)),
             (name("effect_outcome_p").into(), Column::F32(&p)),
@@ -296,18 +294,20 @@ pub(crate) fn receivers(base: &Base, contacts: Contacts) -> Receivers {
 // * The list
 
 fn row(ligand: &str, receptor: &str, p: f64, pct: f64) -> PairRow {
+    let dr = EstimateRead {
+        effect: (1.0 + pct / 100.0).ln(),
+        se: 0.1,
+        p,
+        pct,
+        pct_lo: pct - 1.0,
+        pct_hi: pct + 1.0,
+    };
     PairRow {
         ligand: ligand.into(),
         receptor: receptor.into(),
         key: (ligand.to_uppercase().into(), receptor.to_uppercase().into()),
         warnings: "".into(),
-        effect: (1.0 + pct / 100.0).ln(),
-        effect_dr_se: 0.1,
-        effect_dr_p: p,
         coexpression_lfdr: p,
-        pct,
-        pct_lo: pct - 1.0,
-        pct_hi: pct + 1.0,
         threshold: 0.0,
         n_receivers: 100,
         n_competent: 40,
@@ -318,15 +318,9 @@ fn row(ligand: &str, receptor: &str, p: f64, pct: f64) -> PairRow {
             over: f64::NAN,
             p: f64::NAN,
         }; 1],
-        // the outcome regression, the headline: the same as the doubly robust
-        outcome: EstimateRead {
-            effect: (1.0 + pct / 100.0).ln(),
-            se: 0.1,
-            p,
-            pct,
-            pct_lo: pct - 1.0,
-            pct_hi: pct + 1.0,
-        },
+        dr,
+        // the outcome regression the same as the doubly robust
+        outcome: dr,
         ipw: EstimateRead::NOT_READ,
     }
 }
@@ -652,7 +646,7 @@ fn the_runs_tables_are_the_full_one_then_its_subsets() {
     assert_eq!((row.tau_top, row.tau_top_weight), (2.0, 0.8_f32 as f64));
     let c = v.curve().unwrap();
     assert_eq!(c.top, Some(2.0));
-    assert_eq!(c.average, Some(row.effect));
+    assert_eq!(c.average, Some(row.estimate(Estimator::default()).effect));
     // The subset keeps the pair selected, co-expression's lfdr fitted within the subset.
     v.load(1).unwrap();
     assert_eq!(v.selected_row().unwrap().name(), "L1:R1");
@@ -663,7 +657,10 @@ fn the_runs_tables_are_the_full_one_then_its_subsets() {
     // with no curve of its own, its average and top threshold still read
     let row = v.selected_row().unwrap().clone();
     assert_eq!(v.curve().unwrap().top, Some(2.0));
-    assert_eq!(v.curve().unwrap().average, Some(row.effect));
+    assert_eq!(
+        v.curve().unwrap().average,
+        Some(row.estimate(Estimator::default()).effect)
+    );
     // A run without a table has no layer.
     assert!(LraView::new(Vec::new()).unwrap().is_none());
 }
@@ -992,12 +989,10 @@ fn view_lra_marks_pairs_by_name_or_as_shown() {
     assert!(marked(&r).is_empty());
 }
 
-/// The list shows and sorts by the estimate asked for: the headline (DR)
-/// unless the outcome regression or overlap weighting is chosen, each with
-/// its own p and interval; a table without the column reads none.
+/// The list shows and sorts by the estimate asked for, each with its own p
+/// and interval; a table without the column reads none.
 #[test]
 fn the_list_shows_and_sorts_by_the_estimate_asked_for() {
-    use crate::lr_activity::ligand_effect::output::Estimator;
     let mut r = rows();
     // the outcome regression ranks the pairs the other way round
     for (k, row) in r.iter_mut().enumerate() {

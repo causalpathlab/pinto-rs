@@ -389,7 +389,7 @@ pub struct ViewArgs {
         value_enum,
         default_value = "outcome",
         help_heading = "Ligand-receptor pairs (pinto lra)",
-        help = "With --pair: the estimate the potential outcomes and the curve are read by: outcome (the headline), dr or ipw"
+        help = "With --pair: the estimate the potential outcomes and the curve are read by: outcome (default), dr or ipw (the inverse-probability terms; no ipw curve, dr's drawn)"
     )]
     pub lra_estimate: crate::lr_activity::ligand_effect::output::Estimator,
 

@@ -6,16 +6,19 @@ use super::lattice;
 use super::marginal_run::{
     run_on_the_test_tissue, test_tissue_contacts, test_tissue_row, TestRunChoices,
 };
-use crate::lr_activity::ligand_effect::crossfit::LEFT_OUT;
+use crate::lr_activity::ligand_effect::contacts::Contacts;
+use crate::lr_activity::ligand_effect::crossfit::{CrossFit, LEFT_OUT, MIN_TILES_PER_FOLD};
 use crate::lr_activity::ligand_effect::dose::contact_dose;
 use crate::lr_activity::ligand_effect::link_community_scope::{
-    link_community_sizes, pairs_of_link_community, q_scope, shard_path, table_and_thresholds_paths,
-    LinkCommunityInputs,
+    community_scope, link_community_sizes, pairs_of_link_community, q_scope,
+    restrict_folds_to_community, shard_path, table_and_thresholds_paths, CommunityNotFitted,
+    CommunityScope, LinkCommunityInputs, StratumKind,
 };
 use crate::lr_activity::ligand_effect::output::collect::{
     are_tables, by_link_community_path, collect_link_community_tables,
 };
 use crate::lr_activity::ligand_effect::pipeline::merge;
+use crate::lr_activity::ligand_effect::receivers::receiver_rows;
 use crate::lr_activity::ligand_effect::shard::Shard;
 use crate::lr_activity::ligand_effect::tissue::{Tissue, TissueInputs, TissueOpts};
 use crate::util::common::Mat;
@@ -28,6 +31,14 @@ const SIDE: usize = 30;
 /// The [`SIDE`]-square lattice as a tissue; with `community` (its number,
 /// each contact's community, the fewest receivers) a `--link-community` one.
 fn tissue_of(community: Option<(i64, &[i64], usize)>) -> anyhow::Result<Tissue> {
+    typed_tissue_of(community, None)
+}
+
+/// [`tissue_of`] with each cell's type `cell_type`, when given.
+fn typed_tissue_of(
+    community: Option<(i64, &[i64], usize)>,
+    cell_type: Option<&[u32]>,
+) -> anyhow::Result<Tissue> {
     let n = SIDE * SIDE;
     let (coords, pairs) = lattice(SIDE);
     let bin: Vec<usize> = (0..n).map(|i| (i / SIDE) / 10).collect();
@@ -50,7 +61,7 @@ fn tissue_of(community: Option<(i64, &[i64], usize)>) -> anyhow::Result<Tissue> 
             identity: &identity,
             identity_bin: &bin,
             log1p_depth: &depth,
-            cell_type: None,
+            cell_type,
             region: None,
             link_community: community_inputs.as_ref(),
         },
@@ -364,5 +375,115 @@ fn a_merges_table_is_known_from_its_inputs_names() {
     assert_eq!(
         merge_output_of_inputs(&shards("o.lra.parquet"), "m"),
         "m.lra.by-link-community.parquet"
+    );
+}
+
+// * One design for a community, alone or in the stratified run
+
+/// Each lattice cell's type by its column: below 10 type 0, below 25 type 1
+/// (the most common, the tissue's reference), the rest type 2.
+fn band_types() -> Vec<u32> {
+    (0..SIDE * SIDE)
+        .map(|i| match i % SIDE {
+            c if c < 10 => 0,
+            c if c < 25 => 1,
+            _ => 2,
+        })
+        .collect()
+}
+
+/// `--link-community K` and the stratified run's community K fit one
+/// design: the same folds, scopes and per-type effect modifiers, also for a
+/// community whose receivers are all of one type that is not the tissue's
+/// reference (an indicator constant on its receivers would otherwise split
+/// the effect under the ridge in one path and not the other).
+#[test]
+fn a_community_of_one_type_fits_one_design_alone_and_in_the_stratified_run() {
+    let types = band_types();
+    let names: Vec<Box<str>> = vec!["t0".into(), "t1".into(), "t2".into()];
+    // community 1: the links within the type-0 band, columns 0 to 9
+    let communities = left_and_right_communities(10);
+    let alone = typed_tissue_of(Some((1, &communities, 1)), Some(&types))
+        .unwrap()
+        .with_cell_type_names(names.clone());
+    let whole = typed_tissue_of(None, Some(&types))
+        .unwrap()
+        .with_cell_type_names(names);
+    assert_eq!(whole.type_modifiers.len(), 2, "three types on the tissue");
+    let (coords, pairs) = lattice(SIDE);
+    let (_, row_of) = receiver_rows(&coords, &pairs);
+    let inputs = LinkCommunityInputs {
+        link_community: 1,
+        pairs: pairs_of_link_community(&pairs, &communities, 1),
+        min_receivers: 1,
+    };
+    let scope = community_scope(&inputs, &row_of, &whole.contacts).unwrap();
+    let in_the_stratified_run = whole.community_view(scope).unwrap().parts;
+    assert!(
+        alone.type_modifiers.is_empty(),
+        "its receivers are all type 0"
+    );
+    assert_eq!(in_the_stratified_run.type_modifiers, alone.type_modifiers);
+    assert_eq!(in_the_stratified_run.cf.fold, alone.cf.fold);
+    assert_eq!(in_the_stratified_run.scopes, alone.scopes);
+    assert_eq!(in_the_stratified_run.scope_rows, alone.scope_rows);
+    let labels: Vec<&str> = alone.scopes.iter().map(|(l, _)| &**l).collect();
+    assert_eq!(labels, ["all", "type:t0"]);
+}
+
+/// A community's exposure counts its own contacts only where some receiver
+/// loses a contact to it: a community of every link counts none of its own.
+#[test]
+fn a_community_counts_its_own_contacts_only_where_they_differ_from_the_tissues() {
+    let (_, pairs) = lattice(SIDE);
+    let everything = vec![5i64; pairs.len()];
+    let every_link = tissue_of(Some((5, &everything, 1))).unwrap();
+    let scope = every_link.community.as_ref().unwrap();
+    assert!(!scope.exposure_contact_count_differs);
+    assert_eq!(scope.kind, StratumKind::LinkCommunity(5));
+    assert_eq!(scope.name, "link community 5");
+    let communities = left_and_right_communities(SIDE / 2);
+    let left_half = tissue_of(Some((1, &communities, 1))).unwrap();
+    // the half's edge column loses its contacts across the edge
+    assert!(left_half.community.unwrap().exposure_contact_count_differs);
+}
+
+/// A stratum keeps the tissue's tiles: one whose receivers leave a fold
+/// fewer than [`MIN_TILES_PER_FOLD`] of them is fitted all the same, the
+/// count read on its own folds; one leaving a fold none is not, and the
+/// refusal names it.
+#[test]
+fn a_strata_folds_count_its_own_tiles_and_an_empty_fold_is_refused() {
+    // two folds of 10 tiles each, one row per tile
+    let fold: Vec<u8> = (0..20).map(|i| (i % 2) as u8).collect();
+    let cluster: Vec<u32> = (0..20).collect();
+    let folds = CrossFit::new(fold, 2, cluster);
+    assert_eq!(folds.fewest_tiles_per_fold(), 10);
+    let no_links: [(usize, usize); 0] = [];
+    let contacts = Contacts::from_pairs(20, &no_links);
+    let scope = |inside: &dyn Fn(usize) -> bool| {
+        let in_community: Vec<bool> = (0..20).map(inside).collect();
+        let kind = (
+            StratumKind::LinkCommunity(7),
+            "link community 7".to_string(),
+        );
+        let exposure_contacts = Contacts::from_pairs(20, &no_links);
+        CommunityScope::new(kind, exposure_contacts, in_community, &contacts, 1).unwrap()
+    };
+    // 16 rows, 8 tiles in each fold
+    let restricted = restrict_folds_to_community(&folds, &scope(&|i| i < 16)).unwrap();
+    assert_eq!(restricted.fewest_tiles_per_fold(), MIN_TILES_PER_FOLD);
+    // 14 rows, 7 tiles in each fold: fitted, short of the tissue's 8
+    let restricted = restrict_folds_to_community(&folds, &scope(&|i| i < 14)).unwrap();
+    assert_eq!(restricted.fewest_tiles_per_fold(), MIN_TILES_PER_FOLD - 1);
+    // the even rows alone: fold 1 holds none
+    let e = restrict_folds_to_community(&folds, &scope(&|i| i % 2 == 0))
+        .err()
+        .expect("fold 1 holds none of its receivers");
+    assert!(e.downcast_ref::<CommunityNotFitted>().is_some());
+    let e = e.to_string();
+    assert!(
+        e.starts_with("link community 7: a cross-fitting fold holds none"),
+        "{e}"
     );
 }

@@ -4,10 +4,6 @@ use super::inference::{Estimate, ONE_CLUSTER_DF};
 use super::overlap::NuisanceOpts;
 use crate::lr_activity::args::RegionJackknife;
 
-/// Overlap weight below which a receiver's exposure counts as nearly
-/// determined by its confounders.
-pub const NEAR_DETERMINED_H: f64 = 0.01;
-
 /// Competence thresholds averaged over (share of an identity bin detecting
 /// the receptor).
 pub const COMPETENCE_GRID: [f64; 3] = [0.05, 0.1, 0.2];
@@ -20,7 +16,9 @@ pub const BENCHMARK_COMPETENCE: [f64; 1] = [0.1];
 /// estimand's median standard error ([`super::averaging::abf_weights`]).
 pub const ABF_PRIOR_SCALE: f64 = 10.0;
 
-/// Quantiles of the positive exposures the curve visits beside τ = 0.
+/// Quantiles of the positive doses of a pair's arm receivers (the stratum's
+/// receivers competent at the middle competence threshold) the curve visits
+/// beside τ = 0 ([`super::curve::curve_taus`]).
 pub const CURVE_QUANTILES: [f64; 3] = [0.25, 0.5, 0.75];
 
 /// Multiplier draws for the simultaneous band.
@@ -37,7 +35,7 @@ pub struct EffectOpts {
     /// to count as competent, averaged over ([`COMPETENCE_GRID`]); the
     /// benchmark plants on one.
     pub competences: &'static [f64],
-    /// Read the pair beyond its headline threshold: the threshold–response
+    /// Read the pair beyond its own threshold: the threshold–response
     /// curve, and the average over those thresholds
     /// ([`super::thresholds::over_thresholds`]).
     pub curve: bool,
@@ -94,6 +92,13 @@ impl EffectOpts {
     /// resting on a few points. So does a subgroup inside one variance
     /// cluster: its clustered SE is a rounding residue with no degrees of
     /// freedom; it comes back with `df` 0 to say so ([`ONE_CLUSTER_DF`]).
+    ///
+    /// A rejection removes the estimate (`theta`, `se`, `df`), not the
+    /// description of the data it was made on: the counts (`n`,
+    /// `n_treated`) and the fit's overlap diagnostics (`mean_h`, `ess`) are
+    /// kept, so a line with no estimate still says how thin its arms or
+    /// its overlap were. [`super::inference::usable`] reads only the
+    /// estimate, so the averages still leave the rejected one out.
     pub fn guard(&self, (e, sums): (Estimate, Vec<f64>)) -> (Estimate, Vec<f64>) {
         let thin = self.thin_arm(e.n, e.n_treated)
             // NaN fails both comparisons, so a NaN estimate counts as thin.
@@ -103,9 +108,18 @@ impl EffectOpts {
             || e.mean_h < self.min_overlap;
         let one_cluster = !thin && e.theta.is_finite() && (e.df.is_nan() || e.df <= 0.0);
         if thin || one_cluster {
-            let nan = Estimate::nan(e.n, e.n_treated);
-            let df = if one_cluster { ONE_CLUSTER_DF } else { nan.df };
-            (Estimate { df, ..nan }, vec![0.0; sums.len()])
+            let df = if one_cluster {
+                ONE_CLUSTER_DF
+            } else {
+                f64::NAN
+            };
+            let rejected = Estimate {
+                theta: f64::NAN,
+                se: f64::NAN,
+                df,
+                ..e
+            };
+            (rejected, vec![0.0; sums.len()])
         } else {
             (e, sums)
         }

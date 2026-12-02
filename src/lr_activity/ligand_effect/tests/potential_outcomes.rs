@@ -96,7 +96,7 @@ fn the_doubly_robust_effects_average_to_lras_estimate_at_the_threshold() {
         receiver_outcomes(inp, Some(row.threshold), &[])
     })
     .unwrap();
-    assert_close(overlap_weighted_dr(&reads), at.effect, "at the headline τ");
+    assert_close(overlap_weighted_dr(&reads), at.effect, "at the own τ");
     // and at the τ the viewer draws, where the average leans most
     let at_top = curve
         .iter()

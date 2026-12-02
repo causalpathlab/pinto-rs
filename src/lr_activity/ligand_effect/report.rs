@@ -9,9 +9,10 @@
 //! effect's the clustered one, which no jackknife widens. Co-expression, a
 //! baseline that spatial autocorrelation shifts and widens alike in every
 //! pair, also gets Efron's local fdr within its section, under the null
-//! fitted to the bulk of the section's pairs and under `N(0, 1)`.
+//! fitted to the bulk of the section's pairs.
 
 use super::inference::{normal_score_of_upper_p, ONE_CLUSTER_DF};
+use super::jackknife::{slot, ESTIMATORS};
 use super::options::thin_arm;
 use super::rows::EffectRow;
 use crate::util::local_fdr::{two_groups, NormalNull};
@@ -38,41 +39,28 @@ pub fn report(rows: &mut [EffectRow], min_arm: usize) {
             .iter()
             .map(|&i| normal_score_of_upper_p(rows[i].field_methods.coexpression_log_odds.p_value))
             .collect();
-        let (coexpression_lfdr, coexpression_lfdr_theoretical_null) =
-            coexpression_local_fdr(section, &coexpression_z);
-        let ligands: Vec<String> = idx
-            .iter()
-            .map(|&i| rows[i].ligand.to_ascii_uppercase())
-            .collect();
-        let mut pairs_of_ligand: std::collections::HashMap<&str, usize> = Default::default();
-        for l in &ligands {
-            *pairs_of_ligand.entry(l).or_default() += 1;
-        }
+        let coexpression_lfdr = coexpression_local_fdr(section, &coexpression_z);
         for (k, &i) in idx.iter().enumerate() {
             let r = &mut rows[i];
-            r.n_pairs_same_ligand = pairs_of_ligand[ligands[k].as_str()];
             r.coexpression_lfdr = coexpression_lfdr[k];
-            r.coexpression_lfdr_theoretical_null = coexpression_lfdr_theoretical_null[k];
             r.warnings = warnings(r, min_arm);
         }
     }
 }
 
 /// Co-expression's local fdr over one section's scores `z` (one-sided,
-/// positive), under the null fitted to their bulk and under `N(0, 1)`; NaN
-/// in a section too small to fit, and under the fitted null where the bulk
-/// has no spread.
-fn coexpression_local_fdr(section: &str, z: &[f64]) -> (Vec<f64>, Vec<f64>) {
+/// positive), under the null fitted to their bulk; NaN in a section too
+/// small to fit, or where the bulk has no spread.
+fn coexpression_local_fdr(section: &str, z: &[f64]) -> Vec<f64> {
     let finite = z.iter().filter(|x| x.is_finite()).count();
     if finite < MIN_STATISTICS_FOR_LOCAL_FDR {
         log::info!(
             "co-expression, section {section}: {finite} scores, too few for a local fdr \
              ({MIN_STATISTICS_FOR_LOCAL_FDR} needed)"
         );
-        return (vec![f64::NAN; z.len()], vec![f64::NAN; z.len()]);
+        return vec![f64::NAN; z.len()];
     }
-    let theoretical = two_groups(z, NormalNull::THEORETICAL);
-    let empirical = match NormalNull::empirical(z) {
+    match NormalNull::empirical(z) {
         Some(null) => {
             let fit = two_groups(z, null);
             log::info!(
@@ -88,45 +76,105 @@ fn coexpression_local_fdr(section: &str, z: &[f64]) -> (Vec<f64>, Vec<f64>) {
             log::info!("co-expression, section {section}: no spread in the bulk, no fitted null");
             vec![f64::NAN; z.len()]
         }
-    };
-    (empirical, theoretical.lfdr)
+    }
 }
 
-/// Why the row's competent effect has no estimate.
+/// Why the doubly robust competent effect (`effect_dr`) was refused by the
+/// guard ([`super::options::EffectOpts::guard`]), or has nothing to read.
 fn not_estimable_reason(row: &EffectRow, min_arm: usize) -> String {
     let head = row.effects.competent;
     if row.n_competent == 0 {
-        "not estimable: no receptor-competent receivers".into()
+        "no receptor-competent receivers".into()
     } else if thin_arm(min_arm, head.n, head.n_treated) {
         format!(
-            "not estimable: thin arm ({} exposed, {} unexposed competent receivers; \
+            "thin arm ({} exposed, {} unexposed competent receivers; \
              internal guard min_arm {min_arm}, see outputs.lra.settings in the manifest)",
             head.n_treated,
             head.n.saturating_sub(head.n_treated),
         )
     } else if head.df == ONE_CLUSTER_DF {
-        "not estimable: the competent receivers lie in one variance cluster (spatial \
-         tile), so the standard error has no degrees of freedom"
+        "the competent receivers lie in one variance cluster (spatial tile), so the \
+         standard error has no degrees of freedom"
             .into()
     } else {
-        "not estimable: low overlap (mean overlap weight or its effective sample size \
-         under the internal guards min_overlap / min_ess, see outputs.lra.settings in the \
-         manifest)"
-            .into()
+        format!(
+            "low overlap (mean overlap weight {:.3}, effective sample size {:.0}, of the \
+             refused fits; internal guards min_overlap / min_ess, see outputs.lra.settings \
+             in the manifest)",
+            head.mean_h, head.ess
+        )
     }
 }
 
-/// The row's warnings: why it has no estimate, or that its SE could not be
-/// widened by the tile jackknife.
+/// The row's warnings, each naming the estimators (by their columns) it
+/// is about, so an estimator with an estimate is never read as without
+/// one: which of the competent effect's estimators have no estimate and
+/// why, and which estimators the tile jackknife left without an SE.
+///
+/// `effect_ipw` and `effect_outcome` are read only where `effect_dr` passes
+/// the guard ([`super::effects`]), so a refusal of `effect_dr` leaves them
+/// without an estimate for the same reason. `effect_unadj` needs no fit: it
+/// shares that reason only where an arm of its own is empty (no competent
+/// receiver, or none exposed or unexposed), which the reason's counts show.
+/// Any other estimator without an estimate, `effect_unadj` among them, had
+/// no usable standard error at any exposure threshold and competence level
+/// ([`NO_TILE_VARIANCE`]).
 fn warnings(row: &EffectRow, min_arm: usize) -> String {
-    let head = row.effects.competent;
-    if !(head.theta.is_finite() && head.se.is_finite()) {
-        not_estimable_reason(row, min_arm)
-    } else if row.jackknife.failed() {
-        "the tile jackknife could not run (deleting a tile leaves an arm thin): its SE is \
-         the clustered one, likely too small for a region in few tiles"
-            .into()
-    } else {
-        String::new()
+    let e = &row.effects;
+    let lost = row.jackknife.without_se;
+    let estimate = |j: usize| ESTIMATORS[j].1(e);
+    let missing = |j: usize| {
+        let x = estimate(j);
+        !(x.theta.is_finite() && x.se.is_finite()) && !lost[j]
+    };
+    // the guard's reason: for the fitted estimators wherever it refused
+    // `effect_dr`; for `effect_unadj` where an arm of its own is empty,
+    // which is that reason's thin arm (or no competent receiver) too
+    let refused = |j: usize| {
+        if j == slot::UNADJ {
+            let x = estimate(j);
+            x.n_treated == 0 || x.n_treated == x.n
+        } else {
+            !e.competent.theta.is_finite()
+        }
+    };
+    let named = |js: &[usize]| -> String {
+        let names: Vec<&str> = js.iter().map(|&j| ESTIMATORS[j].0).collect();
+        names.join(", ")
+    };
+    let (by_guard, by_tiles): (Vec<usize>, Vec<usize>) = slot::COMPETENT_EFFECT
+        .filter(|&j| missing(j))
+        .partition(|&j| refused(j));
+    let mut out = Vec::new();
+    if !by_guard.is_empty() {
+        out.push(format!(
+            "{} not estimable: {}",
+            named(&by_guard),
+            not_estimable_reason(row, min_arm)
+        ));
     }
+    if !by_tiles.is_empty() {
+        out.push(format!(
+            "{} not estimable: {NO_TILE_VARIANCE}",
+            named(&by_tiles)
+        ));
+    }
+    let lost: Vec<usize> = (0..ESTIMATORS.len()).filter(|&j| lost[j]).collect();
+    if !lost.is_empty() {
+        out.push(format!(
+            "no standard error for {}: deleting a tile leaves the estimate undefined, so \
+             its tile jackknife (on a region line under --region-jackknife refit, the \
+             refitting one) has none",
+            named(&lost)
+        ));
+    }
+    out.join("; ")
 }
+
+/// Why an estimator that passed every guard has no estimate: no analysis
+/// (exposure threshold, competence level, weighting) gave it a usable
+/// standard error ([`super::inference::usable`]), so neither Rubin's rules
+/// nor the average over thresholds has one to read.
+const NO_TILE_VARIANCE: &str = "at no exposure threshold and competence level does it have a \
+     standard error: deleting a tile leaves it undefined there (an arm within a single tile), \
+     or fewer than two tiles carry it";

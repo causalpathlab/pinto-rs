@@ -124,7 +124,8 @@ pub(super) fn cells_of(roles: &[CellRole]) -> Vec<usize> {
 
 /// One method's result on one stratum: its statistic, its standard error and
 /// that error's degrees of freedom where the method has them (NaN where
-/// not), and its p value.
+/// not: a method tested on its permutation null's moments has no sampling
+/// SE, so NaN by definition), and its p value.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct MethodResult {
     pub statistic: f64,
@@ -154,7 +155,10 @@ impl MethodResult {
         p_value: f64::NAN,
     };
 
-    /// A statistic with its p and no SE.
+    /// A statistic with its p and no SE: a method whose p is a normal tail
+    /// on its permutation null's moments (the cell-type test, Moran's I,
+    /// the contact score), which has no sampling SE, so its SE and df are
+    /// NaN by definition.
     fn statistic_and_p(statistic: f64, p_value: f64) -> Self {
         Self {
             statistic,
@@ -186,23 +190,31 @@ impl PairExpression {
 /// The field methods' results on one stratum ([`field_method_results`]).
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct FieldMethodResults {
-    /// CellPhoneDB/CellChat cell-type test: the score of the most significant
-    /// tested sender type → receiver type pair, and its p Bonferroni-corrected
-    /// over the tested pairs.
+    /// The cell-type test (`cellphonedb_*`): CellChat's law-of-mass-action
+    /// score, mean ligand in the sender type × mean receptor in the
+    /// receiver type (not CellPhoneDB's mean of the two means), under
+    /// CellPhoneDB's cell-type label permutation and its 10% detection
+    /// threshold. The score of the most significant tested sender type →
+    /// receiver type pair, and that pair's p (a normal tail on the null's
+    /// moments) Bonferroni-corrected over the tested pairs; SE and df NaN
+    /// by definition.
     pub cellphonedb_celltype_test: MethodResult,
     /// Sender type × receiver type pairs the cell-type test tested.
     pub cellphonedb_type_pairs_tested: usize,
-    /// SpatialDM bivariate Moran's I.
+    /// SpatialDM bivariate Moran's I, its p a normal tail on its
+    /// permutation null's moments; SE and df NaN by definition.
     pub spatialdm_bivariate_moran: MethodResult,
-    /// NICHES/COMMOT contact co-expression score.
+    /// NICHES/COMMOT contact co-expression score, its p a normal tail on
+    /// its permutation null's moments; SE and df NaN by definition.
     pub niches_contact_score: MethodResult,
     /// Jeffreys co-expression log odds, with its tile-clustered SE and df.
     pub coexpression_log_odds: MethodResult,
 }
 
-#[cfg(test)]
 impl FieldMethodResults {
-    /// No method read: a line built by hand in a test.
+    /// No method read: a null draw's line, which the null table does not
+    /// hold them on ([`super::estimate::LinesFor::NullDraw`]), or a line
+    /// built by hand in a test.
     pub const NONE: Self = Self {
         cellphonedb_celltype_test: MethodResult::NONE,
         cellphonedb_type_pairs_tested: 0,

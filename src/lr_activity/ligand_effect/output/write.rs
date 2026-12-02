@@ -3,8 +3,8 @@
 use super::columns::Columns;
 use crate::lr_activity::ligand_effect::field_methods::{FieldMethodResults, MethodResult};
 use crate::lr_activity::ligand_effect::null_draws::NullRow;
-use crate::lr_activity::ligand_effect::rows::{CurvePoint, EffectRow, Moments};
-use crate::lr_activity::ligand_effect::simulate::{GroupKind, RegionRead, SimRow, StratumRead};
+use crate::lr_activity::ligand_effect::rows::{CurvePoint, EffectRow};
+use crate::lr_activity::ligand_effect::simulate::{GroupKind, SimRow, StratumRead};
 
 /// The `q_scope` of a table of every pair. The column (named when tables
 /// carried BH q-values) names the pairs co-expression's local fdr is fitted
@@ -29,24 +29,48 @@ pub fn refuse_q_value_columns<'a>(mut names: impl Iterator<Item = &'a str>) -> a
 }
 
 /// `{out}.lra.parquet`: one row per pair and section (`all` for the pooled
-/// row). The headline's [`super::super::rows::Moments`] are computed here.
+/// row). `stratum_kind`, right after `section`, says what the line's
+/// stratum is, outer level first, comma separated
+/// ([`crate::lr_activity::ligand_effect::rows::stratum_kind`]): on the whole
+/// tissue `whole` (the pooled line), `section`, `region`, `receiver_type`
+/// (a `type:<name>` line); on a link community `link_community`,
+/// `link_community,section`, `link_community,region`,
+/// `link_community,receiver_type`; on a cell-type stratum of one receiving
+/// type over any sender `receiver_type`, `receiver_type,section`,
+/// `receiver_type,region`; on a sending -> receiving type pair `type_pair`,
+/// `type_pair,section`, `type_pair,region`. Each run's table carries it,
+/// and so do the tables collected from them, merged shards' tables, the
+/// null draws' ([`write_null`]) and `lra simulate`'s by-stratum table
+/// ([`write_sim_strata`]).
 /// `q_scope` says which pairs co-expression's local fdr was fitted over:
 /// [`Q_SCOPE_ALL`], or a `--only` subset. Every line carries every field
 /// method estimated on its stratum ([`field_method_columns`]).
 ///
 /// Every method is written alike ([`Columns::method`]): its statistic,
 /// `_se`, `_df` and `_p`. lra's estimators (`effect_dr`, `effect_outcome`,
-/// `effect_ipw`, `effect_unadj`) carry their delete-one-tile jackknife SE
-/// ([`crate::lr_activity::ligand_effect::jackknife::EstimatorJackknife`]),
+/// `effect_ipw`, `effect_unadj`, `effect_dr_contrast`, `effect_dr_vs_rest`)
+/// carry their delete-one-tile jackknife SE
+/// ([`crate::lr_activity::ligand_effect::jackknife::EstimatorJackknife`])
+/// where every replicate is estimable, else NaN, flagged in `warnings`; on
+/// a region row `effect_dr`, `effect_dr_contrast` and `effect_dr_vs_rest`
+/// take the larger of it and their clustered SE, widened further under
+/// `--region-jackknife refit`. `jackknife_ratio` and
+/// `jackknife_vs_rest_ratio` are `effect_dr_se` and `effect_dr_vs_rest_se`
+/// over their SE before the jackknife (Rubin's rules and the threshold
+/// mixture, fits taken as known), on every line; `jackknife_tiles` the tiles
+/// it deleted. `effect_dr_incompetent` keeps its clustered SE;
 /// `marginal_cor` its tile-clustered SE
 /// ([`crate::lr_activity::ligand_effect::association::marginal_correlation`]),
-/// each with a two-sided p on the t reference with its df.
+/// each with a two-sided p on the t reference with its df. `effect_ipw` is
+/// the Hájek overlap-weighted contrast (exposed weighted `1 − e`, unexposed
+/// `e`, normalized within each arm): the overlap population's (ATO) effect,
+/// not inverse-probability weighting despite its name.
+///
+/// `warnings` names, by column, each estimator of the competent effect
+/// without an estimate and why, and each estimator the tile jackknife left
+/// without an SE ([`crate::lr_activity::ligand_effect::report::report`]).
 pub fn write_effects(path: &str, rows: &[EffectRow], q_scope: &str) -> anyhow::Result<()> {
-    let moments: Vec<(&EffectRow, Moments)> = rows
-        .iter()
-        .map(|r| (r, Moments::of(&r.effects.competent)))
-        .collect();
-    let mut c = Columns::new(&moments);
+    let mut c = Columns::new(rows);
     effect_columns(&mut c);
     c.s("q_scope", |_| q_scope);
     c.write(path)
@@ -55,15 +79,11 @@ pub fn write_effects(path: &str, rows: &[EffectRow], q_scope: &str) -> anyhow::R
 /// A table row that carries an effect row ([`effect_columns`]).
 pub(super) trait CarriesEffect {
     fn effect(&self) -> &EffectRow;
-    fn moments(&self) -> &Moments;
 }
 
-impl CarriesEffect for (&EffectRow, Moments) {
+impl CarriesEffect for EffectRow {
     fn effect(&self) -> &EffectRow {
-        self.0
-    }
-    fn moments(&self) -> &Moments {
-        &self.1
+        self
     }
 }
 
@@ -71,6 +91,7 @@ impl CarriesEffect for (&EffectRow, Moments) {
 /// every field method's after them ([`field_method_columns`]).
 pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>) {
     c.s("section", |x| &x.effect().section)
+        .s("stratum_kind", |x| &x.effect().stratum_kind)
         .s("ligand", |x| &x.effect().ligand)
         .s("receptor", |x| &x.effect().receptor)
         .i("n_targets", |x| x.effect().n_targets)
@@ -85,10 +106,6 @@ pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>) {
         .method("effect_outcome", |x| x.effect().effects.outcome)
         .method("effect_dr", |x| x.effect().effects.competent)
         .f("coexpression_lfdr", |x| x.effect().coexpression_lfdr)
-        .f("coexpression_lfdr_theoretical_null", |x| {
-            x.effect().coexpression_lfdr_theoretical_null
-        })
-        .i("n_pairs_same_ligand", |x| x.effect().n_pairs_same_ligand)
         .est("effect_dr_section", |x| x.effect().effects.steps[0])
         .est("effect_dr_spatial", |x| x.effect().effects.steps[1])
         .est("effect_dr_identity", |x| x.effect().effects.steps[2])
@@ -101,24 +118,15 @@ pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>) {
             x.effect().jackknife.versus_rest
         })
         .i("jackknife_tiles", |x| x.effect().jackknife.replicates)
-        .f("effect_dr_log10_bf", |x| x.effect().effects.abf.log10_bf)
         .f("tau_top", |x| x.effect().effects.abf.top_tau)
         .f("tau_top_weight", |x| x.effect().effects.abf.top_weight)
-        .f("mean_overlap", |x| x.effect().effects.competent.mean_h)
-        .f("overlap_ess", |x| x.effect().effects.competent.ess)
-        .f("near_determined_share", |x| {
-            x.effect().effects.near_determined
-        })
-        .f("exposure_eta2", |x| x.effect().exposure_eta2)
-        .i("n_competent_bins", |x| x.effect().n_competent_bins)
-        .i("n_incompetent_bins", |x| x.effect().n_incompetent_bins)
         .s("warnings", |x| &x.effect().warnings)
-        .f("effect_dr_lo", |x| x.moments().lo)
-        .f("effect_dr_hi", |x| x.moments().hi)
-        .f("effect_dr_pct", |x| x.moments().pct)
-        .f("effect_dr_pct_sd", |x| x.moments().pct_sd)
-        .f("effect_dr_pct_lo", |x| x.moments().pct_lo)
-        .f("effect_dr_pct_hi", |x| x.moments().pct_hi)
+        .f("effect_dr_lo", |x| {
+            x.effect().effects.competent.interval().0
+        })
+        .f("effect_dr_hi", |x| {
+            x.effect().effects.competent.interval().1
+        })
         .f("effect_ipw_lo", |x| x.effect().effects.ipw.interval().0)
         .f("effect_ipw_hi", |x| x.effect().effects.ipw.interval().1)
         .f("effect_outcome_lo", |x| {
@@ -132,17 +140,31 @@ pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>) {
 
 /// Every field method's columns, read off each line's results by `of`
 /// ([`crate::lr_activity::ligand_effect::field_methods`]): each method's
-/// statistic, standard error and its degrees of freedom (NaN for a method
-/// without them) and its one-sided p, in f64 so a small p keeps its
-/// digits for a `-log10 p`; and the CellPhoneDB test's type pairs tested.
-/// - `cellphonedb_score`, `cellphonedb_se`, `cellphonedb_df`, `cellphonedb_p`:
-///   the CellPhoneDB/CellChat cell-type test;
-/// - `spatialdm_moran_i`, `spatialdm_se`, `spatialdm_df`, `spatialdm_p`:
-///   SpatialDM's bivariate Moran's I;
-/// - `niches_contact_score`, `niches_se`, `niches_df`, `niches_p`: the
-///   NICHES/COMMOT contact co-expression score;
+/// statistic, standard error, its degrees of freedom and its one-sided p,
+/// in f64 so a small p keeps its digits for a `-log10 p`; and the
+/// cell-type test's type pairs tested. Every method has the same four
+/// columns, so one long-form melt reads them all; a method tested on its
+/// permutation null's moments has no sampling SE, so its `_se` and `_df`
+/// are NaN by definition, on every line, not a failure to compute them.
+/// - `cellphonedb_score`, `cellphonedb_p` (`cellphonedb_se`,
+///   `cellphonedb_df` NaN by definition): the cell-type test. The score is
+///   CellChat's law-of-mass-action product, mean ligand in the sender type
+///   × mean receptor in the receiver type, not CellPhoneDB's mean of the
+///   two means, tested under CellPhoneDB's cell-type label permutation
+///   among the stratum's cells, over the type pairs that pass CellPhoneDB's
+///   10% detection threshold; the line's score and p are those of its most
+///   significant tested type pair, the p (a normal tail on the null's
+///   moments) Bonferroni-corrected over the `cellphonedb_type_pairs_tested`
+///   pairs;
+/// - `spatialdm_moran_i`, `spatialdm_p` (`spatialdm_se`, `spatialdm_df` NaN
+///   by definition): SpatialDM's bivariate Moran's I, its z on the moments
+///   of the ligand permuted within sections;
+/// - `niches_contact_score`, `niches_p` (`niches_se`, `niches_df` NaN by
+///   definition): the NICHES/COMMOT contact co-expression score, the same
+///   null and test;
 /// - `coexpression_log_odds`, `coexpression_se`, `coexpression_df`,
-///   `coexpression_p`: the co-expression Jeffreys log odds.
+///   `coexpression_p`: the co-expression Jeffreys log odds, its SE
+///   tile-clustered, its p on t; the one field method with a sampling SE.
 pub(super) fn field_method_columns<'r, T>(
     c: &mut Columns<'r, T>,
     of: fn(&T) -> &FieldMethodResults,
@@ -169,10 +191,15 @@ pub(super) fn field_method_columns<'r, T>(
 }
 
 /// `{table}.null.parquet` ([`super::null_beside`]): one row per pair,
-/// section, null draw and estimator, with the estimate under that draw.
+/// section, null draw and estimator, with the estimate under that draw,
+/// its jackknife SE, df and two-sided p. `section` and `stratum_kind` are
+/// those of the table line it is the null of. `estimator` names it as
+/// [`crate::lr_activity::ligand_effect::null_draws::NULL_ESTIMATORS`] does:
+/// `dr` is the table's `effect_dr`, `outcome` its `effect_outcome`.
 pub fn write_null(path: &str, rows: &[NullRow]) -> anyhow::Result<()> {
     let mut c = Columns::new(rows);
     c.s("section", |r| &r.section)
+        .s("stratum_kind", |r| &r.stratum_kind)
         .s("ligand", |r| &r.ligand)
         .s("receptor", |r| &r.receptor)
         .s("null", |r| &r.null)
@@ -186,12 +213,22 @@ pub fn write_null(path: &str, rows: &[NullRow]) -> anyhow::Result<()> {
 }
 
 /// `{out}.lra.thresholds.parquet`: each pair's pooled effect at each
-/// exposure threshold, one row per pair and threshold: `tau` (`quantile` of
-/// the positive exposures), the outcome regression's effect (`effect_outcome`,
-/// its SE, df, p and pointwise 95% interval; the SE takes the fits as known)
-/// and the doubly robust one (`effect_dr`, the same, and the simultaneous
-/// 95% band over the pair's thresholds, `band_lo`, `band_hi`), the columns
-/// named as the contact-effect table's.
+/// exposure threshold, one row per pair and threshold: `tau` and its
+/// `quantile` (the share of the positive doses of the stratum's receivers
+/// competent at the middle competence threshold at or below `tau`), the
+/// outcome regression's effect (`effect_outcome`, its SE, df, p and
+/// pointwise 95% interval; SE and df its delete-one-tile jackknife's) and
+/// the doubly robust one (`effect_dr`, its cluster-robust SE, df, p and
+/// pointwise interval, and the simultaneous 95% band over the pair's
+/// thresholds, `band_lo`, `band_hi`).
+///
+/// Each point is one analysis: the plain program at the middle competence
+/// threshold ([`crate::lr_activity::ligand_effect::rows::CurvePoint`]), not combined over
+/// competence thresholds or program weightings, not averaged over
+/// thresholds and its `effect_dr` not widened by the tile jackknife. The
+/// columns are named as the contact-effect table's, but the row at its
+/// `exposure_threshold` is not its `effect_dr`: that one combines every
+/// analysis, averages over these thresholds and is jackknifed.
 pub fn write_thresholds(path: &str, rows: &[EffectRow]) -> anyhow::Result<()> {
     let pts: Vec<(&EffectRow, &CurvePoint)> = rows
         .iter()
@@ -254,6 +291,21 @@ pub(super) mod sim_cols {
 /// `effect_ipw_p`, `effect_outcome_p`: doubles, computed in f64, so a p
 /// below a float's smallest value is kept for a `-log10 p`). Numbers only:
 /// no call is made.
+///
+/// Every estimator and field-method column, `truth` and `truth_exposed`
+/// are the whole tissue's: its line of the by-stratum table
+/// ([`write_sim_strata`]), the pooled row of regular `lra`, under the same
+/// column names. The rest of that line (the nested adjustment sets'
+/// `effect_dr_section`, `_spatial`, `_identity`, the no-spill fit, the
+/// tile jackknife's record) is on that line alone. With a planted region, the
+/// `region_*` columns are the planted region's line of the by-stratum
+/// table (`section` `region:<name>`), against that region's truths:
+/// `region_truth`, `region_truth_exposed`; `region_estimate`, `region_se`,
+/// `region_df`, `region_p` its `effect_dr`; `region_vs_rest`,
+/// `region_vs_rest_se`, `region_vs_rest_p` its `effect_dr_vs_rest`;
+/// `region_jackknife_ratio`, `region_jackknife_vs_rest_ratio` its
+/// `jackknife_ratio`, `jackknife_vs_rest_ratio`. Every other method on the
+/// planted region (the field methods among them) is on that line alone.
 /// `planted` names the region every run's effect was planted in, if one.
 pub fn write_sim(path: &str, rows: &[SimRow], planted: Option<&str>) -> anyhow::Result<()> {
     sim_columns(rows, planted).write(path)
@@ -261,9 +313,11 @@ pub fn write_sim(path: &str, rows: &[SimRow], planted: Option<&str>) -> anyhow::
 
 /// A single-scenario call's table: [`write_sim`]'s columns, then `planted`
 /// (0/1), the row's label, one per row. A sweep scores each row by its p
-/// columns; a row not estimable has NaN scores. The scores are the
-/// pooled row's: with a planted region, its row's are `region_estimate` and
-/// `region_se`.
+/// columns; a row not estimable has NaN scores. Each column is read on the
+/// stratum [`write_sim`] says: every method on the whole tissue, and with a
+/// planted region lra's `effect_dr` on it in `region_estimate`,
+/// `region_se`, `region_df` and `region_p`; every method on the planted
+/// region is on its line of the by-stratum table ([`write_sim_strata`]).
 pub fn write_sim_scored(
     path: &str,
     rows: &[SimRow],
@@ -275,6 +329,21 @@ pub fn write_sim_scored(
     let mut c = sim_columns(rows, region);
     c.v("planted", label);
     c.write(path)
+}
+
+/// A simulated `lra` run: its call's planted scenario, described, and its
+/// replicate ([`lra_run_of`]).
+pub type LraRun = (String, usize);
+
+/// The `lra` run a simulated pair's reads belong to in the by-stratum table
+/// ([`write_sim_strata`]), where each stratum's p-values and local fdr are
+/// filled over one run's pairs: its call's planted scenario (a null pair's
+/// reads as its planted pairs',
+/// [`crate::lr_activity::ligand_effect::simulate::Scenario::planted_pairs_scenario`])
+/// and its replicate.
+pub fn lra_run_of(sim: &SimRow) -> LraRun {
+    let scenario = super::scenarios::describe(&sim.scenario.planted_pairs_scenario(), None);
+    (scenario, sim.scenario.rep)
 }
 
 /// One run's read on one stratum, as its row of the long table
@@ -289,29 +358,37 @@ struct StratumRow<'r> {
     planted: Option<bool>,
     /// The read's row with its p-values and local fdr filled.
     effect: EffectRow,
-    moments: Moments,
 }
 
 impl CarriesEffect for StratumRow<'_> {
     fn effect(&self) -> &EffectRow {
         &self.effect
     }
-    fn moments(&self) -> &Moments {
-        &self.moments
-    }
 }
 
 /// `{out}.lra-simulate.by-stratum.parquet`: every run read on every stratum,
-/// one row per run and stratum, the whole tissue first, then each link
-/// community, then each receiving cell type (by its name in `names`). A row
-/// is the row regular stratified `lra` writes for the stratum (its p-values
-/// and local fdrs over the pairs of one scenario in that stratum, as one
-/// `lra` run fills them), keyed as regular
-/// `lra`'s long tables are (`link_community`, `all` when the stratum is not
-/// one; `sender_type` and `receiver_type`, `*` for any), with the run's
-/// columns before it (`run`, numbering the runs as the simulation table's
-/// rows; `effect_pve`, `rep`, and `planted` where the call labels its
-/// pairs) and its truths: `causal` and `role`
+/// one row per run and stratum, the whole tissue first, then the planted
+/// region when there is one, then each link community, then each receiving
+/// cell type (by its name in `names`). A row is the row regular stratified
+/// `lra` writes for the stratum, keyed as regular `lra`'s long tables are
+/// (`link_community`, `all` when the stratum is not one; `sender_type` and
+/// `receiver_type`, `*` for any; the whole tissue and the planted region
+/// both `all`, `*`, `*`, told apart by `section`: `all` and
+/// `region:<name>`, as `lra --region` writes a region's row). Its
+/// `stratum_kind`, after `section` as on every lra table, is `whole` for
+/// the whole tissue, `region` for the planted region, `link_community` for a
+/// link community and `receiver_type` for a receiving cell type
+/// ([`crate::lr_activity::ligand_effect::rows::stratum_kind`]). Its local
+/// fdr is fitted over the pairs of one `lra`
+/// run on that stratum and section
+/// ([`crate::lr_activity::ligand_effect::report::report`]): those of one
+/// scenario and replicate, a single-scenario call's planted and null pairs
+/// together
+/// ([`crate::lr_activity::ligand_effect::simulate::Scenario::planted_pairs_scenario`]),
+/// as one `lra` run over all of them would. The run's columns come before
+/// it (`run`, numbering the runs as the simulation table's rows;
+/// `effect_pve`, `rep`, and `planted` where the call labels its pairs),
+/// then its truths: `causal` and `role`
 /// ([`crate::lr_activity::ligand_effect::simulate::StratumRead::causal`]),
 /// `reached_share`, `sign`, `truth`, `truth_exposed`. The path written.
 pub fn write_sim_strata(
@@ -334,23 +411,21 @@ pub fn write_sim_strata(
         .flat_map(|(run, sim)| sim.strata.iter().map(move |g| (run, sim, g)))
         .map(|(run, sim, g)| {
             let keys = match g.stratum {
-                StratumKey::Whole => [all(), any()],
+                StratumKey::Whole | StratumKey::PlantedRegion(_) => [all(), any()],
                 StratumKey::LinkCommunity(k) => [k.to_string(), any()],
                 StratumKey::CellType(c) => [all(), name(c)],
             };
             (run, sim, g, keys)
         })
         .collect();
-    // p-values and local fdrs per stratum and scenario replicate, over its
-    // pairs: what one stratified `lra` run fills its stratum's table with
-    let mut families: std::collections::BTreeMap<(&[String; 2], String, usize), Vec<usize>> =
+    // p-values and local fdr per stratum and replicate of one call's
+    // scenario, over its pairs, planted and null alike: what one stratified
+    // `lra` run fills its stratum's table with, `report` taking each section
+    // (the whole tissue's `all`, a region's) apart as it does there
+    let mut families: std::collections::BTreeMap<(&[String; 2], LraRun), Vec<usize>> =
         Default::default();
     for (i, (_, sim, _, keys)) in keyed.iter().enumerate() {
-        let scenario = super::scenarios::describe(&sim.scenario, None);
-        families
-            .entry((keys, scenario, sim.scenario.rep))
-            .or_default()
-            .push(i);
+        families.entry((keys, lra_run_of(sim))).or_default().push(i);
     }
     let mut effects: Vec<Option<EffectRow>> = vec![None; keyed.len()];
     for idx in families.values() {
@@ -371,7 +446,6 @@ pub fn write_sim_strata(
                 read,
                 keys,
                 planted: planted.map(|p| p[run]),
-                moments: Moments::of(&effect.effects.competent),
                 effect,
             }
         })
@@ -426,35 +500,32 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
         .f("effect_ipw_hi", |r| r.ipw().interval().1)
         .method("effect_outcome", |r| r.outcome())
         .method("effect_dr_incompetent", |r| r.incompetent())
-        .est("estimate_section", |r| r.steps()[0])
-        .est("estimate_spatial", |r| r.steps()[1])
-        .est("estimate_identity", |r| r.steps()[2])
         .method("effect_dr_contrast", |r| r.contrast())
         .i(DOSE_RESPONSE, |r| r.scenario.dose_response as usize)
         .f(DOSE_MIDPOINT, |r| r.scenario.dose_midpoint)
         .i(DOSE_ORDER, |r| r.scenario.dose_order as usize)
-        .f("mean_overlap", |r| r.estimate().mean_h)
         .f("misclassified", |r| r.misclassified)
         .f("seconds", |r| r.seconds);
     // the whole tissue's field methods, as its line of the by-stratum table
     field_method_columns(&mut c, |r| &r.whole().row.field_methods);
-    let g = |f: fn(&RegionRead) -> f64| move |r: &SimRow| r.region.as_ref().map_or(f64::NAN, f);
+    // the planted region's line of the by-stratum table, NaN without one
+    let g = |f: fn(&StratumRead) -> f64| move |r: &SimRow| r.planted_region().map_or(f64::NAN, f);
     c.f(REGION, |r| r.scenario.region.map_or(f64::NAN, f64::from))
         .s(PLANTED_REGION, |_| planted.unwrap_or_default())
         .f("region_truth", g(|x| x.truth))
         .f("region_truth_exposed", g(|x| x.truth_exposed))
-        .f("region_estimate", g(|x| x.estimate.theta))
-        .f("region_se", g(|x| x.estimate.se))
-        .f("region_df", g(|x| x.estimate.df))
-        .d("region_p", g(|x| x.estimate.p()))
-        .f("region_jackknife_ratio", g(|x| x.jackknife.competent))
+        .f("region_estimate", g(|x| x.estimate().theta))
+        .f("region_se", g(|x| x.estimate().se))
+        .f("region_df", g(|x| x.estimate().df))
+        .d("region_p", g(|x| x.estimate().p()))
+        .f("region_jackknife_ratio", g(|x| x.row.jackknife.competent))
         .f(
             "region_jackknife_vs_rest_ratio",
-            g(|x| x.jackknife.versus_rest),
+            g(|x| x.row.jackknife.versus_rest),
         )
-        .f("region_vs_rest", g(|x| x.versus_rest.theta))
-        .f("region_vs_rest_se", g(|x| x.versus_rest.se))
-        .d("region_vs_rest_p", g(|x| x.versus_rest.p()));
+        .f("region_vs_rest", g(|x| x.row.effects.versus_rest.theta))
+        .f("region_vs_rest_se", g(|x| x.row.effects.versus_rest.se))
+        .d("region_vs_rest_p", g(|x| x.row.effects.versus_rest.p()));
     c.text("causal_link_communities", |r| {
         let ids: Vec<String> = r
             .causal_link_communities

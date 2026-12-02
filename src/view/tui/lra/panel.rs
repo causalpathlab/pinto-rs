@@ -3,7 +3,6 @@
 //! together, and the job.
 
 use super::*;
-use crate::lr_activity::ligand_effect::output::Estimator;
 
 impl App<'_> {
     /// The layer's panel: the table, the filter, the pairs (each
@@ -132,11 +131,9 @@ impl App<'_> {
             let plain = TStyle::default();
             let estimator = v.filter().estimator;
             let shown_estimate = row.estimate(estimator);
-            let by = match estimator {
-                Estimator::Outcome => String::new(),
-                other => format!("{} · ", super::super::super::value_name(&other)),
-            };
-            prose(&format!("{by}{}", change(row, estimator)), plain, 2);
+            // the estimate shown named, whichever it is: none above another
+            let by = super::super::super::value_name(&estimator);
+            prose(&format!("{by} · {}", change(row, estimator)), plain, 2);
             let fitted_within = if subset { " (subset-fitted)" } else { "" };
             prose(
                 &format!(

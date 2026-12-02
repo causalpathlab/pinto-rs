@@ -5,11 +5,23 @@ use super::crossfit::CrossFit;
 use super::inference::{deletion_shift, tile_deletion_sd, Estimate};
 
 /// The weighted mean response of the exposed minus that of the unexposed over
-/// `rows`, with its delete-one-tile variance ([`tile_deletion_sd`]). Weight 1 is the unadjusted
-/// difference ([`super::effects::ScopeEffects::unadj`]),
-/// what a co-expression style comparison would report on the same scale; the
-/// overlap weight of a row's own arm ([`super::overlap::OverlapTerms::arm_weight`]) is inverse
-/// probability weighting, with no outcome model.
+/// `rows`, each arm's weights normalized within it (Hájek), with its
+/// delete-one-tile variance ([`tile_deletion_sd`]). Weight 1 is the
+/// unadjusted difference ([`super::effects::ScopeEffects::unadj`]), what a
+/// co-expression style comparison would report on the same scale; the
+/// overlap weight of a row's own arm
+/// ([`super::overlap::OverlapTerms::arm_weight`], `1 − e` exposed, `e`
+/// unexposed) is overlap weighting with no outcome model
+/// ([`super::effects::ScopeEffects::ipw`], `effect_ipw`): the overlap
+/// population's (ATO) contrast, not inverse-probability weighting.
+///
+/// Each arm's mean is a ratio of its own, so deleting a tile moves each by
+/// its own shift ([`deletion_shift`]); an arm whose weight lies in a single
+/// tile has no delete-one-tile variance (deleting that tile empties it), so
+/// the SE and df are NaN. Such an analysis enters no average over the
+/// competence, weighting and threshold choices, which need its variance
+/// ([`super::inference::usable`]), and a table line where every analysis
+/// has one reports no estimate.
 pub fn arm_contrast(
     y: &[f64],
     t: &[bool],

@@ -1,4 +1,5 @@
-//! Parquet + TSV readers for `pinto lra`'s co-expression methods.
+//! Parquet + TSV readers for `pinto lra`'s link-community co-expression
+//! methods (`--method coexpression-test`, `coexpression-scores`).
 //!
 //! Reads:
 //! - `{lc_prefix}.link_community.parquet` — per-edge (left_cell, right_cell, community).
