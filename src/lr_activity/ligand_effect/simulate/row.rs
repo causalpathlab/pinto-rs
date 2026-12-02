@@ -109,12 +109,12 @@ impl Stratum {
 pub enum GroupRole {
     /// Planted in it, reached, and identifiable ([`StratumRead::causal`]).
     Causal,
-    /// Not planted in it, but some of its receivers respond (a cell type
-    /// overlapping a causal community, or a community sharing receivers
-    /// with a causal one).
+    /// Not causal, but some of its receivers respond: a cell type
+    /// overlapping a causal community, a community sharing receivers with a
+    /// causal one, or a group planted in and reached whose truth is not
+    /// identifiable (zero, undefined, or flipped from the planted sign).
     Reached,
-    /// None of its receivers respond, planted in it or not. (A group planted
-    /// in and reached whose effect is not identifiable reads as reached.)
+    /// None of its receivers respond, planted in it or not.
     Untouched,
 }
 
@@ -201,11 +201,16 @@ impl StratumRead {
     /// (it has the planted effect's sign), at least one of its competent
     /// receivers truly responds (`reached_share` > 0), and the effect is
     /// identifiable there: its `truth`, the realized effect contrasted between
-    /// the arms the estimator sees in the group, is defined and nonzero, so an
-    /// unbiased estimator centres away from zero. A group planted in but not
+    /// the arms the estimator sees in the group, is defined, nonzero and of
+    /// the planted sign, so an unbiased estimator centres away from zero on
+    /// the side planted (heavy misclassification can flip a group's truth). A group planted in but not
     /// so reads as reached or untouched ([`GroupRole`]).
     pub fn causal(&self) -> bool {
-        self.sign != 0.0 && self.reached_share > 0.0 && self.truth.is_finite() && self.truth != 0.0
+        self.sign != 0.0
+            && self.reached_share > 0.0
+            && self.truth.is_finite()
+            && self.truth != 0.0
+            && self.truth.signum() == self.sign.signum()
     }
 
     pub fn role(&self) -> GroupRole {

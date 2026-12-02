@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const STAGES: [&str; 9] = [
+const STAGES: [&str; 11] = [
     "frame",
     "main fits",
     "no-spill fit",
@@ -12,10 +12,14 @@ const STAGES: [&str; 9] = [
     "band",
     "region jackknife (its refits also count as main fits)",
     "(in fits: outcome ridge",
-    "propensity)",
+    "propensity",
+    "propensity's influence built",
+    "its tile shifts read)",
 ];
 pub const RIDGE: usize = 7;
 pub const LOGISTIC: usize = 8;
+pub const INFLUENCE: usize = 9;
+pub const SHIFTS: usize = 10;
 pub const FRAME: usize = 0;
 pub const MAIN: usize = 1;
 pub const NOSPILL: usize = 2;

@@ -83,6 +83,7 @@ pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>, margi
         .f("exposure_threshold", |x| x.effect().threshold)
         .f("coexpr_log_or", |x| x.effect().coexpr_log_or)
         .f("coexpr_se", |x| x.effect().coexpr_se)
+        .f("coexpr_df", |x| x.effect().coexpr_df)
         .est("marginal_cor", |x| x.effect().marginal_cor)
         .est("effect_unadj", |x| x.effect().effects.unadj)
         .est_interval("effect_ipw", |x| x.effect().effects.ipw)
@@ -513,6 +514,7 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
         .f("contact_p", b(|x| x.contact_p))
         .f("coexpr_log_or", b(|x| x.coexpr_log_or))
         .f("coexpr_se", b(|x| x.coexpr_se))
+        .f("coexpr_df", b(|x| x.coexpr_df))
         .f("coexpr_p", b(|x| x.coexpr_p))
         .f("seconds", |r| r.seconds)
         .f("baseline_seconds", |r| r.baseline_seconds);

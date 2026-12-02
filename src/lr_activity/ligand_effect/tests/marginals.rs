@@ -240,7 +240,7 @@ fn the_flag_adds_the_marginal_columns_and_nothing_else() {
     let row = || {
         EffectRow::pending(
             ScopeEffects::zip_with(&[], |_| none),
-            (f64::NAN, f64::NAN),
+            (f64::NAN, f64::NAN, f64::NAN),
             f64::NAN,
         )
     };
@@ -261,6 +261,7 @@ fn the_flag_adds_the_marginal_columns_and_nothing_else() {
         "exposure_threshold",
         "coexpr_log_or",
         "coexpr_se",
+        "coexpr_df",
         "marginal_cor",
         "marginal_cor_se",
         "effect_unadj",
@@ -415,10 +416,10 @@ fn the_type_pair_table_has_a_row_per_tested_type_pair() {
     assert!(x[4].iter().chain(&x[5]).all(|&d| d >= 0.1));
 }
 
-/// With many tested type pairs the Bonferroni summary can stop permuting
-/// early, but the per-type-pair table's p and q need every permutation
-/// asked for: with 144 type pairs, early stopping stops short, and the
-/// table's run does not.
+/// The summary's permutations can stop early, once every type pair has
+/// seen enough exceedances, but the per-type-pair table's p and q need every
+/// permutation asked for: with 144 type pairs, early stopping stops short,
+/// and the table's run does not.
 #[test]
 fn the_type_pair_table_gets_every_permutation() {
     let t = tissue(false);

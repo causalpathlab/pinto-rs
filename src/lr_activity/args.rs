@@ -110,11 +110,11 @@ pub struct LraInputArgs {
         value_enum,
         default_value_t = RegionJackknife::NoRefit,
         help_heading = "Input",
-        help = "How a region row's SE is widened near significance",
-        long_help = "How a --region row whose effect, or contrast with the rest, has p < 0.2\n\
-                     is checked by a delete-one-tile jackknife over the tiles of its\n\
-                     sections; its SEs are widened by the jackknife over the clustered SE,\n\
-                     never narrowed.\n\
+        help = "How a region row's SE is widened by the tile jackknife",
+        long_help = "How every --region row, its effect and its contrast with the rest, is\n\
+                     checked by a delete-one-tile jackknife over the tiles of its sections;\n\
+                     its SEs are widened by the jackknife over the clustered SE, never\n\
+                     narrowed.\n\
                      no-refit (default): the tile leaves the averages alone, the nuisance\n\
                      fits kept, all replicates read from one pass of them.\n\
                      refit: each replicate refits the nuisance models without the tile,\n\
@@ -361,13 +361,13 @@ pub struct SrtLrActivityArgs {
         default_value_t = crate::lr_activity::ligand_effect::PERMUTATIONS,
         requires = "marginal_baselines",
         value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..),
-        help = "Permutations of each --marginal-baselines test",
-        long_help = "Permutations of each --marginal-baselines permutation test (needs\n\
-                     --marginal-baselines). Moran's I and the contact score stop early once\n\
-                     their side of 5% is settled; the cell-type test runs all N, since\n\
-                     its per-type-pair table's p and q need them. Its summary is\n\
-                     Bonferroni-corrected over the type pairs, so with m tested type pairs\n\
-                     it can reject only when m / (1 + N) < 0.05: many types need more."
+        help = "Permutations of the --marginal-baselines cell-type test",
+        long_help = "Permutations of the --marginal-baselines cell-type label test (needs\n\
+                     --marginal-baselines), all N run, since its per-type-pair table's p\n\
+                     and q need them. Its summary is Bonferroni-corrected over the type\n\
+                     pairs, so its p is at least m / (1 + N) with m tested type pairs: many\n\
+                     types need more. Moran's I and the contact score run none: their p is\n\
+                     the z-score test on the exact moments of their permutation null."
     )]
     pub marginal_permutations: usize,
 

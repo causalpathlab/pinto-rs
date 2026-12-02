@@ -705,8 +705,8 @@ pub fn simulate(
         opts,
     };
     let mut avg = read_rows(tissue, rows, &fit)?;
-    // The planted region's row is jackknifed in every run, as `lra` would a
-    // region row near significance: the benchmark measures the widened row.
+    // The planted region's row is jackknifed in every run, as `lra` jackknifes
+    // every region row: the benchmark measures the widened row.
     let jack = match region_rows {
         Some(_) => {
             let j = jackknife(rows, tissue, &scope_rows[1], &fit)?;

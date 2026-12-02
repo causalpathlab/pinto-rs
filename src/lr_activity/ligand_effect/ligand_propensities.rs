@@ -97,8 +97,13 @@ pub(super) fn ligand_shares(
                 });
             }
         }
-        let ridge = prep.eopts.nuisance.ridge;
-        let fitted = fit_tasks(design, &tissue.cf, &tasks, ridge, Some(budget))?;
+        let fitted = fit_tasks(
+            design,
+            &tissue.cf,
+            &tasks,
+            prep.eopts.nuisance.ridge,
+            Some(budget),
+        )?;
         for ((g, tau), p) in owners.into_iter().zip(fitted) {
             shares[g].insert(tau, step, p);
         }

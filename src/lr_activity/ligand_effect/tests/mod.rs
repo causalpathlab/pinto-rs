@@ -19,6 +19,7 @@ mod planted_cell_type;
 mod planted_community;
 #[cfg(feature = "view")]
 mod potential_outcomes;
+mod propensity_influence;
 #[cfg(feature = "view")]
 mod receivers;
 mod regions;

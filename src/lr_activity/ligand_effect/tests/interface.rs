@@ -69,7 +69,7 @@ fn the_table_gives_ipw_and_the_regression_each_an_interval() {
         outcome,
         ..ScopeEffects::zip_with(&[], |_| none)
     };
-    let row = EffectRow::pending(effects, (f64::NAN, f64::NAN), f64::NAN);
+    let row = EffectRow::pending(effects, (f64::NAN, f64::NAN, f64::NAN), f64::NAN);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("o.lra.parquet");
     let path = path.to_str().unwrap();

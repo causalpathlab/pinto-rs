@@ -5,6 +5,7 @@ use super::dose::Exposure;
 use super::inference::Estimate;
 use super::options::EffectOpts;
 use super::overlap::{overlap_terms_with, propensity, OverlapTerms, PairInputs, Propensity};
+use super::propensity_influence::PropensityInfluence;
 use super::regression::standardize;
 use super::response::Response;
 use super::timing;
@@ -233,11 +234,31 @@ fn pair_propensity(
     }
 }
 
+/// How many own columns a ligand has on `tissue` ([`ligand_cols`]): own
+/// ligand and niche, and over a stratum's own contacts their count, log and
+/// linear.
+pub(super) fn ligand_col_count(tissue: &Tissue) -> usize {
+    2 + 2 * usize::from(super::dose::counts_stratum_contacts(
+        tissue,
+        tissue.exposure_contacts(),
+    ))
+}
+
 /// A ligand's own propensity columns at `exposure`: own ligand and niche,
-/// standardized. What its share's propensities are fitted on
+/// and over a stratum's own contacts their count (log and linear, as the
+/// design counts the tissue's), standardized. Being own columns, a
+/// stratum's count enters every adjustment step's propensity, where the
+/// tissue's, a design group after depth, enters the full fit's alone: a
+/// stratum's `section`, `spatial` and `identity` steps adjust for its
+/// contact count, the tissue's do not. What its share's propensities are fitted on
 /// ([`super::ligand_propensities`]), and what a pair reads them with.
 pub(super) fn ligand_cols(exposure: &Exposure) -> Vec<Vec<f64>> {
-    vec![standardize(&exposure.own), standardize(&exposure.niche)]
+    let mut cols = vec![standardize(&exposure.own), standardize(&exposure.niche)];
+    if let Some(d) = &exposure.stratum_contact_count {
+        let log: Vec<f64> = d.iter().map(|x| x.ln_1p()).collect();
+        cols.extend([standardize(&log), standardize(d)]);
+    }
+    cols
 }
 
 /// Columns as slices.
@@ -331,6 +352,33 @@ impl<'a> ThresholdFits<'a> {
             None => self.main.as_deref(),
         };
         e.ok_or_else(|| anyhow::anyhow!("the propensity (step {step:?}) is not fitted"))
+    }
+
+    /// The main propensity's infinitesimal jackknife on `design` and `cf`
+    /// (those it was fitted on, ridge `lambda`), built the first time a pair
+    /// asks and then shared by every pair of the ligand, and the ligand's own
+    /// columns it reads ([`PropensityInfluence::tile_shifts`]).
+    pub(super) fn propensity_influence(
+        &self,
+        design: DesignView<'_>,
+        cf: &CrossFit,
+        lambda: f64,
+    ) -> anyhow::Result<(&PropensityInfluence, Vec<&[f64]>)> {
+        let prop = self.propensity(None)?;
+        let cols = slices(&self.ligand_cols);
+        if prop.influence.get().is_none() {
+            let task = super::batched_propensity::Task {
+                t: &self.exposure.t,
+                cols: cols.clone(),
+            };
+            let built = timing::time(timing::INFLUENCE, || {
+                PropensityInfluence::new(design, cf, &task, &prop.coef, lambda)
+            })?;
+            // another pair may have built it meanwhile: the same either way
+            let _ = prop.influence.set(built);
+        }
+        let inf = prop.influence.get().expect("built above");
+        Ok((inf, cols))
     }
 }
 

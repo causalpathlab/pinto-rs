@@ -2,9 +2,9 @@
 //! [`coexpression`] is also the column `pinto lra` reports, and all of which
 //! `pinto lra --marginal-baselines` reports beside it ([`marginals`]): the ligand–receptor
 //! statistics in common use, none of which adjusts for a confounder, each
-//! asked the same question as the estimator ("is the pair interacting?")
-//! and tested at the same 5% level, one-sided (more co-expression than
-//! chance). They see what the estimator sees: the detected (possibly
+//! asked the same question as the estimator ("is the pair interacting?"),
+//! each with its one-sided p (more co-expression than chance). They see
+//! what the estimator sees: the detected (possibly
 //! shifted) ligand and the receptor, as depth-normalized `log1p(x / sf)`
 //! (detection for the co-expression log odds).
 //!
@@ -31,31 +31,30 @@
 //!   the row-standardized contact graph, `I = (n / S0) Σ_ij w_ij L̃_i R̃_j /
 //!   √(Σ L̃² Σ R̃²)`. Null: ligand permuted across cells within each section.
 //!   SpatialDM weights pairs by a Gaussian kernel of distance; here the
-//!   contact graph is the kernel.
+//!   contact graph is the kernel. Its p is SpatialDM's z-score test:
+//!   the normal's upper tail at the statistic's z under that permutation
+//!   null, from the null's exact mean and variance (no permutations run).
 //! - **Contact co-expression score** (NICHES, Raredon et al. 2022; COMMOT,
 //!   Cang et al. 2023, without its optimal transport): `Σ_contacts L_i R_j`
 //!   over both orientations of every contact. Null: ligand permuted across
-//!   cells within each section, sharing the permutations of Moran's I.
+//!   cells within each section, its p the same z-score test.
 //! - The co-expression log odds ratio `pinto lra` reports
 //!   ([`coexpression`], Jeffreys), with its normal p.
 //!
-//! Permutation p-values are `(1 + #{null ≥ observed}) / (1 + permutations)`.
+//! The cell-type test's p is `(1 + #{null ≥ observed}) / (1 + permutations run)`.
 //! Permutations run in seeded chunks, a round of chunks in parallel, so a
 //! run is reproducible whatever the thread count.
 //!
-//! **Cost.** The permutations stop early once the side of 5% is settled
-//! (curtailed sampling, the sequential idea of Besag & Clifford 1991,
-//! Biometrika 78:301): after each round, when every statistic already has
-//! so many exceedances that even none in the remaining permutations would
-//! leave its p (Bonferroni-scaled for the cell-type test) at or above 5%,
-//! the rest are skipped and p is read from the permutations run. Rejection
-//! is therefore exactly what all the permutations would give, on the same
-//! permutation stream, so the calibration is unchanged; only a
-//! non-rejecting p is estimated from fewer permutations. Subsampling the
-//! rows instead would change the statistic and save nothing on a tissue of
-//! a few thousand receivers.
+//! **Cost.** The cell-type test's permutations stop early once every type
+//! pair has [`STOP_EXCEEDANCES`] exceedances (the stopping rule of Besag &
+//! Clifford 1991, Biometrika 78:301, checked at the end of each round; the
+//! p is read as `(1 + e) / (1 + n)` over the `n` run, a little above their
+//! `h / n`): each p is then estimated to about
+//! the same relative precision wherever it falls, with no level built in,
+//! and a strong pair still runs every permutation. Moran's I and the
+//! contact score run none: one pass over the contacts gives their z.
 
-use super::inference::upper_normal_p;
+use super::inference::{t_upper_p, upper_normal_p};
 use super::tissue::Tissue;
 use crate::lr_activity::edge_scores::jeffreys_log_odds;
 use crate::lr_activity::input::UNASSIGNED;
@@ -84,8 +83,10 @@ const TYPE_BITS: usize = 3;
 /// (CellPhoneDB's default threshold).
 const MIN_DETECTED: f64 = 0.1;
 
-/// The level every method is tested at.
-const ALPHA: f64 = 0.05;
+/// Exceedances after which a permutation test's p is estimated well
+/// enough (Besag & Clifford 1991): its relative error is about
+/// `1 / √h` wherever p falls, whatever level a reader then reads it at.
+const STOP_EXCEEDANCES: usize = 20;
 
 /// One run's baselines: each statistic and its one-sided p (NaN where the
 /// statistic is undefined, which never rejects).
@@ -102,6 +103,8 @@ pub struct Baselines {
     pub contact_p: f64,
     pub coexpr_log_or: f64,
     pub coexpr_se: f64,
+    /// The co-expression SE's df: the effective tiles less one.
+    pub coexpr_df: f64,
     pub coexpr_p: f64,
 }
 
@@ -220,7 +223,7 @@ fn perm_p(exceed: usize, perms: usize) -> f64 {
 /// Run `total` permutations in chunks, a round of [`ROUND`] at a time in
 /// parallel: `f(rng, k)` handles `k` permutations and returns its
 /// exceedance counts, which are summed. After each round, `settled(counts)`
-/// says whether the side of 5% can no longer change; then the rest are
+/// says whether every p is estimated well enough; then the rest are
 /// skipped. Returns the counts and the permutations run.
 fn permuted<F>(
     seed: u64,
@@ -258,12 +261,6 @@ where
     (counts, done)
 }
 
-/// Whether `exceed` exceedances leave a p, scaled by `m` (Bonferroni), at
-/// or above [`ALPHA`] whatever the rest of the `total` permutations give.
-fn cannot_reject(exceed: usize, m: usize, total: usize) -> bool {
-    perm_p(exceed, total) * m as f64 >= ALPHA
-}
-
 /// Every baseline on one pair's ligand and receptor counts, as the
 /// benchmark scores them: types from the identity bins, [`PERMUTATIONS`]
 /// permutations.
@@ -289,9 +286,9 @@ pub fn baselines(
 /// Every baseline on one pair's counts, the cell-type test on `labels` and
 /// each permutation test on up to `permutations` permutations, and the
 /// cell-type test with each of its type pairs. With `early_stop` the
-/// cell-type test stops once its Bonferroni summary cannot reject, which is
-/// all the summary needs; without it every type pair gets every
-/// permutation, as a per-type-pair p and q need.
+/// cell-type test stops once every type pair has [`STOP_EXCEEDANCES`]
+/// exceedances, which the summary's p needs no more than; without it
+/// every type pair gets every permutation, as a per-type-pair p and q need.
 pub fn marginals(
     tissue: &Tissue,
     ligand_counts: &[f64],
@@ -316,10 +313,10 @@ pub fn marginals(
         early_stop,
     );
     let (celltype_score, celltype_p, celltype_tested) = types.summary();
-    let (moran_i, moran_p, contact_score, contact_p) =
-        spatial(tissue, &xl, &xr, mix_seed(seed, 2), permutations);
+    let (moran_i, moran_p, contact_score, contact_p) = spatial(tissue, &xl, &xr);
     let all = vec![true; n];
-    let (coexpr_log_or, coexpr_se) = coexpression(tissue, ligand_counts, receptor_counts, &all);
+    let (coexpr_log_or, coexpr_se, coexpr_df) =
+        coexpression(tissue, ligand_counts, receptor_counts, &all);
     let b = Baselines {
         celltype_score,
         celltype_p,
@@ -330,7 +327,8 @@ pub fn marginals(
         contact_p,
         coexpr_log_or,
         coexpr_se,
-        coexpr_p: upper_normal_p(coexpr_log_or / coexpr_se),
+        coexpr_df,
+        coexpr_p: t_upper_p(coexpr_log_or / coexpr_se, coexpr_df),
     };
     (b, types)
 }
@@ -433,7 +431,7 @@ fn celltype(
     let (sl, sr) = type_sums(ty, xl, xr, k);
     let obs = scores(&sl, &sr);
     let m = tested.len();
-    let settled = |c: &[usize]| early_stop && c.iter().all(|&e| cannot_reject(e, m, permutations));
+    let settled = |c: &[usize]| early_stop && c.iter().all(|&e| e >= STOP_EXCEEDANCES);
     let (exceed, perms) = permuted(seed, m, permutations, settled, |rng, perms| {
         let mut lab = ty.clone();
         let mut hit = vec![0usize; m];
@@ -470,15 +468,13 @@ fn celltype(
 
 // * Contact statistics
 
-/// (Moran's I, its p, contact score, its p), sharing one set of up to
-/// `permutations` ligand permutations within sections.
-fn spatial(
-    tissue: &Tissue,
-    xl: &[f64],
-    xr: &[f64],
-    seed: u64,
-    permutations: usize,
-) -> (f64, f64, f64, f64) {
+/// (Moran's I, its p, contact score, its p). Each statistic is the
+/// ligand's dot product with a vector fixed under the null (the receptor's
+/// row-standardized lag; the receptor summed over contacts), and its p is
+/// the upper tail of the normal at its z under permutations of the ligand
+/// within sections ([`within_section_z`]): SpatialDM's z-score test, on the
+/// exact moments of the permutation null these ports share.
+fn spatial(tissue: &Tissue, xl: &[f64], xr: &[f64]) -> (f64, f64, f64, f64) {
     let n = tissue.n();
     let nan = (f64::NAN, f64::NAN, f64::NAN, f64::NAN);
     let mean = |v: &[f64]| v.iter().sum::<f64>() / n.max(1) as f64;
@@ -501,43 +497,45 @@ fn spatial(
         .collect();
     let around = tissue.contacts.sum(xr);
     let moran_scale = n as f64 / s0.max(1.0) / (ssl * ssr).sqrt();
-    // Centring ligand is a shift by its mean, unchanged by permutation.
+    // Centring ligand is a shift by its mean, unchanged by permutation, so
+    // Moran's I is an increasing affine map of its dot product: the same z.
     let lag_total: f64 = lag.iter().sum();
-    let moran = |dot: f64| moran_scale * (dot - ml * lag_total);
     let dot = |v: &[f64]| xl.iter().zip(v).map(|(x, y)| x * y).sum::<f64>();
-    let (i_obs, c_obs) = (moran(dot(&lag)), dot(&around));
+    let (i_dot, c_obs) = (dot(&lag), dot(&around));
+    let i_obs = moran_scale * (i_dot - ml * lag_total);
     let sections = tissue.section.iter().max().map_or(1, |&s| s as usize + 1);
     let mut rows: Vec<Vec<usize>> = vec![Vec::new(); sections];
     for i in 0..n {
         rows[tissue.section[i] as usize].push(i);
     }
-    let settled = |c: &[usize]| c.iter().all(|&e| cannot_reject(e, 1, permutations));
-    let (exceed, perms) = permuted(seed, 2, permutations, settled, |rng, perms| {
-        let mut vals: Vec<Vec<f64>> = rows
-            .iter()
-            .map(|r| r.iter().map(|&i| xl[i]).collect())
-            .collect();
-        let mut hit = vec![0usize; 2];
-        for _ in 0..perms {
-            let (mut a, mut b) = (0.0, 0.0);
-            for (r, v) in rows.iter().zip(vals.iter_mut()) {
-                v.shuffle(rng);
-                for (&i, &x) in r.iter().zip(v.iter()) {
-                    a += x * lag[i];
-                    b += x * around[i];
-                }
-            }
-            hit[0] += at_least(moran(a), i_obs) as usize;
-            hit[1] += at_least(b, c_obs) as usize;
+    let p = |v: &[f64], obs: f64| upper_normal_p(within_section_z(xl, v, &rows, obs));
+    (i_obs, p(&lag, i_dot), c_obs, p(&around, c_obs))
+}
+
+/// The z of `obs = x · v` under permutations of `x` within each section
+/// (the rows of `rows`), from the exact moments of that null: each section
+/// `s` of `m` rows adds `m x̄ v̄` to the mean and `S_x S_v / (m − 1)` to the
+/// variance (`S` the sum of squares about the section's mean), the
+/// sections permuted independently. NaN where nothing can move (every
+/// section constant in `x` or in `v`).
+pub(super) fn within_section_z(x: &[f64], v: &[f64], rows: &[Vec<usize>], obs: f64) -> f64 {
+    let (mut mean, mut var) = (0.0, 0.0);
+    for r in rows.iter().filter(|r| !r.is_empty()) {
+        let m = r.len() as f64;
+        let xm = r.iter().map(|&i| x[i]).sum::<f64>() / m;
+        let vm = r.iter().map(|&i| v[i]).sum::<f64>() / m;
+        mean += m * xm * vm;
+        if r.len() > 1 {
+            let sx: f64 = r.iter().map(|&i| (x[i] - xm).powi(2)).sum();
+            let sv: f64 = r.iter().map(|&i| (v[i] - vm).powi(2)).sum();
+            var += sx * sv / (m - 1.0);
         }
-        hit
-    });
-    (
-        i_obs,
-        perm_p(exceed[0], perms),
-        c_obs,
-        perm_p(exceed[1], perms),
-    )
+    }
+    if var > 0.0 {
+        (obs - mean) / var.sqrt()
+    } else {
+        f64::NAN
+    }
 }
 
 /// The co-expression log odds of the scope's receivers (`inside`) with
@@ -546,33 +544,85 @@ fn spatial(
 /// community's or cell-type stratum's own), one oriented instance per
 /// receiver and sender (every contact, both ways, over the whole tissue).
 /// The Jeffreys log odds ratio of ligand detected in the sender and
-/// receptor detected in the receiver, and its SE.
+/// receptor detected in the receiver, its SE clustered by the receiver's
+/// tile as every lra SE is, and the SE's df (read on t, as they are): the delta method's influence of an
+/// instance in cell `ab` is `±1 / (n_ab + ½)` (+ on the diagonal), summed
+/// within tiles. With every instance a cluster of its own this is Woolf's
+/// variance; contacts sharing a cell, and detection correlated in space,
+/// are counted by the clustering instead of assumed away.
 pub fn coexpression(
     tissue: &Tissue,
     ligand_counts: &[f64],
     receptor_counts: &[f64],
     inside: &[bool],
-) -> (f64, f64) {
-    let (mut n, mut n11, mut nl, mut nr) = (0usize, 0usize, 0usize, 0usize);
+) -> (f64, f64, f64) {
+    // per tile: instances in each cell, [11, 10 (ligand only), 01, 00]
+    let tiles = tissue
+        .cf
+        .cluster
+        .iter()
+        .max()
+        .map_or(0, |&c| c as usize + 1);
+    let mut cells = vec![[0usize; 4]; tiles];
     for (j, adj) in tissue.exposure_contacts().adj.iter().enumerate() {
         if !inside[j] {
             continue;
         }
         let r = receptor_counts[j] > 0.0;
+        let tile = &mut cells[tissue.cf.cluster[j] as usize];
         for &i in adj {
             // sender i, receiver j
             let l = ligand_counts[i as usize] > 0.0;
-            n += 1;
-            nl += l as usize;
-            nr += r as usize;
-            n11 += (l && r) as usize;
+            tile[match (l, r) {
+                (true, true) => 0,
+                (true, false) => 1,
+                (false, true) => 2,
+                (false, false) => 3,
+            }] += 1;
         }
     }
+    tile_clustered_log_odds(&cells)
+}
+
+/// The Jeffreys log odds of the instances counted per tile in `cells`
+/// (each `[11, 10, 01, 00]`: ligand and receptor detected, ligand only,
+/// receptor only, neither), its tile-clustered SE and the SE's df, the
+/// effective tiles less one ([`coexpression`]); NaN where the table is
+/// refused or empty.
+pub(super) fn tile_clustered_log_odds(cells: &[[usize; 4]]) -> (f64, f64, f64) {
+    let total = cells.iter().fold([0usize; 4], |mut t, c| {
+        (0..4).for_each(|k| t[k] += c[k]);
+        t
+    });
+    let n: usize = total.iter().sum();
     if n == 0 {
-        return (f64::NAN, f64::NAN);
+        return (f64::NAN, f64::NAN, f64::NAN);
     }
-    let (lor, se) = jeffreys_log_odds(n, n11, nl, nr);
-    (lor as f64, se as f64)
+    let (n11, nl, nr) = (total[0], total[0] + total[1], total[0] + total[2]);
+    let (lor, _) = jeffreys_log_odds(n, n11, nl, nr);
+    if !lor.is_finite() {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    }
+    // each cell's influence on the log odds, and each tile's sum of them
+    // less its share of the total (the shrunk cells leave it near, not at, 0)
+    let slope: [f64; 4] = std::array::from_fn(|k| {
+        let s = if k == 0 || k == 3 { 1.0 } else { -1.0 };
+        s / (total[k] as f64 + 0.5)
+    });
+    let influence = |c: &[usize; 4]| (0..4).map(|k| slope[k] * c[k] as f64).sum::<f64>();
+    let per_instance = influence(&total) / n as f64;
+    // each tile's delete-one shift: its sum over one less its share of the
+    // instances
+    let shifts: Vec<f64> = cells
+        .iter()
+        .filter(|c| c.iter().any(|&x| x > 0))
+        .map(|c| {
+            let m = c.iter().sum::<usize>() as f64;
+            super::inference::deletion_shift(influence(c) - per_instance * m, m / n as f64)
+        })
+        .collect();
+    let (se, df) = super::inference::tile_deletion_sd(&shifts);
+    (lor as f64, se, df)
 }
 
 /// Benjamini–Hochberg q-values, as the cell-type baseline's published

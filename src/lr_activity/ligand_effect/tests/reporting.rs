@@ -73,6 +73,8 @@ fn row(section: &str, ligand: &str, z: f64, zc: f64) -> EffectRow {
         threshold: 0.0,
         coexpr_log_or: zc * 0.1,
         coexpr_se: 0.1,
+        // the normal reference, as a z
+        coexpr_df: f64::INFINITY,
         marginal_cor: nan,
         effects: ScopeEffects {
             effect: est(z * 0.05, 0.05),

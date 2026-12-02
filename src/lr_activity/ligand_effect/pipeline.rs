@@ -429,10 +429,12 @@ const LIGANDS_TOGETHER: usize = 48;
 
 /// Ligands fitted together: [`LIGANDS_TOGETHER`], fewer when half the memory
 /// budget would not hold them, each holding until its pairs are done its
-/// share's propensities, its two own columns and its exposures (one
+/// share's propensities, its own columns
+/// ([`super::fits::ligand_col_count`]) and its exposures (one
 /// receiver-length vector's worth) ([`ligand_memory`]).
 fn ligands_together(prep: &Prepared) -> usize {
-    let per_ligand = ligand_memory(3, &prep.tissue);
+    let own = super::fits::ligand_col_count(&prep.tissue);
+    let per_ligand = ligand_memory(own + 1, &prep.tissue);
     (pair_memory_budget(prep.memory_budget) / 2 / per_ligand.max(1)).clamp(1, LIGANDS_TOGETHER)
 }
 

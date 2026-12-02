@@ -25,7 +25,10 @@
 //!
 //! `Y(1) − Y(0)` is the receiver's effect on the response's log scale; for
 //! the doubly robust estimator it is the AIPW pseudo-outcome, whose
-//! overlap-weighted mean is the table's `effect_dr` at that threshold. The
+//! overlap-weighted mean is the doubly robust effect at that threshold for
+//! one competence level and weighting (the middle and the plain); the
+//! table's `effect_dr` combines those choices by Rubin's rules and averages
+//! the thresholds. The
 //! outcome model is linear with an exposure effect that differs only by
 //! competence, so its pooled `m₁ − m₀` is one value per competence level.
 //!

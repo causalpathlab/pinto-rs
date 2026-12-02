@@ -11,7 +11,7 @@
 //! pair, also gets Efron's local fdr within its section, under the null
 //! fitted to the bulk of the section's pairs and under `N(0, 1)`.
 
-use super::inference::{upper_normal_p, ONE_CLUSTER_DF};
+use super::inference::{normal_score_of_upper_p, t_upper_p, ONE_CLUSTER_DF};
 use super::options::thin_arm;
 use super::rows::EffectRow;
 use crate::util::local_fdr::{two_groups, NormalNull};
@@ -32,9 +32,15 @@ pub fn report(rows: &mut [EffectRow], min_arm: usize) {
         by_section.entry(r.section.clone()).or_default().push(i);
     }
     for (section, idx) in &by_section {
-        let coexpr_z: Vec<f64> = idx
+        // each log odds read on t with its df, then put on the normal's scale
+        // for the two-group model
+        let coexpr_p: Vec<f64> = idx
             .iter()
-            .map(|&i| rows[i].coexpr_log_or / rows[i].coexpr_se)
+            .map(|&i| t_upper_p(rows[i].coexpr_log_or / rows[i].coexpr_se, rows[i].coexpr_df))
+            .collect();
+        let coexpr_z: Vec<f64> = coexpr_p
+            .iter()
+            .map(|&p| normal_score_of_upper_p(p))
             .collect();
         let (coexpr_lfdr, coexpr_lfdr_theoretical_null) =
             coexpression_local_fdr(section, &coexpr_z);
@@ -51,7 +57,7 @@ pub fn report(rows: &mut [EffectRow], min_arm: usize) {
             r.n_pairs_same_ligand = pairs_of_ligand[ligands[k].as_str()];
             r.coexpr_lfdr = coexpr_lfdr[k];
             r.coexpr_lfdr_theoretical_null = coexpr_lfdr_theoretical_null[k];
-            r.coexpr_p = upper_normal_p(coexpr_z[k]);
+            r.coexpr_p = coexpr_p[k];
             r.effect_dr_p = r.effects.competent.p();
             r.warnings = warnings(r, min_arm);
         }

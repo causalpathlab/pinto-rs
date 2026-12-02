@@ -22,6 +22,12 @@ pub struct Exposure {
     /// Ligand / size factor summed over each row's contacts, which the
     /// threshold is read from.
     pub dose: Vec<f64>,
+    /// Each row's number of contacts the dose is summed over, where those
+    /// are a stratum's own rather than the tissue's (a link community's
+    /// links): what exposure grows with there, which the design's contact
+    /// count ([`super::confounders::contact_count_basis`]) does not carry.
+    /// `None` over the tissue's own contacts.
+    pub stratum_contact_count: Option<Vec<f64>>,
 }
 
 impl Exposure {
@@ -55,6 +61,7 @@ impl Exposure {
             own: lnorm.iter().map(|v| v.ln_1p()).collect(),
             niche: niche_ligand(tissue, &lnorm),
             dose,
+            stratum_contact_count: stratum_contact_count(tissue, contacts),
         }
     }
 
@@ -77,6 +84,7 @@ impl Exposure {
             own: self.own.clone(),
             niche: self.niche.clone(),
             dose,
+            stratum_contact_count: stratum_contact_count(tissue, contacts),
         }
     }
 
@@ -97,8 +105,31 @@ impl Exposure {
             own: self.own.clone(),
             niche: self.niche.clone(),
             dose: self.dose.clone(),
+            stratum_contact_count: self.stratum_contact_count.clone(),
         }
     }
+}
+
+/// Whether an exposure through `contacts` counts them itself: they are not
+/// the tissue's own, whose count the design carries.
+pub(super) fn counts_stratum_contacts(
+    tissue: &Tissue,
+    contacts: &super::contacts::Contacts,
+) -> bool {
+    !std::ptr::eq(contacts, &tissue.contacts)
+}
+
+/// Each row's number of `contacts`, where they are not the tissue's own
+/// ([`Exposure::stratum_contact_count`]).
+fn stratum_contact_count(
+    tissue: &Tissue,
+    contacts: &super::contacts::Contacts,
+) -> Option<Vec<f64>> {
+    counts_stratum_contacts(tissue, contacts).then(|| {
+        (0..contacts.adj.len())
+            .map(|i| contacts.degree(i) as f64)
+            .collect()
+    })
 }
 
 /// The doses the threshold is read from: `--link-community`'s receivers'

@@ -38,18 +38,35 @@
 //! tiles is read on few.
 //!
 //! The nuisance models are deliberately plain: a logistic ridge for `e` and
-//! a linear ridge for `m`, both on a shared confounder matrix. Double
-//! robustness means either one being right is enough for consistency;
-//! plainness is what lets one Gram matrix per fold serve every
-//! ligand-receptor pair. The propensity reads the ligand's exposure side alone
-//! (design, own ligand, niche), so one fit serves every pair of a ligand, and
-//! a stratum's ligands are fitted together ([`super::batched_propensity`]);
-//! the pair's receptor and response columns enter the outcome model.
+//! a linear ridge for `m`, both on a shared confounder matrix; plainness is
+//! what lets one Gram matrix per fold serve every ligand-receptor pair.
+//! Double robustness (either model right is enough for consistency) needs
+//! each to adjust for every common cause of exposure and response. The
+//! propensity reads the ligand's exposure side alone (the design, own
+//! ligand, niche, and over a stratum's own contacts their count), so one
+//! fit serves every pair of a ligand and a stratum's ligands are fitted
+//! together ([`super::batched_propensity`]). The pair's receptor competence,
+//! spillover and bleed enter the outcome model alone: bleed is a function
+//! of the contact count, the neighbours' depth and their identity, which
+//! the design carries ([`super::confounders`]), so the propensity adjusts
+//! for what bleed shares with exposure without seeing bleed, to the
+//! linear approximation the design gives its nonlinear form. With the
+//! outcome model right and the propensity not, the estimate targets the
+//! overlap population of the propensity fitted, which differs from the
+//! true one's only where the effect varies.
+//!
+//! Spillover and bleed are a technical limitation, not something the
+//! estimator can remove: transcripts of neighbouring cells assigned to the
+//! receiver by segmentation. Cell-level counts cannot tell them from the
+//! receiver's own; the outcome model's spillover (the neighbours' mean
+//! response) and bleed (their expected counts on the receiver's scale)
+//! columns absorb what they can, and only the raw data (transcript
+//! positions, segmented again) would separate them.
 
 use super::batched_propensity::{fit_tasks, Task};
 use super::crossfit::{gather_rows, CrossFit, DesignView, DEFAULT_RIDGE, ROW_BLOCK};
 use super::fits::indicator;
-use super::inference::{clustered_sd, Estimate};
+use super::inference::{deletion_shift, tile_deletion_sd, Estimate};
 use super::regression::{fold_products, ridge_bordered};
 use nalgebra::DVector;
 use rayon::prelude::*;
@@ -158,7 +175,8 @@ pub struct PairInputs<'a> {
     pub t: &'a [bool],
     pub y: &'a [f64],
     /// Extra confounders specific to this pair, standardized
-    /// ([`super::regression::standardize`]). They enter both nuisance models.
+    /// ([`super::regression::standardize`]). They enter the outcome model;
+    /// the propensity is the ligand's, fitted on its own columns alone.
     pub extra: &'a [&'a [f64]],
     /// Effect modifiers: the outcome model carries `T · m` for each, so
     /// `m₁ − m₀` can differ between subgroups estimated from these terms.
@@ -213,9 +231,16 @@ pub fn propensity(
     Ok(fitted.pop().expect("one task, one fit"))
 }
 
-/// A cross-fitted propensity: each row's probability.
+/// A cross-fitted propensity: each row's probability, from the fold that
+/// holds it out.
 pub struct Propensity {
     pub e: Vec<f64>,
+    /// Each fold's coefficients (design, then the task's own columns);
+    /// `None` for a fold that holds no rows out.
+    pub coef: Vec<Option<DVector<f64>>>,
+    /// Its infinitesimal jackknife, built when first asked for
+    /// ([`super::propensity_influence`]).
+    pub influence: std::sync::OnceLock<super::propensity_influence::PropensityInfluence>,
 }
 
 /// The per-row estimator pieces with the cross-fitted propensity `e` given
@@ -447,7 +472,9 @@ pub fn outcome_estimate(terms: &OverlapTerms, t: &[bool], rows: &[u32], cf: &Cro
     ratio_estimate(&terms.outcome, &terms.h, t, rows, cf).0
 }
 
-/// `Σ num / Σ h` over `rows`, with its linearization's cluster sums.
+/// `Σ num / Σ h` over `rows`, with each tile's delete-one shift of it
+/// ([`deletion_shift`]: its linearization's sum over one less its share of
+/// `Σ h`), which [`difference`] subtracts.
 fn ratio_estimate(
     num: &[f64],
     h: &[f64],
@@ -470,11 +497,17 @@ fn ratio_estimate(
         return (Estimate::nan(cnt, treated), sums);
     }
     let theta = snum / sh;
+    let mut share = vec![0.0; cf.n_clusters()];
     for &i in rows {
         let i = i as usize;
-        sums[cf.cluster[i] as usize] += (num[i] - h[i] * theta) / sh;
+        let c = cf.cluster[i] as usize;
+        sums[c] += (num[i] - h[i] * theta) / sh;
+        share[c] += h[i] / sh;
     }
-    let (se, df) = clustered_sd(&sums);
+    for (s, &w) in sums.iter_mut().zip(&share) {
+        *s = deletion_shift(*s, w);
+    }
+    let (se, df) = tile_deletion_sd(&sums);
     (
         Estimate {
             theta,
@@ -490,13 +523,13 @@ fn ratio_estimate(
 }
 
 /// `a − b` for two subgroup estimates from the same fit, with the
-/// variance of the difference from their linearizations' cluster sums.
+/// variance of the difference from their tiles' delete-one shifts.
 pub fn difference(a: &Estimate, sums_a: &[f64], b: &Estimate, sums_b: &[f64]) -> Estimate {
     if !a.theta.is_finite() || !b.theta.is_finite() {
         return Estimate::nan(a.n + b.n, a.n_treated + b.n_treated);
     }
     let diff: Vec<f64> = sums_a.iter().zip(sums_b).map(|(x, y)| x - y).collect();
-    let (se, df) = clustered_sd(&diff);
+    let (se, df) = tile_deletion_sd(&diff);
     Estimate {
         theta: a.theta - b.theta,
         se,

@@ -2,8 +2,8 @@
 //! every ligand's exposure at every threshold of a stratum, in one solve.
 //!
 //! Each task is a ridge logistic regression of its exposure `t` on the
-//! design `X` and a few columns of its own `S` (own ligand, niche), cross-
-//! fitted over the folds. The tasks differ in `t` and `S`; they share `X`,
+//! design `X` and a few columns of its own `S` (own ligand, niche, and over
+//! a stratum's own contacts their count), cross-fitted over the folds. The tasks differ in `t` and `S`; they share `X`,
 //! its folds and its training Grams. Each is fitted by glmnet's bound steps
 //! (`type.logistic = "modified.Newton"`; Friedman, Hastie & Tibshirani 2010,
 //! *J. Stat. Softw.* 33(1), §3, the weights `p(1 − p)` set to their bound
@@ -33,9 +33,11 @@ use rayon::prelude::*;
 /// Tasks stepped together: the rows of a block are `n × BLOCK` floats.
 const BLOCK: usize = 16;
 
-/// Bytes a block holds per receiver: its tasks' own columns (two each),
+/// Bytes a block holds per receiver: its tasks' own columns (`own` each),
 /// linear predictors, residuals and held-out predictors, in f32.
-const BLOCK_BYTES_PER_ROW: usize = BLOCK * (2 + 1 + 1 + 1) * 4;
+fn block_bytes_per_row(own: usize) -> usize {
+    BLOCK * (own + 1 + 1 + 1) * 4
+}
 
 /// Convergence, as a fraction of the null deviance (glmnet's `thresh`, whose
 /// default is 1e-7): a propensity is read for its fitted probabilities,
@@ -86,13 +88,18 @@ pub fn fit_tasks(
         .filter(|&k| folds[k].is_some())
         .flat_map(|k| ids.chunks(BLOCK).map(move |b| (k, b)))
         .collect();
-    let at_once = (pair_memory_budget(budget) / (BLOCK_BYTES_PER_ROW * n).max(1)).max(1);
+    let own = tasks.iter().map(|t| t.cols.len()).max().unwrap_or(0);
+    let at_once = (pair_memory_budget(budget) / (block_bytes_per_row(own) * n).max(1)).max(1);
     let mut fitted: Vec<Propensity> = tasks
         .iter()
-        .map(|_| Propensity { e: vec![0.0; n] })
+        .map(|_| Propensity {
+            e: vec![0.0; n],
+            coef: vec![None; cf.k],
+            influence: std::sync::OnceLock::new(),
+        })
         .collect();
     for wave in units.chunks(at_once) {
-        let solved: Vec<Vec<Vec<f64>>> = wave
+        let solved: Vec<Vec<(Vec<f64>, DVector<f64>)>> = wave
             .par_iter()
             .map(|&(k, block_ids)| {
                 let block: Vec<&Task<'_>> = block_ids.iter().map(|&i| &tasks[i]).collect();
@@ -103,10 +110,11 @@ pub fn fit_tasks(
             })
             .collect::<anyhow::Result<_>>()?;
         for (&(k, block_ids), held_out) in wave.iter().zip(solved) {
-            for (&i, e) in block_ids.iter().zip(held_out) {
+            for (&i, (e, coef)) in block_ids.iter().zip(held_out) {
                 for (&row, v) in cf.test[k].iter().zip(e) {
                     fitted[i].e[row] = v;
                 }
+                fitted[i].coef[k] = Some(coef);
             }
         }
     }
@@ -115,7 +123,7 @@ pub fn fit_tasks(
 
 /// A probability from a linear predictor, the predictor clipped to
 /// ±[`ETA_MAX`] so it stays strictly inside (0, 1).
-fn probability(eta: f64) -> f64 {
+pub(super) fn probability(eta: f64) -> f64 {
     let eta = eta.clamp(-ETA_MAX, ETA_MAX);
     1.0 / (1.0 + (-eta).exp())
 }
@@ -164,8 +172,8 @@ impl<'a> FoldSystem<'a> {
 
     /// The tasks `block` fitted on this fold from the marginal log-odds: each
     /// one's probabilities on the rows the fold holds out, in the fold's
-    /// order.
-    fn fit_block(&self, block: &[&Task<'_>]) -> anyhow::Result<Vec<Vec<f64>>> {
+    /// order, and its coefficients.
+    fn fit_block(&self, block: &[&Task<'_>]) -> anyhow::Result<Vec<(Vec<f64>, DVector<f64>)>> {
         let x = self.design.x.columns(0, self.design.p);
         let (n, p) = (x.nrows(), self.design.p);
         // `¼ Xᵀ S` of every task's own columns over the training rows, in
@@ -254,10 +262,11 @@ impl<'a> FoldSystem<'a> {
         let b = DMatrix::<f32>::from_fn(p, block.len(), |j, c| beta[c][j] as f32);
         let eta = product(&x, &b, false);
         Ok(beta
-            .iter()
+            .into_iter()
             .enumerate()
             .map(|(c, coef)| {
-                self.test
+                let e = self
+                    .test
                     .iter()
                     .map(|&i| {
                         let own: f64 = (block[c].cols.iter().enumerate())
@@ -265,7 +274,8 @@ impl<'a> FoldSystem<'a> {
                             .sum();
                         probability(eta[(i, c)] as f64 + own)
                     })
-                    .collect()
+                    .collect();
+                (e, coef)
             })
             .collect())
     }
@@ -374,7 +384,7 @@ impl TaskSystem {
 /// whose rounding differs, and a task's columns must come out the same in
 /// any block (a shard batches other ligands beside it than the whole run
 /// does). `Aᵀ` is read through `A`'s strides, never copied.
-fn product<SA, SB>(
+pub(super) fn product<SA, SB>(
     a: &Matrix<f32, Dyn, Dyn, SA>,
     b: &Matrix<f32, Dyn, Dyn, SB>,
     transposed: bool,
@@ -422,22 +432,29 @@ where
 const ROWS_PER_BLOCK: usize = 8192;
 
 /// `Aᵀ B` over the shared row index (`a` is `n × p`, `b` `n × w`): each
-/// block of rows by one f32 [`product`], the blocks summed in f64, so the
+/// block of rows by one f32 [`product`], the blocks run in parallel and
+/// summed in f64 in block order (the same sum however they ran), so the
 /// sum over many rows keeps f64 precision (the bound's border `¼ Xᵀ S`
 /// enters a Schur complement, where cancellation would magnify f32
 /// rounding).
-fn transposed_product_by_row_blocks<SA>(
+pub(super) fn transposed_product_by_row_blocks<SA>(
     a: &Matrix<f32, Dyn, Dyn, SA>,
     b: &DMatrix<f32>,
 ) -> DMatrix<f64>
 where
-    SA: RawStorage<f32, Dyn, Dyn>,
+    SA: RawStorage<f32, Dyn, Dyn> + Sync,
 {
     let (n, p, w) = (a.nrows(), a.ncols(), b.ncols());
+    let starts: Vec<usize> = (0..n).step_by(ROWS_PER_BLOCK).collect();
+    let parts: Vec<DMatrix<f32>> = starts
+        .par_iter()
+        .map(|&start| {
+            let rows = ROWS_PER_BLOCK.min(n - start);
+            product(&a.rows(start, rows), &b.rows(start, rows), true)
+        })
+        .collect();
     let mut sum = DMatrix::<f64>::zeros(p, w);
-    for start in (0..n).step_by(ROWS_PER_BLOCK) {
-        let rows = ROWS_PER_BLOCK.min(n - start);
-        let part = product(&a.rows(start, rows), &b.rows(start, rows), true);
+    for part in parts {
         for (s, &v) in sum.iter_mut().zip(part.iter()) {
             *s += v as f64;
         }

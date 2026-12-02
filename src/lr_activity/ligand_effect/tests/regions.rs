@@ -116,6 +116,7 @@ pub(super) fn planted_run(code: u32) -> SimRow {
             contact_p: nan,
             coexpr_log_or: nan,
             coexpr_se: nan,
+            coexpr_df: nan,
             coexpr_p: nan,
         },
         seconds: 0.0,
@@ -128,7 +129,7 @@ pub(super) fn planted_run(code: u32) -> SimRow {
             truth: nan,
             truth_exposed: nan,
             reached_share: nan,
-            row: EffectRow::pending(ScopeEffects::none(), (nan, nan), nan),
+            row: EffectRow::pending(ScopeEffects::none(), (nan, nan, nan), nan),
         }],
         causal_link_communities: Vec::new(),
     }

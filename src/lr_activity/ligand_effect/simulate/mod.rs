@@ -30,13 +30,16 @@
 //!    exposure and attenuates its estimate (column `misclassified`).
 //! 2. **Response from the real program.** Each program gene `g`, with
 //!    signed weight `w_g` (sign `s_g`), is drawn per receiver as
-//!    `Poisson(sf · μ_{b,g} · e^{s_g (b f(Z) + θ_b C T* + θ_ring,b C T*_ring) + √v ε − v/2})`,
+//!    `Poisson(sf · μ_{b,g} · e^{s_g (b f(Z) + θ C x) + √v ε − v/2})`,
 //!    with `μ_{b,g}` the real gene's mean count / size factor in the bin,
 //!    `C` whether the receiver responds and `ε` standard normal per cell and
 //!    gene. Strengths are PVE of the log rate beyond the cell type
-//!    (a generalized linear model): `b = ±√response_field_pve`,
-//!    `θ = √effect_pve / sd(T*)` over responding receivers within bins, and
-//!    noise `v = 1 − effect_pve − |response_field_pve|`. The response is the signed
+//!    (a generalized linear model), each in a variance `V` (1, or the
+//!    reference cells' log-mean variance within their groups):
+//!    `b = ±√(response_field_pve V)` with `f` standardized within bins,
+//!    `x` the exposure term (true exposure `T*` × the bin's share × the
+//!    dose share), `θ = √(effect_pve V) / sd(x)` over responding receivers
+//!    within bins, and noise `v = (1 − effect_pve − |response_field_pve|) V`. The response is the signed
 //!    weighted program the estimator uses,
 //!    `Σ_g w_g log1p(x_g / sf) / Σ_g |w_g|`. Potential outcomes are drawn
 //!    from one shared uniform per receiver and gene, so their difference is

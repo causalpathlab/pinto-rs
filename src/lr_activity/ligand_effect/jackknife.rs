@@ -42,11 +42,6 @@ use super::tissue::Tissue;
 use crate::lr_activity::args::RegionJackknife;
 use crate::util::common::*;
 
-/// A scope's headline p below which its region rows are jackknifed: above
-/// it a wider SE could not make the row significant, so skipping it changes
-/// no call ([`Jackknife::widen`] only widens).
-pub const JACKKNIFE_P: f64 = 0.2;
-
 /// Jackknife SE over the clustered SE at the headline threshold, for the
 /// competent effect and for its contrast with the rest; NaN where it was
 /// not computed (no estimate, or a replicate without one).

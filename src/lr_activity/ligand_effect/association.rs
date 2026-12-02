@@ -2,10 +2,10 @@
 //! weighted contrast of the arms and the marginal correlation.
 
 use super::crossfit::CrossFit;
-use super::inference::{clustered_sd, Estimate};
+use super::inference::{deletion_shift, tile_deletion_sd, Estimate};
 
 /// The weighted mean response of the exposed minus that of the unexposed over
-/// `rows`, with its tile-clustered variance. Weight 1 is the unadjusted
+/// `rows`, with its delete-one-tile variance ([`tile_deletion_sd`]). Weight 1 is the unadjusted
 /// difference ([`super::effects::ScopeEffects::unadj`]),
 /// what a co-expression style comparison would report on the same scale; the
 /// overlap weight of a row's own arm ([`super::overlap::OverlapTerms::arm_weight`]) is inverse
@@ -35,16 +35,26 @@ pub fn arm_contrast(
         return Estimate::nan(rows.len(), treated);
     }
     let (m1, m0) = (s1 / w1, s0 / w0);
-    let mut sums = vec![0.0; cf.n_clusters()];
+    // each arm's linearization summed per tile, with the tile's share of the
+    // arm's weight: deleting the tile moves each arm's mean by its own shift
+    let tiles = cf.n_clusters();
+    let (mut d1, mut d0) = (vec![0.0; tiles], vec![0.0; tiles]);
+    let (mut h1, mut h0) = (vec![0.0; tiles], vec![0.0; tiles]);
     for &i in rows {
         let i = i as usize;
-        sums[cf.cluster[i] as usize] += if t[i] {
-            weight(i) * (y[i] - m1) / w1
+        let (c, w) = (cf.cluster[i] as usize, weight(i));
+        if t[i] {
+            d1[c] += w * (y[i] - m1) / w1;
+            h1[c] += w / w1;
         } else {
-            -weight(i) * (y[i] - m0) / w0
-        };
+            d0[c] += w * (y[i] - m0) / w0;
+            h0[c] += w / w0;
+        }
     }
-    let (se, df) = clustered_sd(&sums);
+    let shifts: Vec<f64> = (0..tiles)
+        .map(|c| deletion_shift(d1[c], h1[c]) - deletion_shift(d0[c], h0[c]))
+        .collect();
+    let (se, df) = tile_deletion_sd(&shifts);
     Estimate {
         theta: m1 - m0,
         se,
@@ -54,7 +64,7 @@ pub fn arm_contrast(
 }
 
 /// Pearson's correlation of `y` and `x` over `rows`, with the tile-clustered
-/// variance of its linearization: the marginal association, no threshold and
+/// variance of its linearization, delete-one-tile ([`tile_deletion_sd`]): the marginal association, no threshold and
 /// no adjustment. A constant `y` or `x` has none.
 pub fn marginal_correlation(y: &[f64], x: &[f64], rows: &[u32], cf: &CrossFit) -> Estimate {
     let nan = Estimate::nan(rows.len(), 0);
@@ -82,12 +92,19 @@ pub fn marginal_correlation(y: &[f64], x: &[f64], rows: &[u32], cf: &CrossFit) -
         })
         .sum::<f64>()
         / n;
-    let mut sums = vec![0.0; cf.n_clusters()];
+    let (mut sums, mut share) = (vec![0.0; cf.n_clusters()], vec![0.0; cf.n_clusters()]);
     for &i in rows {
         let (a, b) = scaled(i);
-        sums[cf.cluster[i as usize] as usize] += (a * b - 0.5 * r * (a * a + b * b)) / n;
+        let c = cf.cluster[i as usize] as usize;
+        sums[c] += (a * b - 0.5 * r * (a * a + b * b)) / n;
+        share[c] += 1.0 / n;
     }
-    let (se, df) = clustered_sd(&sums);
+    let shifts: Vec<f64> = sums
+        .iter()
+        .zip(&share)
+        .map(|(&s, &h)| deletion_shift(s, h))
+        .collect();
+    let (se, df) = tile_deletion_sd(&shifts);
     Estimate {
         theta: r,
         se,

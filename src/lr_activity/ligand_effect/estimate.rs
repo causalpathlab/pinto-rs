@@ -10,7 +10,7 @@
 //! | `effect_dr` | the competent effect, **the headline**: both combined, doubly robust, overlap-weighted effect where the receptor is expressed, averaged over exposure thresholds |
 //! | `effect_dr_log10_bf`, `tau_top`, `tau_top_weight` | the evidence for an effect at any threshold against none, and the threshold the average leans on most |
 //! | `effect_dr_incompetent` | the incompetent effect: the same where it is not; a negative control, ≈ 0 |
-//! | `effect_dr_contrast` | the contrast: competent effect − incompetent effect; a contrast between cell types, not only between receptor states (below) |
+//! | `effect_dr_contrast` | the contrast: competent effect − incompetent effect at each threshold, averaged over thresholds by its own weights (so not the difference of the two averaged columns); a contrast between cell types, not only between receptor states (below) |
 //! | `effect_dr_{section,spatial,identity}` | the competent effect under nested adjustment sets (pooled row only) |
 //! | `effect_dr_nospill` | the competent effect without the neighbour-response and bleed covariates (pooled row only) |
 //!
@@ -108,7 +108,9 @@
 //! **Reading an effect** ([`super::rows::Moments`]): θ is a difference in the signed
 //! mean `log1p` program, read as a mean with SD (= SE) and 95% interval,
 //! and as a % change `100 (e^θ − 1)` with the delta-method SD
-//! `100 e^θ SE` and the interval's endpoints mapped the same way.
+//! `100 e^θ SE` and the interval's endpoints mapped the same way: a ratio
+//! of weighted geometric means of `1 + count / sf`, not of the counts
+//! ([`super::rows::Moments`]).
 //!
 //! **By receiver cell type**: with named cell types
 //! ([`super::tissue::Tissue::with_cell_type_names`]) each pair also gets
@@ -122,7 +124,7 @@ use super::curve::threshold_curve;
 use super::dose::{eta_squared, Exposure};
 use super::effects::{ScopeEffects, Sensitivity};
 use super::fits::{indicator, LigandShare, Rows};
-use super::jackknife::{jackknife, scope_tiles, Jackknife, PairFit, JACKKNIFE_P};
+use super::jackknife::{jackknife, scope_tiles, Jackknife, PairFit};
 use super::options::EffectOpts;
 use super::response::{genes_and_weights, Response, Targets};
 use super::rows::{CurvePoint, EffectRow};
@@ -221,8 +223,9 @@ fn estimate_on(
     let mut jacks = vec![Jackknife::NONE; tissue.scopes.len()];
     for (k, (_, scope)) in tissue.scopes.iter().enumerate() {
         let e = &mut eff.scopes[k];
-        let near = |x: &super::inference::Estimate| x.p() < JACKKNIFE_P;
-        if matches!(scope, Scope::Region(_)) && (near(&e.competent) || near(&e.versus_rest)) {
+        // every region row, whatever its p: its SE is widened wherever the
+        // jackknife finds more error, not only where a 5% call could turn
+        if matches!(scope, Scope::Region(_)) {
             jacks[k] = timing::time(timing::JACKKNIFE, || {
                 jackknife(rows, tissue, &tissue.scope_rows[k], &fit)
             })?;
@@ -327,7 +330,7 @@ impl PairReads<'_> {
             .copied()
             .filter(|&i| self.competent[i as usize])
             .collect();
-        let (lor, lse) = coexpression(tissue, pair.ligand_counts, pair.receptor_counts, &inside);
+        let coexpr = coexpression(tissue, pair.ligand_counts, pair.receptor_counts, &inside);
         let marginal_cor = combine(
             &self
                 .responses
@@ -356,7 +359,7 @@ impl PairReads<'_> {
             n_competent_bins: self.identity_bins(inside_rows, true),
             n_incompetent_bins: self.identity_bins(inside_rows, false),
             curve,
-            ..EffectRow::pending(e, (lor, lse), eta2)
+            ..EffectRow::pending(e, coexpr, eta2)
         }
     }
 

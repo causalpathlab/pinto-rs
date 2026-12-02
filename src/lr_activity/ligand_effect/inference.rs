@@ -21,8 +21,9 @@ pub struct Estimate {
     pub mean_h: f64,
     /// Kish effective sample size of the overlap weights.
     pub ess: f64,
-    /// Degrees of freedom of the t reference: clusters carrying the
-    /// estimate minus one (after Rubin's rules, Barnard & Rubin's).
+    /// Degrees of freedom of the t reference: the effective clusters
+    /// carrying the estimate minus one ([`effective_clusters`]); after
+    /// Rubin's rules, Barnard & Rubin's.
     pub df: f64,
 }
 
@@ -82,22 +83,65 @@ pub fn upper_normal_p(z: f64) -> f64 {
     StandardNormalDistribution.survival_probability(z)
 }
 
+/// Upper-tail p of `t` against t with `df` degrees of freedom, `P(T ≥ t)`;
+/// NaN where [`t_two_sided_p`] is.
+pub fn t_upper_p(t: f64, df: f64) -> f64 {
+    let two = t_two_sided_p(t, df);
+    if t >= 0.0 {
+        two / 2.0
+    } else {
+        1.0 - two / 2.0
+    }
+}
+
+/// The normal score with upper tail `p`, `−Φ⁻¹(p)`: a statistic read against
+/// its own reference put on the normal's scale, as a two-group model
+/// fitted on z reads it; `+∞` at `p = 0`, NaN stays NaN.
+pub fn normal_score_of_upper_p(p: f64) -> f64 {
+    match p {
+        p if p.is_nan() => f64::NAN,
+        p if p <= 0.0 => f64::INFINITY,
+        p if p >= 1.0 => f64::NEG_INFINITY,
+        p => -StandardNormalDistribution.quantile(p),
+    }
+}
+
 /// The upper 2.5% point of t with `df` degrees of freedom; the normal's
 /// when `df` is infinite, NaN when `df` is NaN or not positive.
 pub fn t_crit_975(df: f64) -> f64 {
     StudentTDistribution::new(df).map_or(f64::NAN, |d| d.two_sided_critical_value(0.05))
 }
 
-/// `sqrt(Σ_c s_c²)` over the cluster sums `s_c` of ψ, scaled by
-/// `C / (C − 1)` for few clusters, and the t reference's degrees of freedom
-/// `C_eff − 1` (NaN below two clusters), `C` counting the clusters that
-/// carry `ψ` and `C_eff` ([`effective_clusters`]) how many of them the
-/// variance rests on.
-pub fn clustered_sd(sums: &[f64]) -> (f64, f64) {
+/// A tile's first-order shift of an estimate when the tile is deleted: its
+/// sum of the estimate's linearization `ψ_c` over `1 − h_c`, `h_c` the
+/// tile's share of what the estimate divides by (its overlap weight, rows,
+/// instances). A tile carrying most of the estimate moves it most when
+/// deleted, where its `ψ_c`, measured against an estimate it largely made,
+/// is near zero; dividing by `1 − h_c` restores it (CR3: Bell & McCaffrey
+/// 2002, Surv Methodol 28:169; MacKinnon & Webb 2017, J Appl Econom 32:233),
+/// so the variance does not collapse on a few dominant tiles. A share of 1
+/// (one tile alone) leaves the sum as it is; the variance is then NaN.
+pub fn deletion_shift(sum: f64, share: f64) -> f64 {
+    if share < 1.0 {
+        sum / (1.0 - share)
+    } else {
+        sum
+    }
+}
+
+/// The delete-one-tile SD from each tile's shift ([`deletion_shift`]),
+/// `sqrt((C − 1) / C Σ_c d_c²)` as the jackknife has it, and the t
+/// reference's degrees of freedom `C_eff − 1` (NaN below two tiles), `C`
+/// counting the tiles that carry the estimate and `C_eff`
+/// ([`effective_clusters`]) how many of them the variance rests on. With
+/// tiles alike this is the clustered (CR1) SD; it is wider where a few
+/// carry most.
+pub fn tile_deletion_sd(shifts: &[f64]) -> (f64, f64) {
+    let sums = shifts;
     let used = sums.iter().filter(|s| **s != 0.0).count();
     let ss: f64 = sums.iter().map(|s| s * s).sum();
     let scale = if used > 1 {
-        used as f64 / (used as f64 - 1.0)
+        (used as f64 - 1.0) / used as f64
     } else {
         1.0
     };
@@ -110,14 +154,16 @@ pub fn clustered_sd(sums: &[f64]) -> (f64, f64) {
 }
 
 /// How many of the clusters carrying `sums` the clustered variance rests
-/// on: `3 (Σ s_c²)² / Σ s_c⁴`, between 2 and the `C` clusters that carry
-/// any (NaN below two).
+/// on: `3 (Σ s_c²)² / Σ s_c⁴ − 2`, between 2 and the `C` clusters that
+/// carry any (NaN below two).
 ///
 /// The clustered variance is a sum of one squared term per cluster, so its
 /// Satterthwaite degrees of freedom are `(Σ σ_c²)² / Σ σ_c⁴` (Bell &
 /// McCaffrey 2002, Surv Methodol 28:169); `s_c²` estimates `σ_c²`, and
-/// `s_c⁴` estimates `3 σ_c⁴` for a normal `s_c`, hence the 3, which makes
-/// `C` clusters alike count as about `C`. A subgroup inside a few tiles of
+/// `s_c⁴` estimates `3 σ_c⁴` for a normal `s_c`, hence the 3, and
+/// `(Σ s_c²)²` estimates `(Σ σ_c²)² + 2 Σ σ_c⁴`, hence the `− 2`: `C`
+/// clusters alike count as about `C`, one carrying nearly all as 1 (held
+/// at 2, so the reference keeps a degree of freedom). A subgroup inside a few tiles of
 /// many, as a region of one donor is, leaves the rest of the tiles nearly
 /// empty: `C − 1` would read their count as information, and a t reference
 /// on it rejects too often (MacKinnon & Webb 2017, J Appl Econom 32:233;
@@ -132,7 +178,7 @@ pub fn effective_clusters(sums: &[f64]) -> f64 {
     if s4 <= 0.0 || !s4.is_finite() {
         return used as f64;
     }
-    (3.0 * s2 * s2 / s4).clamp(2.0, used as f64)
+    (3.0 * s2 * s2 / s4 - 2.0).clamp(2.0, used as f64)
 }
 
 /// Whether an analysis's estimate can enter Rubin's rules: a finite estimate
