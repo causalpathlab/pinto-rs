@@ -196,33 +196,38 @@ impl GroupReads<'_> {
                 ..*self.outcomes
             };
             let (truth, truth_exposed) = effect_truths(&outcomes, &comp, &avg, opts, 0);
-            let e = avg.scopes[0];
-            (truth, truth_exposed, e.competent, e.outcome)
+            (truth, truth_exposed, avg.scopes[0])
         });
-        let (truth, truth_exposed, estimate, outcome) = read.unwrap_or_else(|e| {
+        let (truth, truth_exposed, effects) = read.unwrap_or_else(|e| {
             log::warn!(
                 "{}-{} on group {group} (a link community, or a cell type's code): {e:#}",
                 run.base.ligand,
                 run.base.receptor
             );
-            let none = Estimate::nan(0, 0);
-            (f64::NAN, f64::NAN, none, none)
+            (f64::NAN, f64::NAN, ScopeEffects::none())
         });
         GroupRead {
             group,
             sign,
             truth,
             truth_exposed,
-            estimate,
-            outcome,
             reached_share: reached_share(&comp, self.affected),
+            row: run_row(
+                run,
+                self.counts,
+                &exposure,
+                self.response,
+                &comp,
+                &view.parts.scope_rows[0],
+                effects,
+            ),
         }
     }
 }
 
 /// The share of a group's competent receivers (`comp`) that truly respond
 /// to the planted effect (`affected`); 0 for a group without any.
-fn reached_share(comp: &[bool], affected: &[bool]) -> f64 {
+pub(super) fn reached_share(comp: &[bool], affected: &[bool]) -> f64 {
     let (mut among, mut reached) = (0usize, 0usize);
     for i in (0..comp.len()).filter(|&i| comp[i]) {
         among += 1;
@@ -232,5 +237,45 @@ fn reached_share(comp: &[bool], affected: &[bool]) -> f64 {
         0.0
     } else {
         reached as f64 / among as f64
+    }
+}
+
+/// The row regular `lra` writes for `run` on one stratum
+/// ([`stratum_row`]): its pair on the drawn ligand counts `counts` and the
+/// real receptor, read on the stratum's receivers `inside_rows` with its
+/// exposure `ex`, the run's `response`, its competent receivers `comp` and
+/// its fitted effects `e`. The program is the run's drawn response, so its
+/// targets are counted from the run's program genes.
+pub(super) fn run_row(
+    run: &Run<'_>,
+    counts: &[f64],
+    ex: &Exposure,
+    response: &Response,
+    comp: &[bool],
+    inside_rows: &[u32],
+    e: ScopeEffects,
+) -> EffectRow {
+    let base = run.base;
+    let pair = PairData {
+        ligand: base.ligand,
+        receptor: base.receptor,
+        ligand_counts: counts,
+        receptor_counts: base.receptor_counts,
+        targets: &[],
+        reweighted: None,
+        n_removed: 0,
+    };
+    let row = stratum_row(
+        run.tissue,
+        &pair,
+        ex,
+        std::slice::from_ref(response),
+        comp,
+        inside_rows,
+        e,
+    );
+    EffectRow {
+        n_targets: base.target_weights.len(),
+        ..row
     }
 }

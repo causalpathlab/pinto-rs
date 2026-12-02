@@ -371,3 +371,31 @@ impl PairReads<'_> {
         set.len()
     }
 }
+
+/// The row regular `lra` writes for one stratum of a pair ([`PairReads::row`]):
+/// the pair read on the stratum's receivers `inside_rows`, with its
+/// exposure `ex` (through the stratum's links), its responses, its
+/// competent receivers `competent` and the stratum's fitted effects `e`, as
+/// the stratum's pooled (`all`) row; its p-values and local fdrs left for
+/// [`super::report::report`]. What `lra simulate` reports per stratum, so
+/// its rows are regular `lra` rows.
+pub(super) fn stratum_row(
+    tissue: &Tissue,
+    pair: &PairData<'_>,
+    ex: &Exposure,
+    responses: &[Response],
+    competent: &[bool],
+    inside_rows: &[u32],
+    e: ScopeEffects,
+) -> EffectRow {
+    let log_dose: Vec<f64> = ex.dose.iter().map(|d| d.ln_1p()).collect();
+    let reads = PairReads {
+        tissue,
+        pair,
+        ex,
+        responses,
+        log_dose: &log_dose,
+        competent,
+    };
+    reads.row(super::tissue::ALL_SECTIONS, inside_rows, e, Vec::new())
+}

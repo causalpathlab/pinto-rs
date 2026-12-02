@@ -159,7 +159,7 @@ enum Shown {
 /// the untouched. A group line: its name and the estimate it reads.
 type GroupView = (&'static str, fn(&GroupRead) -> Estimate);
 
-const GROUP_VIEWS: [GroupView; 2] = [("", |c| c.estimate), ("_or", |c| c.outcome)];
+const GROUP_VIEWS: [GroupView; 2] = [("", |c| c.estimate()), ("_or", |c| c.outcome())];
 
 /// The lines of a scenario, in print order, each with what it needs to be
 /// shown.
@@ -191,7 +191,7 @@ fn sim_legend() -> String {
          effect among the truly exposed. \
          `estim` is the share of runs with a reported estimate; `reject` the share \
          significant at 5%: type I error where nothing is planted, power elsewhere; `atten` mean estimate / mean effect among the \
-         exposed under a planted effect. section/spatial/identity are the partial adjustments; `region` is the estimate on the planted region's row and `vs_rest` the region minus the rest, both against that region's truths; under an effect planted in link communities or cell types, every run is read on both kinds the input has, each group fitted on its own as stratified lra fits it: `lc_` its link communities, `type_` its receiver cell types (`_or` the outcome regression), each read against the truths of its own arms and pooled by role: `causal` the groups the effect was planted in (power), `reached` the others some of whose receivers respond (reach: a cell type overlapping a causal link community, a community sharing receivers with a causal one), `untouched` those none of whose receivers respond (type I error); each causal read is taken on its planted sign and each reached one on its truth's before pooling, so effects of both signs (--effect-sign-mix) do not cancel.\n",
+         exposed under a planted effect. section/spatial/identity are the partial adjustments; `region` is the estimate on the planted region's row and `vs_rest` the region minus the rest, both against that region's truths; under an effect planted in link communities or cell types, every run is read on both kinds the input has, each group fitted on its own as stratified lra fits it: `lc_` its link communities, `type_` its receiver cell types (`_or` the outcome regression), each read against the truths of its own arms and pooled by role: `causal` the groups the effect was planted in, reached (some competent receiver truly responds) and identifiable (a defined, nonzero truth) (power), `reached` the others some of whose receivers respond (reach: a cell type overlapping a causal link community, a community sharing receivers with a causal one), `untouched` those none of whose receivers respond (type I error); each causal read is taken on its planted sign and each reached one on its truth's before pooling, so effects of both signs (--effect-sign-mix) do not cancel.\n",
     );
     out += &format!(
         "  {:<15} {:>5}  {:>7} {:>7}  {:>5} {:>7}  {:<6} {:>6}  {:>6}\n",

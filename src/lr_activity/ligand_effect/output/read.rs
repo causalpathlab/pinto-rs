@@ -536,8 +536,8 @@ pub fn read_sim_runs(path: &str) -> anyhow::Result<Vec<SimRun>> {
     (0..table.strings[0].len()).map(|i| table.run(i)).collect()
 }
 
-/// One group's runs at one effect size in a simulation's table of group
-/// reads ([`super::write_sim_group_reads`]):
+/// One group's runs at one effect size in a simulation's table of stratum
+/// reads ([`super::write_sim_strata`]):
 /// how many runs read it in each role
 /// ([`crate::lr_activity::ligand_effect::simulate::GroupRole`], indexed as
 /// `GroupRole::ALL`), and how many of each the doubly robust estimate
@@ -552,71 +552,78 @@ pub struct GroupRates {
     pub rejected: [usize; 3],
 }
 
-/// Each group's [`GroupRates`] at each effect size of the table of reads
-/// on groups of `kind` at `path`, by effect size then group.
+/// Each group's [`GroupRates`] at each effect size, for each kind of stratum
+/// the table of stratum reads at `path` has (cell types, link communities),
+/// by effect size then group; the table read once.
 pub fn read_group_rates(
     path: &str,
-    kind: crate::lr_activity::ligand_effect::simulate::GroupKind,
-) -> anyhow::Result<Vec<GroupRates>> {
+) -> anyhow::Result<
+    Vec<(
+        crate::lr_activity::ligand_effect::simulate::GroupKind,
+        Vec<GroupRates>,
+    )>,
+> {
     use crate::lr_activity::ligand_effect::simulate::{GroupKind, GroupRole};
     use anyhow::Context;
-    // a link community is numbered, a cell type named
-    let (column, numbered) = (kind.column(), kind == GroupKind::LinkCommunity);
-    // the reject, and the estimate and SE that say whether there was one
-    let mut numbers_of = vec![
+    // the p, and the estimate and SE that say whether there was one
+    let numbers_of = [
         sim_cols::EFFECT_PVE,
-        "effect_dr_reject",
+        "effect_dr_p",
         "effect_dr",
         "effect_dr_se",
     ];
-    let mut strings_of = vec!["role"];
-    match numbered {
-        true => numbers_of.push(column),
-        false => strings_of.push(column),
-    }
+    let keys = GroupKind::ALL.map(|kind| kind.stratum_column().0);
+    let strings_of = ["role", keys[0], keys[1]];
     let (strings, numbers) =
         legume_numeric::matrix::parquet::read_table_columns(path, &strings_of, &numbers_of)
             .with_context(|| format!("{path} is not a table this version of lra-simulate wrote"))?;
-    let mut out: Vec<GroupRates> = Vec::new();
-    for (i, role) in strings[0].iter().enumerate() {
-        let (pve, reject) = (numbers[0][i], numbers[1][i]);
-        let Some(r) = GroupRole::ALL.iter().position(|g| g.name() == &**role) else {
-            continue;
-        };
-        // a read without an estimate (a fit that failed) is no rejection
-        if !(numbers[2][i].is_finite() && numbers[3][i].is_finite()) {
-            continue;
-        }
-        let name: Box<str> = match numbered {
-            true => format!("{}", numbers[4][i]).into(),
-            false => strings[1][i].clone(),
-        };
-        let k = match out
-            .iter()
-            .position(|g| g.effect_pve == pve && g.group == name)
-        {
-            Some(k) => k,
-            None => {
-                out.push(GroupRates {
-                    effect_pve: pve,
-                    group: name,
-                    runs: [0; 3],
-                    rejected: [0; 3],
-                });
-                out.len() - 1
+    let mut kinds = Vec::new();
+    for (axis, kind) in GroupKind::ALL.into_iter().enumerate() {
+        // a stratum of another kind (or the whole tissue) reads `not_one` here
+        let (key, not_one) = (&strings[1 + axis], kind.stratum_column().1);
+        let mut out: Vec<GroupRates> = Vec::new();
+        for (i, role) in strings[0].iter().enumerate() {
+            if &*key[i] == not_one {
+                continue;
             }
-        };
-        out[k].runs[r] += 1;
-        out[k].rejected[r] += usize::from(reject > 0.5);
+            let (pve, rejects) = (numbers[0][i], numbers[1][i] < 0.05);
+            let Some(r) = GroupRole::ALL.iter().position(|g| g.name() == &**role) else {
+                continue;
+            };
+            // a read without an estimate (a fit that failed) is no rejection
+            if !(numbers[2][i].is_finite() && numbers[3][i].is_finite()) {
+                continue;
+            }
+            let k = match out
+                .iter()
+                .position(|g| g.effect_pve == pve && g.group == key[i])
+            {
+                Some(k) => k,
+                None => {
+                    out.push(GroupRates {
+                        effect_pve: pve,
+                        group: key[i].clone(),
+                        runs: [0; 3],
+                        rejected: [0; 3],
+                    });
+                    out.len() - 1
+                }
+            };
+            out[k].runs[r] += 1;
+            out[k].rejected[r] += usize::from(rejects);
+        }
+        out.sort_by(|a, b| {
+            let numeric = |g: &GroupRates| g.group.parse::<f64>().ok();
+            a.effect_pve
+                .total_cmp(&b.effect_pve)
+                .then_with(|| match (numeric(a), numeric(b)) {
+                    (Some(x), Some(y)) => x.total_cmp(&y),
+                    _ => a.group.cmp(&b.group),
+                })
+        });
+        if !out.is_empty() {
+            kinds.push((kind, out));
+        }
     }
-    out.sort_by(|a, b| {
-        let numeric = |g: &GroupRates| g.group.parse::<f64>().ok();
-        a.effect_pve
-            .total_cmp(&b.effect_pve)
-            .then_with(|| match (numeric(a), numeric(b)) {
-                (Some(x), Some(y)) => x.total_cmp(&y),
-                _ => a.group.cmp(&b.group),
-            })
-    });
-    Ok(out)
+    Ok(kinds)
 }

@@ -1447,24 +1447,26 @@ fn simulate_reply(command: Option<&[String]>, made: &[PathBuf]) -> anyhow::Resul
             share(k as f64 / n as f64)
         }
     };
-    let mut by_group = Vec::new();
-    for (kind, path) in output::group_tables_beside(&table) {
-        let path = PathBuf::from(path);
-        if !path.exists() {
-            continue;
+    let strata = output::strata_table_beside(&table).map(PathBuf::from);
+    let strata = strata.filter(|path| path.exists());
+    // only the kinds read (nothing when nothing was planted in groups); a
+    // table an older pinto wrote is passed over, said so
+    let kinds = match strata
+        .as_ref()
+        .map(|p| output::read_group_rates(&p.to_string_lossy()))
+    {
+        Some(Ok(kinds)) => kinds,
+        Some(Err(e)) => {
+            log::warn!("{e:#}");
+            Vec::new()
         }
-        // a table an older pinto wrote is passed over, said so
-        let rates = match output::read_group_rates(&path.to_string_lossy(), kind) {
-            Ok(rates) => rates,
-            Err(e) => {
-                log::warn!("{e:#}");
-                continue;
-            }
-        };
+        None => Vec::new(),
+    };
+    for (kind, rates) in kinds {
         let rates: Vec<Value> = rates
             .into_iter()
             .map(|g| {
-                let mut v = json!({"effect_pve": g.effect_pve, kind.column(): &*g.group});
+                let mut v = json!({"effect_pve": g.effect_pve, kind.reply_key(): &*g.group});
                 for (r, role) in GroupRole::ALL.iter().enumerate() {
                     v[format!("{}_runs", role.name())] = g.runs[r].into();
                     v[role.rate().replace(' ', "_").to_lowercase()] =
@@ -1473,14 +1475,9 @@ fn simulate_reply(command: Option<&[String]>, made: &[PathBuf]) -> anyhow::Resul
                 v
             })
             .collect();
-        reply[format!("by_{}", kind.column())] = json!(rates);
-        by_group.push(path);
+        reply[format!("by_{}", kind.reply_key())] = json!(rates);
     }
-    let written: Vec<String> = made
-        .iter()
-        .chain(&by_group)
-        .map(|p| shown_path(p))
-        .collect();
+    let written: Vec<String> = made.iter().chain(&strata).map(|p| shown_path(p)).collect();
     reply["written"] = json!(written);
     Ok(vec![Content::Json(reply)])
 }

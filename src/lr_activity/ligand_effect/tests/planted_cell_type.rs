@@ -6,7 +6,7 @@
 
 use super::simulate::{base, fixture_typed, opts, Fixture};
 #[cfg(feature = "view")]
-use crate::lr_activity::ligand_effect::output::{read_group_rates, write_sim_group_reads};
+use crate::lr_activity::ligand_effect::output::{read_group_rates, write_sim_strata};
 use crate::lr_activity::ligand_effect::simulate::{
     calibrate_producers, causal_groups, group_signs, simulate, ConfounderKind, GroupRead,
     GroupRole, Producers, Scenario, SimCellTypes, SimCommunities, SimRow, SimShared,
@@ -135,33 +135,39 @@ fn each_run_is_read_on_every_type_its_causal_ones_marked_and_signed() {
         for (mix, sign) in [(0.0, 1.0), (1.0, -1.0)] {
             let effect = run(&f, &c, 0.1, mix, seed);
             for (k, r) in effect.cell_types.iter().enumerate() {
-                if !r.causal() {
-                    // the types do not overlap: the effect reaches no other
+                if r.sign == 0.0 {
+                    // not planted in it, and the types do not overlap: the
+                    // effect reaches no other
                     assert_eq!(r.role(), GroupRole::Untouched);
-                    assert_eq!(r.sign, 0.0);
                     assert!(no_effect(r.truth, k), "{}", r.truth);
                     continue;
                 }
-                assert_eq!(r.role(), GroupRole::Causal);
                 assert_eq!(r.sign, sign);
                 if competent(k) {
+                    // planted, realized and identifiable: causal
                     seen_competent = true;
+                    assert_eq!(r.role(), GroupRole::Causal);
                     assert!(sign * r.truth > 0.0, "{}", r.truth);
                 } else {
+                    // planted where no receiver is competent: nothing to
+                    // find, so not causal
                     assert!(r.truth.is_nan());
+                    assert!(!r.causal());
+                    assert_eq!(r.role(), GroupRole::Untouched);
                 }
             }
-            assert_eq!(effect.cell_types.iter().filter(|r| r.causal()).count(), 1);
+            let planted = effect.cell_types.iter().filter(|r| r.sign != 0.0);
+            assert_eq!(planted.count(), 1);
         }
     }
     assert!(seen_competent, "some run planted in the competent type");
 }
 
-/// The by-cell-type table holds a row per run and type, read back as each
+/// The by-stratum table holds a row per run and type, read back as each
 /// type's causal and other runs and their rejections.
 #[cfg(feature = "view")]
 #[test]
-fn the_by_cell_type_table_counts_each_types_runs() {
+fn the_by_stratum_table_counts_each_types_runs() {
     let f = fixture_typed(true);
     let c = types(&f, true);
     let rows: Vec<SimRow> = (0..3).map(|seed| run(&f, &c, 0.1, 0.0, seed)).collect();
@@ -169,23 +175,25 @@ fn the_by_cell_type_table_counts_each_types_runs() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("t").to_string_lossy().into_owned();
     let names = SimCellTypes::names(Some(&c));
-    let kind = GroupKind::CellType;
-    let path = write_sim_group_reads(&out, kind, (&rows, None), &names)
+    let path = write_sim_strata(&out, (&rows, None), &names).unwrap();
+    let rates = read_group_rates(&path)
         .unwrap()
-        .unwrap();
-    let rates = read_group_rates(&path, kind).unwrap();
+        .into_iter()
+        .find(|(kind, _)| *kind == GroupKind::CellType)
+        .map(|(_, rates)| rates)
+        .unwrap_or_default();
     let runs = |r: usize| rates.iter().map(|g| g.runs[r]).sum::<usize>();
     // a read without an estimate (no competent receiver) is left out
     let estimable = rows
         .iter()
         .flat_map(|r| &r.cell_types)
-        .filter(|g| g.estimate.theta.is_finite() && g.estimate.se.is_finite())
+        .filter(|g| g.estimate().theta.is_finite() && g.estimate().se.is_finite())
         .count();
     assert_eq!(runs(0) + runs(1) + runs(2), estimable);
     assert_eq!(runs(1), 0, "the types do not overlap: none reached");
     let rejected = |r: &SimRow, k: usize| {
-        let e = r.cell_types[k].estimate;
-        e.theta.is_finite() && e.se.is_finite() && e.rejects()
+        let e = r.cell_types[k].estimate();
+        e.theta.is_finite() && e.se.is_finite() && e.p() < 0.05
     };
     for (k, g) in rates.iter().enumerate() {
         let want: usize = rows
@@ -195,41 +203,19 @@ fn the_by_cell_type_table_counts_each_types_runs() {
             .count();
         assert_eq!(g.rejected[0], want, "{}", g.group);
     }
-    // nothing to write without type reads, and the earlier table removed
-    let plain = run(&f, &c, 0.1, 0.0, 0);
-    let none = SimRow {
-        cell_types: Vec::new(),
-        ..plain
-    };
-    let written = write_sim_group_reads(&out, kind, (&[none], None), &[]).unwrap();
-    assert!(written.is_none() && !std::path::Path::new(&path).exists());
 }
 
-/// pinto view's lra panel finds the checks by group beside the run's
-/// recorded simulate table: by cell type, then by link community.
+/// pinto view's lra panel finds the checks by stratum beside the run's
+/// recorded simulate table.
 #[cfg(feature = "view")]
 #[test]
-fn the_group_tables_sit_beside_the_simulate_table() {
-    use crate::lr_activity::ligand_effect::output::{group_tables_beside, lra_simulate_path};
-    let table = lra_simulate_path("/p/r");
-    let beside: Vec<(&str, String)> = group_tables_beside(&table)
-        .into_iter()
-        .map(|(kind, path)| (kind.column(), path))
-        .collect();
+fn the_strata_table_sits_beside_the_simulate_table() {
+    use crate::lr_activity::ligand_effect::output::{lra_simulate_path, strata_table_beside};
     assert_eq!(
-        beside,
-        [
-            (
-                "cell_type",
-                "/p/r.lra-simulate.by-cell-type.parquet".to_string()
-            ),
-            (
-                "link_community",
-                "/p/r.lra-simulate.link-communities.parquet".to_string()
-            ),
-        ]
+        strata_table_beside(&lra_simulate_path("/p/r")).as_deref(),
+        Some("/p/r.lra-simulate.by-stratum.parquet")
     );
-    assert!(group_tables_beside("/p/r.lra.parquet").is_empty());
+    assert!(strata_table_beside("/p/r.lra.parquet").is_none());
 }
 
 /// Every read of the kind the effect was not planted in: none causal, each
@@ -264,7 +250,7 @@ fn a_run_is_read_on_the_kind_it_was_not_planted_in_each_in_its_role() {
         let sh = shared(producers(), (Some(&read_lc), Some(&plant_types)), 0.0);
         let r = simulate(&f.tissue, &b, &sh, &scenario(0.1), &opts(), seed).unwrap();
         assert!(r.causal_link_communities.is_empty());
-        assert_eq!(r.cell_types.iter().filter(|g| g.causal()).count(), 1);
+        assert_eq!(r.cell_types.iter().filter(|g| g.sign != 0.0).count(), 1);
         check_cross(&r.link_communities);
         reached += r
             .link_communities
@@ -277,7 +263,12 @@ fn a_run_is_read_on_the_kind_it_was_not_planted_in_each_in_its_role() {
     let plant_lc = super::planted_community::planted(&f.tissue, (1, 1.0, None), 1).unwrap();
     let read_types = types(&f, false);
     let sh = shared(producers(), (Some(&plant_lc), Some(&read_types)), 0.0);
-    let r = simulate(&f.tissue, &b, &sh, &scenario(0.1), &opts(), 3).unwrap();
+    // a run whose planted community is causal: planted, reached and
+    // identifiable (in a small tissue not every draw is)
+    let r = (0..12)
+        .map(|seed| simulate(&f.tissue, &b, &sh, &scenario(0.1), &opts(), seed).unwrap())
+        .find(|r| r.link_communities.iter().any(|g| g.causal()))
+        .expect("some run's planted community is causal");
     assert_eq!(r.causal_link_communities.len(), 1);
     check_cross(&r.cell_types);
     let null = simulate(&f.tissue, &b, &sh, &scenario(0.0), &opts(), 3).unwrap();
@@ -316,4 +307,52 @@ fn each_type_but_the_largest_modifies_the_outcome_models_effect() {
     let f = fixture_typed(true);
     assert_eq!(f.tissue.type_modifiers.len(), 1);
     assert!(fixture_typed(false).tissue.type_modifiers.is_empty());
+}
+
+/// Every stratum row of `lra simulate` is a regular `lra` row: the
+/// by-stratum table ends with the regular effect table's columns, in its
+/// order, and each row's estimate is its read's (the whole tissue first,
+/// then each link community, then each receiving type).
+#[cfg(feature = "view")]
+#[test]
+fn the_by_stratum_rows_are_regular_lra_rows() {
+    use crate::lr_activity::ligand_effect::output::write_effects;
+    use legume_numeric::matrix::parquet::read_table_columns;
+    let f = fixture_typed(true);
+    let c = types(&f, true);
+    let rows: Vec<SimRow> = (0..2).map(|seed| run(&f, &c, 0.1, 0.0, seed)).collect();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("t").to_string_lossy().into_owned();
+    let path = write_sim_strata(&out, (&rows, None), &SimCellTypes::names(Some(&c))).unwrap();
+    let regular = dir
+        .path()
+        .join("r.lra.parquet")
+        .to_string_lossy()
+        .into_owned();
+    write_effects(&regular, &[rows[0].whole.row.clone()], "all", false).unwrap();
+    let columns = |p: &str| -> Vec<String> {
+        let file = std::fs::File::open(p).unwrap();
+        let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file);
+        let schema = reader.unwrap().schema().clone();
+        schema.fields().iter().map(|f| f.name().clone()).collect()
+    };
+    let long = columns(&path);
+    let effect: Vec<String> = columns(&regular)
+        .into_iter()
+        .filter(|c| c != "row" && c != "q_scope")
+        .collect();
+    assert_eq!(long[long.len() - effect.len()..], effect[..]);
+    let (_, numbers) = read_table_columns(&path, &[], &["effect_dr"]).unwrap();
+    let want: Vec<f64> = rows
+        .iter()
+        .flat_map(|r| {
+            std::iter::once(&r.whole)
+                .chain(&r.link_communities)
+                .chain(&r.cell_types)
+                .map(|g| g.estimate().theta)
+        })
+        .collect();
+    // the table holds them in f32
+    let bits = |v: &[f64]| v.iter().map(|&x| (x as f32).to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&numbers[0]), bits(&want));
 }

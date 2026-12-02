@@ -482,15 +482,15 @@ pub struct LraSimulateArgs {
         help = "Plant each pair's effect through 1 to M of the run's link communities",
         long_help = "Plant each pair's effect only through the links of a few link
 
-                     communities of the --from run: each planted pair draws 1 to M causal
+                     communities of the --from run: each planted pair draws 1 to M
 
-                     communities among those with --min-receivers receivers. Through each,
+                     communities to plant in, among those with --min-receivers receivers. Through each,
 
                      a receiver's true dose sums only the producers it reaches through that
 
                      community's links (a share of them, --planted-link-share); only the
 
-                     causal communities' receivers respond, a receiver exposed through two
+                     planted communities' receivers respond, a receiver exposed through two
 
                      taking both. Each community's term is standardized among its own
 
@@ -501,9 +501,13 @@ pub struct LraSimulateArgs {
                      tissue and on every community as stratified `pinto lra` reads them,\n\
                      and on every receiver cell type too when the input names them, each\n\
                      against the truth of its own arms, into\n\
-                     {out}.lra-simulate.link-communities.parquet (and .by-cell-type.parquet):\n\
+                     {out}.lra-simulate.by-stratum.parquet (a row per run and stratum):\n\
                      power on the causal communities, what reaches a group some of whose\n\
-                     receivers respond, type I error on those none of whose do."
+                     receivers respond, type I error on those none of whose do. A group is\n\
+                     causal for a run when the effect was planted in it, at least one of its\n\
+                     competent receivers truly responds (reached_share > 0), and the effect\n\
+                     is identifiable there: its truth, the effect contrasted between the arms\n\
+                     the estimator sees, is defined and nonzero."
     )]
     pub causal_link_communities: Option<u32>,
 
@@ -553,15 +557,19 @@ pub struct LraSimulateArgs {
         help = "Plant each pair's effect in 1 to M receiver cell types",
         long_help = "Plant each pair's effect in 1 to M receiver cell types, drawn per run\n\
                      among the named types (--cell-types, else the --from run's lupin round)\n\
-                     with --min-receivers receivers: a causal type's receivers respond to\n\
+                     with --min-receivers receivers: a planted type's receivers respond to\n\
                      their dose through every contact, its effect standardized among them.\n\
                      Every run is read on every type within its stratum,\n\
                      as stratified `pinto lra` fits it (its cells with a contact alone fitted),\n\
                      and on every link community too when the --from run has them, each\n\
                      against the truth of its own arms, into\n\
-                     {out}.lra-simulate.by-cell-type.parquet (and .link-communities.parquet):\n\
+                     {out}.lra-simulate.by-stratum.parquet (a row per run and stratum):\n\
                      power on the causal types, what reaches a group some of whose\n\
-                     receivers respond, type I error on those none of whose do."
+                     receivers respond, type I error on those none of whose do. A group is\n\
+                     causal for a run when the effect was planted in it, at least one of its\n\
+                     competent receivers truly responds (reached_share > 0), and the effect\n\
+                     is identifiable there: its truth, the effect contrasted between the arms\n\
+                     the estimator sees, is defined and nonzero."
     )]
     pub causal_cell_types: Option<u32>,
 
@@ -608,7 +616,7 @@ pub struct LraSimulateArgs {
         long,
         value_name = "FILE",
         requires = "reference_data",
-        help = "Cell labels to group the reference data by (else k-means)"
+        help = "Cell labels to group the reference data by (else k-means): a text table, cell<TAB>label per line"
     )]
     pub reference_data_labels: Option<Box<str>>,
 

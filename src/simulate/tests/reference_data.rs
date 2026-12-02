@@ -418,3 +418,17 @@ fn k_means_asks_as_many_more_groups_as_were_missing() {
     assert_eq!(more_cell_groups(17, 16, 17, 1_800), Some(18));
     assert_eq!(more_cell_groups(17, 16, 17, 1_799), None);
 }
+
+/// Reference-data labels are read as text: a text table passes, a binary
+/// file (as a parquet table is) is refused by name.
+#[test]
+fn reference_labels_must_be_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = dir.path().join("labels.tsv");
+    std::fs::write(&text, "cell\tcell_type\nc1\tT\n").unwrap();
+    assert!(super::check_text_labels(&text.to_string_lossy()).is_ok());
+    let binary = dir.path().join("labels.parquet");
+    std::fs::write(&binary, [b'P', b'A', b'R', b'1', 0xff, 0xfe, 0x00, 0x9c]).unwrap();
+    let e = super::check_text_labels(&binary.to_string_lossy()).unwrap_err();
+    assert!(e.to_string().contains("not a text table"), "{e}");
+}

@@ -93,8 +93,7 @@ pub fn clear_single_outputs(out: &str) -> anyhow::Result<()> {
     let earlier = [
         output::lra_simulate_sidecar_path(out),
         output::lra_simulate_path(out),
-        output::lra_simulate_groups_path(out, simulate::GroupKind::LinkCommunity),
-        output::lra_simulate_groups_path(out, simulate::GroupKind::CellType),
+        output::lra_simulate_by_stratum_path(out),
     ];
     for path in &earlier {
         crate::util::staging::remove_file_if_present(path)
@@ -394,15 +393,8 @@ pub(super) fn finish_one(
         rows.push(r);
     }
     output::write_sim_scored(&table, &rows, plant_region, &planted)?;
-    for (kind, key) in [
-        (simulate::GroupKind::LinkCommunity, "link_communities_table"),
-        (simulate::GroupKind::CellType, "cell_types_table"),
-    ] {
-        let reads = (&rows[..], Some(&planted[..]));
-        if let Some(path) = output::write_sim_group_reads(out, kind, reads, cell_types)? {
-            record[key] = crate::lr_activity::recorded(Path::new(&path)).into();
-        }
-    }
+    let strata = output::write_sim_strata(out, (&rows[..], Some(&planted[..])), cell_types)?;
+    record["strata_table"] = crate::lr_activity::recorded(Path::new(&strata)).into();
     let (n1, n0) = (record["planted"].clone(), record["null"].clone());
     record["pairs"] = pairs.into();
     record["table"] = crate::lr_activity::recorded(Path::new(&table)).into();

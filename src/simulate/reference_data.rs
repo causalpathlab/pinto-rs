@@ -88,8 +88,38 @@ pub fn fit_reference_data(
     labels: Option<&str>,
     n_cell_groups: usize,
 ) -> anyhow::Result<FittedReferenceData> {
+    if let Some(labels) = labels {
+        check_text_labels(labels)?;
+    }
     let data = data_beans::convert::try_open_or_convert(path)?;
     fit_opened(&data, path, labels, n_cell_groups)
+}
+
+/// The labels are read as text by the copula fit: a cell and a label per
+/// line, tab- or comma-separated, or one label per cell in the data's order.
+/// A file that is not text (a parquet labels table) is refused here, by
+/// name, rather than read as empty.
+fn check_text_labels(path: &str) -> anyhow::Result<()> {
+    use std::io::Read;
+    // the head of the file is enough to tell text from binary
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(1 << 16).read_to_end(&mut head))
+        .map_err(|e| anyhow::anyhow!("labels {path}: {e}"))?;
+    let text = match std::str::from_utf8(&head) {
+        Ok(text) => text,
+        // a character cut at the head's end is still text
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&head[..e.valid_up_to()])?,
+        Err(_) => "",
+    };
+    let first = text.lines().find(|l| !l.trim().is_empty());
+    anyhow::ensure!(
+        first.is_some(),
+        "labels {path}: not a text table. Reference-data labels are read as a cell and a \
+         label per line (cell<TAB>label), or one label per cell in the data's order; a \
+         parquet labels table is read by --cell-types, not here"
+    );
+    Ok(())
 }
 
 /// [`fit_reference_data`] on the reference data `data`, opened from `path`.
