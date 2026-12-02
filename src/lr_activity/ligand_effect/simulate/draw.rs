@@ -4,7 +4,7 @@ use super::calibrate::{marker_bins, n_bins, receivers_by_bin, Producers, SimBase
 use super::communities::{group_signs, SimCellTypes, SimCommunities};
 use super::fields::{confounding, field_sha256, SimShared};
 use super::reference_data::{CountDistributions, ReferenceProgramGenes};
-use super::row::{GroupRead, RegionRead, SimRow};
+use super::row::{RegionRead, SimRow, Stratum, StratumRead};
 use super::scenario::{Scenario, MAX_EFFECT_COEF};
 use crate::lr_activity::ligand_effect::averaging::abf_weights;
 use crate::lr_activity::ligand_effect::baselines::{baselines, Baselines};
@@ -763,8 +763,8 @@ pub fn simulate(
         true => 1.0,
         false => 0.0,
     };
-    let whole = GroupRead {
-        group: 0,
+    let whole = StratumRead {
+        stratum: Stratum::Whole,
         sign,
         truth,
         truth_exposed,
@@ -783,24 +783,15 @@ pub fn simulate(
         ligand: base.ligand.into(),
         receptor: base.receptor.into(),
         scenario: *scen,
-        truth,
-        truth_exposed,
-        estimate: e.competent,
-        marginal_cor: whole.row.marginal_cor,
-        unadj: e.unadj,
-        ipw: e.ipw,
-        outcome: e.outcome,
-        incompetent: e.incompetent,
-        steps: e.steps,
-        contrast: e.effect,
         misclassified,
         baselines: seen.baselines,
         seconds: start.elapsed().as_secs_f64(),
         baseline_seconds: seen.baseline_seconds,
         region,
-        whole,
-        link_communities,
-        cell_types,
+        strata: std::iter::once(whole)
+            .chain(link_communities)
+            .chain(cell_types)
+            .collect(),
         causal_link_communities: match &run.planted {
             Planted::LinkCommunities { c, causal } => causal
                 .iter()

@@ -42,11 +42,10 @@ use super::lattice;
 use crate::lr_activity::input::UNASSIGNED;
 use crate::lr_activity::ligand_effect::baselines::Baselines;
 use crate::lr_activity::ligand_effect::effects::ScopeEffects;
-use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::output::sim_summary;
 use crate::lr_activity::ligand_effect::pipeline::planted_region;
 use crate::lr_activity::ligand_effect::rows::EffectRow;
-use crate::lr_activity::ligand_effect::simulate::{GroupRead, Scenario, SimRow};
+use crate::lr_activity::ligand_effect::simulate::{Scenario, SimRow, Stratum, StratumRead};
 use crate::lr_activity::ligand_effect::tissue::{Tissue, TissueInputs, TissueOpts};
 use crate::util::common::Mat;
 
@@ -97,7 +96,6 @@ fn a_planted_region_is_one_of_the_regions_named() {
 
 /// One benchmark run planted in region `code`, every estimate missing.
 pub(super) fn planted_run(code: u32) -> SimRow {
-    let e = Estimate::nan(0, 0);
     let nan = f64::NAN;
     SimRow {
         ligand: "GENE1".into(),
@@ -107,16 +105,6 @@ pub(super) fn planted_run(code: u32) -> SimRow {
             region: Some(code),
             ..Scenario::default()
         },
-        truth: nan,
-        truth_exposed: nan,
-        estimate: e,
-        marginal_cor: e,
-        unadj: e,
-        ipw: e,
-        outcome: e,
-        incompetent: e,
-        steps: [e; 3],
-        contrast: e,
         misclassified: nan,
         baselines: Baselines {
             celltype_score: nan,
@@ -134,16 +122,14 @@ pub(super) fn planted_run(code: u32) -> SimRow {
         baseline_seconds: 0.0,
         region: None,
         field_sha256: None,
-        whole: GroupRead {
-            group: 0,
+        strata: vec![StratumRead {
+            stratum: Stratum::Whole,
             sign: 1.0,
             truth: nan,
             truth_exposed: nan,
             reached_share: nan,
             row: EffectRow::pending(ScopeEffects::none(), (nan, nan), nan),
-        },
-        link_communities: Vec::new(),
-        cell_types: Vec::new(),
+        }],
         causal_link_communities: Vec::new(),
     }
 }

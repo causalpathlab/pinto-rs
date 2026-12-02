@@ -4,7 +4,7 @@ use super::scenarios::scenario_groups;
 use crate::lr_activity::ligand_effect::inference::Estimate;
 use crate::lr_activity::ligand_effect::rows::{EffectRow, Moments};
 use crate::lr_activity::ligand_effect::simulate::{
-    GroupKind, GroupRead, GroupRole, RegionRead, SimRow,
+    GroupKind, GroupRole, RegionRead, SimRow, StratumRead,
 };
 
 /// Decimals to print a percent change and its interval with, from the
@@ -125,7 +125,7 @@ fn against(read: Option<(Estimate, f64, f64)>) -> Read {
 
 /// An estimate read against the pooled row's truths.
 fn est(e: &Estimate, r: &SimRow) -> Read {
-    (e.theta, e.se, r.truth, r.truth_exposed)
+    (e.theta, e.se, r.truth(), r.truth_exposed())
 }
 
 /// (estimate, se, truth, truth among the exposed).
@@ -143,14 +143,14 @@ enum Shown {
 /// The lines pooling every run's group reads by their role
 /// ([`GroupRole`]), each read on its effect's sign. A group line: its name
 /// and the estimate it reads.
-type GroupView = (&'static str, fn(&GroupRead) -> Estimate);
+type GroupView = (&'static str, fn(&StratumRead) -> Estimate);
 
 const GROUP_VIEWS: [GroupView; 2] = [("", |c| c.estimate()), ("_or", |c| c.outcome())];
 
 /// The lines of a scenario, in print order, each with what it needs to be
 /// shown.
 const VIEWS: [(&str, View, Shown); 9] = [
-    ("dr", |r| est(&r.estimate, r), Shown::Always),
+    ("dr", |r| est(&r.estimate(), r), Shown::Always),
     (
         "region",
         |r| on_region(r, |g| g.estimate),
@@ -161,12 +161,12 @@ const VIEWS: [(&str, View, Shown); 9] = [
         |r| on_region(r, |g| g.versus_rest),
         Shown::UnderRegion,
     ),
-    ("unadj", |r| est(&r.unadj, r), Shown::Always),
-    ("ipw", |r| est(&r.ipw, r), Shown::Always),
-    ("outcome", |r| est(&r.outcome, r), Shown::Always),
-    ("section", |r| est(&r.steps[0], r), Shown::Always),
-    ("spatial", |r| est(&r.steps[1], r), Shown::Always),
-    ("identity", |r| est(&r.steps[2], r), Shown::Always),
+    ("unadj", |r| est(&r.unadj(), r), Shown::Always),
+    ("ipw", |r| est(&r.ipw(), r), Shown::Always),
+    ("outcome", |r| est(&r.outcome(), r), Shown::Always),
+    ("section", |r| est(&r.steps()[0], r), Shown::Always),
+    ("spatial", |r| est(&r.steps()[1], r), Shown::Always),
+    ("identity", |r| est(&r.steps()[2], r), Shown::Always),
 ];
 
 /// What the columns mean, and the column headings.
@@ -273,7 +273,7 @@ pub fn sim_summary(rows: &[SimRow], planted: Option<&str>) -> String {
                 for (suffix, pick) in GROUP_VIEWS {
                     let reads: Vec<Read> = g
                         .iter()
-                        .flat_map(|r| kind.reads(r).iter().filter(|c| c.role() == role))
+                        .flat_map(|r| kind.reads(r).filter(|c| c.role() == role))
                         .map(|c| {
                             // each read on the sign of the effect it carries
                             // (a causal one's planted sign, a reached one's

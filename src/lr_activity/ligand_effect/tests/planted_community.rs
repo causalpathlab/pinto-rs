@@ -5,6 +5,7 @@
 
 use super::lattice;
 use super::simulate::{base, fixture, opts, Fixture};
+use super::{code, community_reads};
 use crate::lr_activity::ligand_effect::receivers::receiver_rows;
 use crate::lr_activity::ligand_effect::simulate::{
     calibrate_producers, combine_effect_terms, plant_link_communities, simulate,
@@ -171,12 +172,12 @@ fn each_run_is_read_on_every_community_its_causal_ones_marked() {
     let f = fixture();
     let c = planted(&f.tissue, (1, 1.0, None), 1).unwrap();
     let null = run(&f, &c, 0.0);
-    let read: Vec<i64> = null.link_communities.iter().map(|r| r.group).collect();
+    let read: Vec<i64> = community_reads(&null).iter().map(|r| code(r)).collect();
     assert_eq!(read, [1, 2, 3]);
     assert!(null.causal_link_communities.is_empty());
-    for r in &null.link_communities {
+    for r in &community_reads(&null) {
         assert!(!r.causal());
-        assert_eq!(r.truth, 0.0, "community {}", r.group);
+        assert_eq!(r.truth, 0.0, "community {}", code(r));
     }
     // planted through one community: its read is the causal one, with the
     // effect; the others carry it only where they share its receivers
@@ -184,15 +185,14 @@ fn each_run_is_read_on_every_community_its_causal_ones_marked() {
     let [k] = effect.causal_link_communities[..] else {
         panic!("{:?}", effect.causal_link_communities)
     };
-    let causal: Vec<_> = effect
-        .link_communities
-        .iter()
+    let causal: Vec<_> = community_reads(&effect)
+        .into_iter()
         .filter(|r| r.causal())
         .collect();
     assert_eq!(causal.len(), 1);
-    assert_eq!(causal[0].group, k);
+    assert_eq!(code(causal[0]), k);
     assert!(causal[0].truth > 0.0, "{}", causal[0].truth);
-    for r in effect.link_communities.iter().filter(|r| !r.causal()) {
+    for r in community_reads(&effect).iter().filter(|r| !r.causal()) {
         assert!(
             r.truth.abs() < causal[0].truth,
             "{} vs {}",
