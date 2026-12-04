@@ -869,6 +869,8 @@ impl LraView {
             type_pair: self.look.focus_label().filter(|_| together.is_none()),
             estimator: self.filter.estimator,
             outcomes: None,
+            by_propensity: None,
+            dose_response: None,
         })
     }
 
@@ -907,6 +909,162 @@ impl LraView {
                 .tau_top
                 .is_finite()
                 .then_some(row.estimate(estimator).effect),
+        })
+    }
+
+    /// The selected pair's doubly robust response by dose
+    /// ([`super::dose_plot`]): a panel for the table's own scope, then one
+    /// per link community of `communities`, each fitted as `pinto lra
+    /// --link-community` fits it (no region, the community's links alone).
+    pub fn dose_plot(
+        &self,
+        manifest: &std::path::Path,
+        scale: crate::lr_activity::ligand_effect::dose_response::DoseScale,
+        opts: &crate::lr_activity::ligand_effect::dose_response::DoseOpts,
+        show: super::dose_plot::DoseShow,
+        communities: &[i64],
+    ) -> anyhow::Result<super::dose_plot::DosePlot> {
+        use crate::lr_activity::ligand_effect::potential_outcomes::dose_response_of_run;
+        let pair = self
+            .selected_row()
+            .ok_or_else(|| anyhow::anyhow!("no lra pair selected"))?
+            .name();
+        let own = self.drawn_options();
+        let own_scope = match own.link_community {
+            Some(k) => format!("link community {k}"),
+            None => "whole tissue".to_string(),
+        };
+        let mut scopes = vec![(own_scope, own.clone())];
+        for &k in communities
+            .iter()
+            .filter(|&&k| Some(k) != own.link_community)
+        {
+            let mut o = own.clone();
+            o.link_community = Some(k);
+            o.region = None;
+            scopes.push((format!("link community {k}"), o));
+        }
+        let panels = scopes
+            .into_iter()
+            .map(|(scope, o)| super::dose_plot::DosePanel {
+                scope,
+                curve: dose_response_of_run(manifest, &o, &pair, scale, opts)
+                    .map_err(|e| e.to_string()),
+            })
+            .collect();
+        Ok(super::dose_plot::DosePlot {
+            title: format!("{pair}  response by dose, doubly robust"),
+            scale,
+            show,
+            panels,
+        })
+    }
+
+    /// The selected pair's response by dose group against the propensity
+    /// ([`super::arm_plot`]), fitted again here at each threshold: the
+    /// quantiles given, else the thresholds the table's curve holds for it.
+    pub fn arm_plot(
+        &self,
+        manifest: &std::path::Path,
+        quantiles: Option<&[f64]>,
+        groups: usize,
+        receiver_type: Option<&str>,
+        mode: crate::lr_activity::ligand_effect::arm_curves::ArmMode,
+        opts: &crate::lr_activity::ligand_effect::arm_curves::ArmOpts,
+    ) -> anyhow::Result<super::arm_plot::ArmPlot> {
+        use crate::lr_activity::ligand_effect::potential_outcomes::{
+            dose_group_outcomes_of_run, receiver_outcomes_of_run_at, DoseCutoffs, ThresholdAt,
+            SEARCH_GRID,
+        };
+        let i = self
+            .selected
+            .ok_or_else(|| anyhow::anyhow!("no lra pair selected"))?;
+        let pair = self.table().rows[i].name();
+        anyhow::ensure!(groups >= 2, "{groups} dose groups: give at least two");
+        if groups > 2 {
+            // one panel, the groups cut where the quantiles say, else where
+            // the response differs most between them
+            let how = match quantiles {
+                Some(qs) => {
+                    anyhow::ensure!(
+                        qs.len() == groups - 1,
+                        "{groups} dose groups take {} cutoff quantiles, not {}",
+                        groups - 1,
+                        qs.len()
+                    );
+                    DoseCutoffs::Quantiles(qs.to_vec())
+                }
+                None => DoseCutoffs::Search {
+                    groups,
+                    grid: SEARCH_GRID.to_vec(),
+                },
+            };
+            let d = dose_group_outcomes_of_run(manifest, &self.drawn_options(), &pair, &how)?;
+            let panel = super::arm_plot::group_panel(&d, receiver_type, mode, opts)?;
+            let scope =
+                receiver_type.map_or("all receivers".to_string(), |t| format!("receivers: {t}"));
+            return Ok(super::arm_plot::ArmPlot {
+                title: format!(
+                    "{pair}  response by dose group, {}  ({scope})",
+                    super::arm_plot::mode_name(mode)
+                ),
+                mode,
+                panels: vec![panel],
+            });
+        }
+        let at: Vec<ThresholdAt> = match quantiles {
+            Some(qs) => {
+                for &q in qs {
+                    anyhow::ensure!(
+                        (0.0..1.0).contains(&q),
+                        "quantile {q}: give quantiles in [0, 1)"
+                    );
+                }
+                qs.iter().map(|&q| ThresholdAt::Quantile(q)).collect()
+            }
+            None => {
+                let (_, points) = self.table().curve_by(i, Estimator::Outcome);
+                let mut taus: Vec<f64> = points
+                    .iter()
+                    .map(|p| p.tau)
+                    .filter(|t| t.is_finite())
+                    .collect();
+                taus.sort_by(f64::total_cmp);
+                taus.dedup();
+                match taus.is_empty() {
+                    true => vec![ThresholdAt::Own],
+                    false => taus.into_iter().map(ThresholdAt::Tau).collect(),
+                }
+            }
+        };
+        let reads = receiver_outcomes_of_run_at(manifest, &self.drawn_options(), &pair, &at, None)?;
+        let panels = reads
+            .into_iter()
+            .map(|r| match r {
+                Ok(r) => super::arm_plot::panel(&r, receiver_type, mode, opts)
+                    .unwrap_or_else(|e| super::arm_plot::empty_panel(format!("{e:#}"))),
+                Err(e) => super::arm_plot::empty_panel(e),
+            })
+            .collect::<Vec<_>>();
+        if let Some(name) = receiver_type {
+            // a type the run lacks is an error, not empty panels
+            if let Some(e) = panels
+                .iter()
+                .filter_map(|p| p.error.as_deref())
+                .find(|e| e.contains("--receiver-type"))
+            {
+                anyhow::bail!("{e} ({name})");
+            }
+        }
+        let scope =
+            receiver_type.map_or("all receivers".to_string(), |t| format!("receivers: {t}"));
+        Ok(super::arm_plot::ArmPlot {
+            title: format!(
+                "{pair}  response by propensity, {}  ({scope})",
+                super::arm_plot::mode_name(mode)
+            ),
+            mode,
+            panels,
         })
     }
 

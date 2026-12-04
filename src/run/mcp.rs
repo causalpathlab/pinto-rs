@@ -1119,6 +1119,7 @@ fn with_lra_input(cli: &clap::Command, command: &str, mut schema: Value) -> Valu
         "region": flag("region", json!({"type": "string"})),
         "region_jackknife": flag("region_jackknife", json!({"enum": choices::<RegionJackknife>()})),
         "abf_prior_scale": flag("abf_prior_scale", json!({"type": "number", "exclusiveMinimum": 0})),
+        "curve_quantiles": flag("curve_quantiles", json!({"type": "array", "items": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}, "minItems": 1, "maxItems": crate::lr_activity::ligand_effect::options_max_curve_quantiles()})),
         "tile_width": flag("tile_width", json!({"type": "number", "minimum": crate::lr_activity::ligand_effect::MIN_TILE_WIDTH})),
         "max_threads": max_threads_arg(cli),
         "atomic_outputs": atomic_outputs_arg(cli),

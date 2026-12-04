@@ -937,3 +937,18 @@ fn run_lra_passes_min_receivers_with_a_link_community() {
     assert!(argv.iter().any(|w| w == "--min-receivers=50"), "{argv:?}");
     checked(&cli(), &argv).unwrap();
 }
+
+#[test]
+fn asked_curve_quantiles_are_compared_as_the_run_records_them() {
+    // the run records its quantiles sorted and once each; a call that asks
+    // for the same ones in another order, or one twice, asks for that run
+    let a = lra_args(json!({"run": "r", "curve_quantiles": [0.75, 0.25, 0.25]}));
+    assert_eq!(a.asked_options().curve_quantiles, vec![0.25, 0.75]);
+    let mut shuffled = crate::lr_activity::ligand_effect::CURVE_QUANTILES.to_vec();
+    shuffled.reverse();
+    let b = lra_args(json!({"run": "r", "curve_quantiles": shuffled}));
+    assert_eq!(
+        b.asked_options().curve_quantiles,
+        LraOptions::default().curve_quantiles
+    );
+}

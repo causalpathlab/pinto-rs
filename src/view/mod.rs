@@ -6,10 +6,12 @@
 //! of screen pixels, not the number of cells.
 
 mod args;
+mod arm_plot;
 mod color;
 mod curve;
 pub(crate) mod data;
 mod deviation;
+mod dose_plot;
 mod draft;
 mod gene;
 mod heatmap;

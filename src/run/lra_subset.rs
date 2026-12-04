@@ -37,6 +37,9 @@ fn subset_args(manifest: &Path, prefix: &str, options: &LraOptions, only: &[Stri
     if options.abf_prior_scale != d.abf_prior_scale {
         a["abf_prior_scale"] = options.abf_prior_scale.into();
     }
+    if options.curve_quantiles != d.curve_quantiles {
+        a["curve_quantiles"] = options.curve_quantiles.clone().into();
+    }
     if options.tile_width != d.tile_width {
         a["tile_width"] = options.tile_width.into();
     }

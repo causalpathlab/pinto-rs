@@ -4,7 +4,10 @@
 
 use super::super::options::COMPETENCE_GRID;
 use super::super::output::{read_curves, read_pair_rows, thresholds_beside, Estimator};
-use super::super::potential_outcomes::{receiver_outcomes, ReceiverOutcomes};
+use super::super::potential_outcomes::{
+    dose_group_outcomes, receiver_outcomes, receiver_outcomes_at, DoseCutoffs, ReceiverOutcomes,
+    ThresholdAt, SEARCH_GRID,
+};
 use super::lra_path;
 use super::marginal_run::{run_on_the_test_tissue, with_test_tissue_inputs, TestRunChoices};
 
@@ -26,6 +29,10 @@ fn each_estimator_reads_its_potential_outcomes() {
         // pooled over the folds: unlike the held-out ones, so a mix-up shows
         pooled_m0: vec![1.25, 0.75, 1.25],
         pooled_m1: vec![2.25, 1.75, 2.25],
+        cluster: vec![0, 0, 1],
+        cell_type: None,
+        cell_type_names: Vec::new(),
+        quantile: 0.0,
     };
     // the outcome model as drawn: pooled
     let (y0, y1) = reads.potential(Estimator::Outcome);
@@ -330,4 +337,204 @@ fn a_rerun_keeps_its_tile_width() {
         assert!(crate::Cli::try_parse_from(["pinto", "lra", "--tile-width", narrow]).is_err());
     }
     assert!(crate::Cli::try_parse_from(["pinto", "lra", "--tile-width", "3"]).is_ok());
+}
+
+/// Read at several thresholds, the tissue built once: each read is the one
+/// a single threshold gives, a quantile of 0 is τ = 0, and every row
+/// carries its tile and the share of positive doses at or below τ.
+#[test]
+fn several_thresholds_read_as_each_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("o").to_string_lossy().into_owned();
+    let manifest = dir.path().join("run.pinto.json");
+    let only = ["GENE1:GENE2".into()];
+    let full = TestRunChoices {
+        only: &[],
+        shard: None,
+        link_community: None,
+        null_permutations: 0,
+        tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
+    };
+    run_on_the_test_tissue(dir.path(), &out, &manifest, &full);
+    let choices = TestRunChoices {
+        only: &only,
+        ..full
+    };
+    let at = [
+        ThresholdAt::Quantile(0.0),
+        ThresholdAt::Quantile(0.5),
+        ThresholdAt::Own,
+    ];
+    let reads = with_test_tissue_inputs(dir.path(), &out, &manifest, &choices, |inp| {
+        receiver_outcomes_at(inp, &at, &[])
+    })
+    .unwrap();
+    assert_eq!(reads.len(), 3);
+    let zero = reads[0].as_ref().unwrap();
+    assert_eq!(zero.threshold, 0.0);
+    assert_eq!(zero.quantile, 0.0);
+    let half = reads[1].as_ref().unwrap();
+    assert!(half.threshold > 0.0);
+    assert!((half.quantile - 0.5).abs() < 0.1, "{}", half.quantile);
+    let own = reads[2].as_ref().unwrap();
+    let alone = with_test_tissue_inputs(dir.path(), &out, &manifest, &choices, |inp| {
+        receiver_outcomes(inp, None, &[])
+    })
+    .unwrap();
+    assert_eq!(own.threshold.to_bits(), alone.threshold.to_bits());
+    assert_eq!(own.m1.len(), alone.m1.len());
+    for i in 0..own.m1.len() {
+        assert_eq!(own.m1[i].to_bits(), alone.m1[i].to_bits());
+        assert_eq!(own.propensity[i].to_bits(), alone.propensity[i].to_bits());
+    }
+    for r in [zero, half, own] {
+        assert_eq!(r.cluster.len(), r.cell.len());
+    }
+    // a quantile out of [0, 1) is refused in its place
+    let bad = with_test_tissue_inputs(dir.path(), &out, &manifest, &choices, |inp| {
+        receiver_outcomes_at(inp, &[ThresholdAt::Quantile(1.0)], &[])
+    })
+    .unwrap();
+    assert!(bad[0].as_ref().is_err_and(|e| e.contains("[0, 1)")));
+}
+
+/// Dose groups: each receiver's group follows its dose and the cutoffs;
+/// the groups' probabilities sum to one; for two groups the score is the
+/// propensity at the cutoff and the second group's probability is it; and
+/// a search returns cutoffs among its candidates.
+#[test]
+fn dose_groups_follow_the_doses_and_reduce_to_two_arms() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("o").to_string_lossy().into_owned();
+    let manifest = dir.path().join("run.pinto.json");
+    let only = ["GENE1:GENE2".into()];
+    let full = TestRunChoices {
+        only: &[],
+        shard: None,
+        link_community: None,
+        null_permutations: 0,
+        tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
+    };
+    run_on_the_test_tissue(dir.path(), &out, &manifest, &full);
+    let choices = TestRunChoices {
+        only: &only,
+        ..full
+    };
+    let read = |how: DoseCutoffs| {
+        with_test_tissue_inputs(dir.path(), &out, &manifest, &choices, |inp| {
+            dose_group_outcomes(inp, &how, &[])
+        })
+    };
+
+    // two groups at the median: the binary read at the same threshold
+    let two = read(DoseCutoffs::Quantiles(vec![0.5])).unwrap();
+    let binary = with_test_tissue_inputs(dir.path(), &out, &manifest, &choices, |inp| {
+        receiver_outcomes_at(inp, &[ThresholdAt::Quantile(0.5)], &[])
+    })
+    .unwrap()
+    .pop()
+    .unwrap()
+    .unwrap();
+    assert_eq!(two.cutoffs, vec![binary.threshold]);
+    assert!(!two.searched);
+    for i in 0..two.group.len() {
+        assert_eq!(two.group[i] == 1, binary.exposed[i]);
+        if two.fitted[i] {
+            assert_eq!(two.score[i].to_bits(), binary.propensity[i].to_bits());
+        }
+    }
+
+    // three groups: none (dose 0), up to the median, above
+    let three = read(DoseCutoffs::Quantiles(vec![0.0, 0.5])).unwrap();
+    assert_eq!(three.cutoffs.len(), 2);
+    assert_eq!(three.cutoffs[0], 0.0);
+    assert_eq!(three.m.len(), 3);
+    let binary_doses = &binary.exposure;
+    let mut fitted = 0;
+    for i in 0..three.group.len() {
+        let d = binary_doses[i];
+        let want = u8::from(d > three.cutoffs[0]) + u8::from(d > three.cutoffs[1]);
+        assert_eq!(three.group[i], want);
+        if three.fitted[i] {
+            fitted += 1;
+            assert!((0.0..=1.0).contains(&three.score[i]));
+        }
+    }
+    assert!(fitted > 0);
+
+    // a search: cutoffs among τ = 0 and the grid's doses
+    let searched = read(DoseCutoffs::Search {
+        groups: 3,
+        grid: SEARCH_GRID.to_vec(),
+    });
+    match searched {
+        Ok(s) => {
+            assert!(s.searched);
+            assert_eq!(s.cutoffs.len(), 2);
+            assert!(s.cutoffs[0] < s.cutoffs[1]);
+        }
+        // the test tissue may be too small for three groups of the floor
+        Err(e) => assert!(e.to_string().contains("too few receivers"), "{e}"),
+    }
+}
+
+#[test]
+fn the_dose_response_reads_lras_fits_on_the_doses_it_draws() {
+    use super::super::dose_response::{DoseOpts, DoseScale};
+    use super::super::potential_outcomes::pair_dose_response;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("o").to_string_lossy().into_owned();
+    let manifest = dir.path().join("run.pinto.json");
+    let only = ["GENE1:GENE2".into()];
+    let full = TestRunChoices {
+        only: &[],
+        shard: None,
+        link_community: None,
+        null_permutations: 0,
+        tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
+    };
+    run_on_the_test_tissue(dir.path(), &out, &manifest, &full);
+    let choices = TestRunChoices {
+        only: &only,
+        ..full
+    };
+    let opts = DoseOpts {
+        min_dosed: 20,
+        draws: 50,
+        ..DoseOpts::default()
+    };
+    let read = |scale: DoseScale| {
+        with_test_tissue_inputs(dir.path(), &out, &manifest, &choices, |inp| {
+            pair_dose_response(inp, scale, &opts, &[])
+        })
+        .unwrap()
+    };
+    // the receivers lra reads: competent at the middle of the grid, their
+    // doses lra's own
+    let binary = with_test_tissue_inputs(dir.path(), &out, &manifest, &choices, |inp| {
+        receiver_outcomes_at(inp, &[ThresholdAt::Tau(0.0)], &[])
+    })
+    .unwrap()
+    .pop()
+    .unwrap()
+    .unwrap();
+    let competent_dosed = (0..binary.cell.len())
+        .filter(|&i| binary.competent[i] && binary.exposure[i] > 0.0)
+        .count();
+    let log = read(DoseScale::Log);
+    assert!(log.n_dosed <= competent_dosed && log.n_dosed > 0);
+    assert!(log.fit.iter().any(|v| v.is_finite()), "no curve drawn");
+    assert!(log.zero.0.is_finite());
+    let top = binary
+        .exposure
+        .iter()
+        .copied()
+        .filter(|d| d.is_finite())
+        .fold(0.0, f64::max);
+    assert!(log.x[log.x.len() - 1] <= top.ln_1p() + 1e-9);
+    // the same receivers on another scale: the axis moves, the counts do not
+    let sqrt = read(DoseScale::Sqrt);
+    assert_eq!(sqrt.n_dosed, log.n_dosed);
+    assert!(sqrt.x[sqrt.x.len() - 1] <= top.sqrt() + 1e-9);
+    assert_ne!(sqrt.x, log.x);
 }

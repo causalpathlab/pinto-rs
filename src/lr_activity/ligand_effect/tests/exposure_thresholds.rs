@@ -123,7 +123,13 @@ fn curve_thresholds_and_quantiles_ignore_rows_outside_the_arms() {
     assert_eq!(own.tau, 0.0, "8 and 32 arm receivers either side of 0");
     let taus = thresholds(rows, &own, &levels, &o);
     let arm_dose: Vec<f64> = dose[..40].to_vec();
-    let alone = curve_taus(&arm_dose, own.tau, &[true; 40], o.min_arm);
+    let alone = curve_taus(
+        &arm_dose,
+        own.tau,
+        &[true; 40],
+        o.min_arm,
+        o.curve_quantiles.as_slice(),
+    );
     assert_eq!(taus, alone, "the curve of the arm receivers alone");
     let positive: Vec<f64> = arm_dose.iter().copied().filter(|&d| d > 0.0).collect();
     for &(tau, q) in &taus {

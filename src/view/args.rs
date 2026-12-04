@@ -5,6 +5,9 @@ use super::lra;
 use super::render::Layer;
 use clap::Args;
 
+/// `--dose-groups` by default: exposed or not.
+pub const DOSE_GROUPS: u8 = 2;
+
 #[derive(Args, Clone, Debug)]
 #[command(group(clap::ArgGroup::new("still_output").args(["png", "pdf"]).multiple(true)))]
 pub struct ViewArgs {
@@ -422,6 +425,155 @@ pub struct ViewArgs {
 
     #[arg(
         long,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --pair: draw its response by dose group against the propensity of exposure",
+        long_help = "With --pair: one panel per exposure threshold, each dose group's\n\
+                     response smoothed against the receivers' propensity of exposure (local\n\
+                     linear), with a pointwise 95% band from a bootstrap over tiles, and the\n\
+                     outcome model's own curves dashed. The pair is fitted again here, at\n\
+                     each threshold: nothing of it is stored with the run."
+    )]
+    pub by_propensity: bool,
+
+    #[arg(
+        long,
+        value_name = "Q,Q,...",
+        value_delimiter = ',',
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --by-propensity: the thresholds, as quantiles in [0, 1) of the positive exposures [default: the table's curve thresholds]",
+        long_help = "With --by-propensity: the exposure thresholds drawn, as quantiles in\n\
+                     [0, 1) of the receivers' positive exposures; 0 is any ligand on a\n\
+                     neighbour. Default: the thresholds the table's curve holds for the pair."
+    )]
+    pub propensity_quantiles: Option<Vec<f64>>,
+
+    #[arg(
+        long,
+        value_enum,
+        default_value = "aipw",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --by-propensity: what each dose group's curve smooths: aipw (doubly robust potential outcomes) or observed (the group's own responses)"
+    )]
+    pub arm_curves: ArmCurvesShown,
+
+    #[arg(
+        long,
+        value_name = "K",
+        default_value_t = DOSE_GROUPS,
+        value_parser = clap::value_parser!(u8).range(2..=6),
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --by-propensity: dose groups, 2 to 6; above 2, one panel, cut at --propensity-quantiles (K - 1 of them) or where the response differs most",
+        long_help = "With --by-propensity: how many dose groups. Two (the default) draws\n\
+                     one panel per threshold. More draws one panel with a curve per group\n\
+                     against the mean propensity of a dose above each cutoff: the groups\n\
+                     cut at the K - 1 --propensity-quantiles given, else where the\n\
+                     response less the outcome model's prediction without exposure differs\n\
+                     most between groups, among tenths of the positive exposures (chosen\n\
+                     from the data drawn, so its band is descriptive, not a test)."
+    )]
+    pub dose_groups: u8,
+
+    #[arg(
+        long,
+        value_name = "H",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --by-propensity or --dose-response: the smoother's bandwidth on its x-axis [default: by leave-one-tile-out cross-validation]"
+    )]
+    pub bandwidth: Option<f64>,
+
+    #[arg(
+        long,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --pair: draw its doubly robust response by dose, a curve with the mean at no dose",
+        long_help = "With --pair: the mean response had every receiver been given each\n\
+                     dose, doubly robust (Kennedy et al. 2017): the outcome model and the\n\
+                     dose's density given the confounders, both cross-fitted on lra's own\n\
+                     design and tiles, and the pseudo-outcomes smoothed along the dose, with\n\
+                     a pointwise 95% band from a bootstrap over tiles; the mean with no dose\n\
+                     as its own point. The pair is fitted again here: nothing of it is\n\
+                     stored with the run."
+    )]
+    pub dose_response: bool,
+
+    #[arg(
+        long,
+        value_enum,
+        default_value = "log",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --dose-response: the dose's scale, along which it is drawn and smoothed: log (log(1 + dose)), sqrt or raw"
+    )]
+    pub dose_scale: DoseScaleShown,
+
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = crate::lr_activity::ligand_effect::dose_response::DOSE_BINS,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --dose-response: dose bins of equal count drawn as points (0: none)"
+    )]
+    pub dose_bins: usize,
+
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = crate::lr_activity::ligand_effect::dose_response::MIN_DOSED,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --dose-response: the fewest dosed receivers a curve is drawn for"
+    )]
+    pub min_dosed: usize,
+
+    #[arg(
+        long,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --dose-response: leave out the unadjusted curve"
+    )]
+    pub no_unadjusted: bool,
+
+    #[arg(
+        long,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --dose-response: leave out the marginal dose density (ticks at the dosed receivers' doses)"
+    )]
+    pub no_marginal_density: bool,
+
+    #[arg(
+        long,
+        value_name = "all|K,K,...",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --dose-response: a panel per link community beside the whole tissue's (all, or the ones listed)",
+        long_help = "With --dose-response: beside the table's own panel, one per link\n\
+                     community, each fitted as pinto lra --link-community fits it: a\n\
+                     receiver's dose through that community's links alone, its receivers\n\
+                     alone. all: every community the run records."
+    )]
+    pub link_communities: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --dose-response: also write its curves, points and bins as a table (TSV)"
+    )]
+    pub dose_tsv: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "TYPE",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --by-propensity: only receivers of this cell type [default: all]"
+    )]
+    pub receiver_type: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --by-propensity: also write its curves as a table (TSV)"
+    )]
+    pub propensity_tsv: Option<String>,
+
+    #[arg(
+        long,
         value_name = "FILE",
         value_hint = clap::ValueHint::FilePath,
         help_heading = "Ligand-receptor pairs (pinto lra)",
@@ -673,4 +825,47 @@ impl FigureLook {
 
 fn parse_point_size(s: &str) -> Result<f32, String> {
     parse_in(s, &POINT_SIZES, "a size")
+}
+
+/// What `--by-propensity` smooths per dose group.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArmCurvesShown {
+    /// The doubly robust (AIPW) potential outcomes.
+    #[default]
+    Aipw,
+    /// The group's own observed responses.
+    Observed,
+}
+
+/// `--dose-scale`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum DoseScaleShown {
+    /// log(1 + dose)
+    #[default]
+    Log,
+    /// √dose
+    Sqrt,
+    /// the dose itself
+    Raw,
+}
+
+impl DoseScaleShown {
+    pub fn scale(self) -> crate::lr_activity::ligand_effect::dose_response::DoseScale {
+        use crate::lr_activity::ligand_effect::dose_response::DoseScale;
+        match self {
+            Self::Log => DoseScale::Log,
+            Self::Sqrt => DoseScale::Sqrt,
+            Self::Raw => DoseScale::Raw,
+        }
+    }
+}
+
+impl ArmCurvesShown {
+    pub fn mode(self) -> crate::lr_activity::ligand_effect::arm_curves::ArmMode {
+        use crate::lr_activity::ligand_effect::arm_curves::ArmMode;
+        match self {
+            Self::Aipw => ArmMode::Aipw,
+            Self::Observed => ArmMode::Observed,
+        }
+    }
 }

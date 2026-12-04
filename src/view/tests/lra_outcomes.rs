@@ -124,3 +124,23 @@ fn the_thresholds_table_reads_each_estimate_and_an_older_curve_reads_too() {
     assert_eq!(drawn, Estimator::Outcome);
     assert!(close(points[1].effect, 0.06) && points[1].band_lo.is_nan());
 }
+
+#[test]
+fn the_pair_outcomes_table_is_refused_beside_a_plot_that_would_not_write_it() {
+    for plot in ["--by-propensity", "--dose-response"] {
+        let args = super::view_args(
+            "no-run",
+            &[
+                "--pair",
+                "L1:R1",
+                plot,
+                "--pair-outcomes",
+                "o.tsv",
+                "--png",
+                "o.png",
+            ],
+        );
+        let e = crate::view::write_still(&args).expect_err("refused");
+        assert!(e.to_string().contains("--pair-outcomes"), "{plot}: {e}");
+    }
+}

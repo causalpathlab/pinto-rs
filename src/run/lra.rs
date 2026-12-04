@@ -61,6 +61,8 @@ macro_rules! lra_tool_args {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub abf_prior_scale: Option<f64>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub curve_quantiles: Option<Vec<f64>>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
             pub tile_width: Option<f64>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub max_threads: Option<usize>,
@@ -84,6 +86,7 @@ macro_rules! lra_tool_args {
                     region: self.region.as_deref(),
                     region_jackknife: self.region_jackknife.as_deref(),
                     abf_prior_scale: self.abf_prior_scale,
+                    curve_quantiles: self.curve_quantiles.as_deref(),
                     tile_width: self.tile_width,
                     max_threads: self.max_threads,
                     atomic_outputs: self.atomic_outputs,
@@ -293,6 +296,15 @@ impl LraToolArgs {
             region: self.region.as_ref().map(shown),
             region_jackknife: self.region_jackknife.clone().unwrap_or(d.region_jackknife),
             abf_prior_scale: self.abf_prior_scale.unwrap_or(d.abf_prior_scale),
+            // as the run records them: sorted, once each (a list it would
+            // refuse is kept as asked, and the run says why)
+            curve_quantiles: self
+                .curve_quantiles
+                .as_deref()
+                .map_or(d.curve_quantiles, |q| {
+                    crate::lr_activity::ligand_effect::CurveQuantiles::new(q)
+                        .map_or_else(|_| q.to_vec(), |c| c.as_slice().to_vec())
+                }),
             tile_width: self.tile_width.unwrap_or(d.tile_width),
             link_community: self.link_community,
             null_permutations: self.null_permutations.filter(|&k| k > 0),
@@ -484,6 +496,7 @@ struct Input<'a> {
     region: Option<&'a str>,
     region_jackknife: Option<&'a str>,
     abf_prior_scale: Option<f64>,
+    curve_quantiles: Option<&'a [f64]>,
     tile_width: Option<f64>,
     max_threads: Option<usize>,
     atomic_outputs: Option<bool>,
@@ -565,6 +578,10 @@ impl Input<'_> {
         if let Some(s) = self.abf_prior_scale {
             argv.push(flag_value("--abf-prior-scale", s));
         }
+        if let Some(qs) = self.curve_quantiles {
+            let qs: Vec<String> = qs.iter().map(f64::to_string).collect();
+            argv.push(flag_value("--curve-quantiles", qs.join(",")));
+        }
         if let Some(w) = self.tile_width {
             argv.push(flag_value("--tile-width", w));
         }
@@ -604,6 +621,9 @@ impl Input<'_> {
         }
         if let Some(s) = self.abf_prior_scale {
             args["abf_prior_scale"] = s.into();
+        }
+        if let Some(qs) = self.curve_quantiles {
+            args["curve_quantiles"] = qs.into();
         }
         if let Some(w) = self.tile_width {
             args["tile_width"] = w.into();
@@ -665,6 +685,7 @@ pub(super) fn lra_argv(
         region: None,
         region_jackknife: d.region_jackknife,
         abf_prior_scale: d.abf_prior_scale,
+        curve_quantiles: d.curve_quantiles.clone(),
         tile_width: d.tile_width,
         ..a.asked_options()
     };

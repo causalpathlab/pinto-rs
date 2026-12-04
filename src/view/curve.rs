@@ -230,7 +230,7 @@ pub fn draw(frame: &mut Raster, c: &Curve, theme: Theme, font: Font, bold: Font)
         .filter(|(_, hi, lo)| hi.is_finite() && lo.is_finite())
         .map(|(q, hi, lo)| (px(q), py(hi), py(lo)))
         .collect();
-    fill_band(frame, &band, line, 0.16);
+    shade(frame, &band, line, 0.16);
     // Pointwise intervals, the curve and its points.
     let r = (lh as f32 / 5.).max(1.5);
     for p in &pts {
@@ -291,23 +291,34 @@ pub fn draw(frame: &mut Raster, c: &Curve, theme: Theme, font: Font, bold: Font)
     }
 }
 
-/// Shade between `(x, top, bottom)` points, interpolated along x.
-fn fill_band(frame: &mut Raster, pts: &[(f32, f32, f32)], c: Lin, alpha: f32) {
+/// Shade between `(x, top, bottom)` points, each pixel column once,
+/// interpolated along x.
+pub(super) fn shade(frame: &mut Raster, pts: &[(f32, f32, f32)], c: Lin, alpha: f32) {
     let (w, h) = frame.size();
-    for seg in pts.windows(2) {
-        let ((xa, ta, ba), (xb, tb, bb)) = (seg[0], seg[1]);
-        if xb <= xa {
-            continue;
+    let (Some(first), Some(last)) = (pts.first(), pts.last()) else {
+        return;
+    };
+    let from = first.0.round().max(0.) as usize;
+    let to = (last.0.round().max(0.) as usize).min(w);
+    let mut seg = 0;
+    for x in from..to {
+        let xf = x as f32 + 0.5;
+        while seg + 2 < pts.len() && pts[seg + 1].0 < xf {
+            seg += 1;
         }
-        let from = xa.floor().max(0.) as usize;
-        let to = (xb.ceil() as usize).min(w);
-        for x in from..to {
-            let t = ((x as f32 + 0.5 - xa) / (xb - xa)).clamp(0., 1.);
-            let (top, bot) = (ta + t * (tb - ta), ba + t * (bb - ba));
-            let (y0, y1) = (top.max(0.) as usize, (bot.max(0.) as usize).min(h));
-            for y in y0..y1 {
-                frame.blend(x, y, c, alpha);
-            }
+        let ((xa, ta, ba), (xb, tb, bb)) = match pts.get(seg + 1) {
+            Some(&b) => (pts[seg], b),
+            None => (pts[seg], pts[seg]),
+        };
+        let t = if xb > xa {
+            ((xf - xa) / (xb - xa)).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let (top, bot) = (ta + t * (tb - ta), ba + t * (bb - ba));
+        let (y0, y1) = (top.max(0.) as usize, (bot.max(0.) as usize).min(h));
+        for y in y0..y1 {
+            frame.blend(x, y, c, alpha);
         }
     }
 }

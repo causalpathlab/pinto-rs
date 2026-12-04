@@ -1,4 +1,6 @@
 mod adjustment;
+#[cfg(feature = "view")]
+mod arm_curves;
 mod averaging;
 mod batched_propensity;
 mod benchmark;
@@ -6,6 +8,9 @@ mod cell_type_strata;
 mod clusters;
 mod combining;
 mod covariates;
+mod curve_quantiles;
+#[cfg(feature = "view")]
+mod dose_response;
 mod exposure_thresholds;
 mod field_methods;
 mod interface;

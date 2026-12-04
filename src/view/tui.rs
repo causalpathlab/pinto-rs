@@ -310,6 +310,17 @@ struct App<'a> {
     lra_cursor: usize,
     /// What is under the map: the pair's curve or links by type (`c`).
     lra_below: lra::Below,
+    /// The selected pair's response by propensity once fitted (`P`), by
+    /// the pair's name, or why it could not be.
+    lra_arm: Option<(String, Result<super::arm_plot::ArmPlot, String>)>,
+    /// Dose groups the response by propensity draws (`K` cycles 2 to 4).
+    lra_arm_groups: usize,
+    /// The selected pair's response by dose, by what it was fitted for
+    /// ("pair/scale/communities"), or why not.
+    lra_dose: Option<(String, Result<super::dose_plot::DosePlot, String>)>,
+    lra_dose_scale: super::args::DoseScaleShown,
+    /// Whether the response by dose has a panel per link community.
+    lra_dose_communities: bool,
     /// The gene search being typed (`/` in the layer).
     lra_search: Option<legume_tui::save::Field>,
     /// A `pinto lra` started from the layer.
@@ -415,6 +426,11 @@ impl<'a> App<'a> {
             lra_on: false,
             lra_cursor: 0,
             lra_below: lra::Below::Nothing,
+            lra_arm: None,
+            lra_arm_groups: 2,
+            lra_dose: None,
+            lra_dose_scale: Default::default(),
+            lra_dose_communities: false,
             lra_search: None,
             lra_job: None,
             pair_pending: false,

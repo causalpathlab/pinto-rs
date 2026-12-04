@@ -1,8 +1,10 @@
 //! Writing a still figure of a view to a file, without a terminal.
 
 use super::args::{EdgesShown, Show, ViewArgs};
+use super::arm_plot;
 use super::color::{hex, Theme};
 use super::data::Rect;
+use super::dose_plot;
 use super::gene::{GeneMap, Source};
 use super::legend_swatch;
 use super::markers;
@@ -27,9 +29,10 @@ pub(super) fn write_still(args: &ViewArgs) -> anyhow::Result<()> {
     );
     if let Some(pair) = args.pair.as_deref() {
         anyhow::ensure!(
-            args.pair_outcomes.is_none() || !(args.curve || pair.contains(',')),
-            "--pair-outcomes writes one pair drawn on the map: not with --curve or \
-             several pairs"
+            args.pair_outcomes.is_none()
+                || !(args.curve || args.by_propensity || args.dose_response || pair.contains(',')),
+            "--pair-outcomes writes one pair drawn on the map: not with --curve, \
+             --by-propensity, --dose-response or several pairs"
         );
         anyhow::ensure!(
             !(args.curve && typed),
@@ -145,6 +148,31 @@ fn still_viewport(args: &ViewArgs, base: &Base) -> anyhow::Result<Viewport> {
     Ok(Viewport::fit(window, w, h))
 }
 
+/// The link communities `--link-communities` names: `all`, every one the
+/// run at `manifest` records, else the comma-separated list; none without it.
+pub(super) fn link_communities(spec: Option<&str>, manifest: &Path) -> anyhow::Result<Vec<i64>> {
+    use crate::lr_activity::ligand_effect::link_community_scope::recorded_link_community_sizes;
+    let Some(spec) = spec.map(str::trim) else {
+        return Ok(Vec::new());
+    };
+    if spec.eq_ignore_ascii_case("all") {
+        let mut ks: Vec<i64> = recorded_link_community_sizes(&manifest.to_string_lossy())?
+            .into_iter()
+            .map(|s| s.link_community)
+            .collect();
+        ks.sort_unstable();
+        return Ok(ks);
+    }
+    spec.split(',')
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(|k| {
+            k.parse::<i64>()
+                .map_err(|_| anyhow::anyhow!("--link-communities {k:?}: give all, or numbers"))
+        })
+        .collect()
+}
+
 /// Say each file a still wrote.
 fn print_written(args: &ViewArgs) {
     let outputs = [
@@ -192,6 +220,92 @@ fn write_pair_still(args: &ViewArgs, theme: Theme, pair: &str) -> anyhow::Result
         return write_pairs_together(args, theme, &names, t);
     }
     let pair = names.first().copied().unwrap_or(pair);
+    if args.dose_response {
+        anyhow::ensure!(
+            !args.curve && !args.by_propensity,
+            "--dose-response, --by-propensity and --curve are three plots: give one"
+        );
+        let run = data::Run::open(args.prefix())?;
+        let view = pair_layer(&run, args, pair)?;
+        let communities = link_communities(args.link_communities.as_deref(), &run.manifest)?;
+        let opts = crate::lr_activity::ligand_effect::dose_response::DoseOpts {
+            bandwidth: args.bandwidth,
+            seed: view.options().seed,
+            bins: args.dose_bins,
+            min_dosed: args.min_dosed,
+            ..Default::default()
+        };
+        let show = dose_plot::DoseShow {
+            bins: args.dose_bins > 0,
+            unadjusted: !args.no_unadjusted,
+            marginal_density: !args.no_marginal_density,
+        };
+        let plot = view.dose_plot(
+            &run.manifest,
+            args.dose_scale.scale(),
+            &opts,
+            show,
+            &communities,
+        )?;
+        let w = args.width.max(1);
+        let h = args
+            .height
+            .unwrap_or(dose_plot::still_height(w, plot.panels.len()));
+        if let Some(path) = args.png.as_deref() {
+            writing(Path::new(path), |p| {
+                dose_plot::still(&plot, (w, h), theme).write_png(p)
+            })?;
+        }
+        if let Some(path) = args.pdf.as_deref() {
+            let page = dose_plot::page(&plot, theme).map_err(anyhow::Error::msg)?;
+            writing(Path::new(path), |p| Ok(pdf::write_chart(page, p)?))?;
+        }
+        if let Some(path) = args.dose_tsv.as_deref() {
+            writing(Path::new(path), |p| dose_plot::write_tsv(&plot, p))?;
+        }
+        for p in &plot.panels {
+            if let Err(why) = &p.curve {
+                println!("{}: no curve: {why}", p.scope);
+            }
+        }
+        return Ok(());
+    }
+    if args.by_propensity {
+        anyhow::ensure!(
+            !args.curve,
+            "--by-propensity and --curve are two plots: give one"
+        );
+        let run = data::Run::open(args.prefix())?;
+        let view = pair_layer(&run, args, pair)?;
+        let opts = crate::lr_activity::ligand_effect::arm_curves::ArmOpts {
+            bandwidth: args.bandwidth,
+            seed: view.options().seed,
+            ..Default::default()
+        };
+        let plot = view.arm_plot(
+            &run.manifest,
+            args.propensity_quantiles.as_deref(),
+            usize::from(args.dose_groups),
+            args.receiver_type.as_deref(),
+            args.arm_curves.mode(),
+            &opts,
+        )?;
+        let w = args.width.max(1);
+        let h = args.height.unwrap_or(arm_plot::still_height(w));
+        if let Some(path) = args.png.as_deref() {
+            writing(Path::new(path), |p| {
+                arm_plot::still(&plot, (w, h), theme).write_png(p)
+            })?;
+        }
+        if let Some(path) = args.pdf.as_deref() {
+            let page = arm_plot::page(&plot, theme).map_err(anyhow::Error::msg)?;
+            writing(Path::new(path), |p| Ok(pdf::write_chart(page, p)?))?;
+        }
+        if let Some(path) = args.propensity_tsv.as_deref() {
+            writing(Path::new(path), |p| arm_plot::write_tsv(&plot, p))?;
+        }
+        return Ok(());
+    }
     if args.curve {
         let run = data::Run::open(args.prefix())?;
         let mut view = pair_layer(&run, args, pair)?;
@@ -377,6 +491,53 @@ pub(super) struct StillPair<'a> {
     pub estimator: crate::lr_activity::ligand_effect::output::Estimator,
     /// Where its receivers' potential outcomes are written, when asked.
     pub outcomes: Option<&'a Path>,
+    /// Its response by dose group against the propensity, in place of the
+    /// map, when asked.
+    pub by_propensity: Option<ByPropensity>,
+    /// Its doubly robust response by dose, in place of the map, when asked.
+    pub dose_response: Option<DoseResponseArgs>,
+}
+
+/// `--dose-response` and its settings, as a still's command names them.
+#[derive(Clone, Debug)]
+pub(super) struct DoseResponseArgs {
+    pub scale: super::args::DoseScaleShown,
+    pub bins: usize,
+    pub min_dosed: usize,
+    pub unadjusted: bool,
+    pub marginal_density: bool,
+    pub link_communities: Option<String>,
+    pub bandwidth: Option<f64>,
+    pub tsv: Option<String>,
+}
+
+impl Default for DoseResponseArgs {
+    fn default() -> Self {
+        let opts = crate::lr_activity::ligand_effect::dose_response::DoseOpts::default();
+        let show = super::dose_plot::DoseShow::default();
+        Self {
+            scale: Default::default(),
+            bins: opts.bins,
+            min_dosed: opts.min_dosed,
+            unadjusted: show.unadjusted,
+            marginal_density: show.marginal_density,
+            link_communities: None,
+            bandwidth: None,
+            tsv: None,
+        }
+    }
+}
+
+/// `--by-propensity` and its settings, as a still's command names them.
+#[derive(Clone, Debug)]
+pub(super) struct ByPropensity {
+    pub quantiles: Option<Vec<f64>>,
+    /// Dose groups, 2 by default.
+    pub groups: u8,
+    pub mode: super::args::ArmCurvesShown,
+    pub bandwidth: Option<f64>,
+    pub receiver_type: Option<String>,
+    pub tsv: Option<String>,
 }
 
 /// One view as `pinto view` draws it without a terminal, to say the
@@ -473,6 +634,56 @@ impl Still<'_> {
             }
             if p.curve {
                 flag("--curve", None);
+            }
+            if let Some(b) = &p.by_propensity {
+                flag("--by-propensity", None);
+                if let Some(qs) = &b.quantiles {
+                    let qs: Vec<String> = qs.iter().map(f64::to_string).collect();
+                    flag("--propensity-quantiles", Some(qs.join(",")));
+                }
+                if b.groups != super::args::DOSE_GROUPS {
+                    flag("--dose-groups", Some(b.groups.to_string()));
+                }
+                if b.mode != Default::default() {
+                    flag("--arm-curves", Some(value_name(&b.mode)));
+                }
+                if let Some(h) = b.bandwidth {
+                    flag("--bandwidth", Some(h.to_string()));
+                }
+                if let Some(t) = &b.receiver_type {
+                    flag("--receiver-type", Some(t.clone()));
+                }
+                if let Some(t) = &b.tsv {
+                    flag("--propensity-tsv", Some(t.clone()));
+                }
+            }
+            if let Some(d) = &p.dose_response {
+                let plain = DoseResponseArgs::default();
+                flag("--dose-response", None);
+                if d.scale != plain.scale {
+                    flag("--dose-scale", Some(value_name(&d.scale)));
+                }
+                if d.bins != plain.bins {
+                    flag("--dose-bins", Some(d.bins.to_string()));
+                }
+                if d.min_dosed != plain.min_dosed {
+                    flag("--min-dosed", Some(d.min_dosed.to_string()));
+                }
+                if !d.unadjusted {
+                    flag("--no-unadjusted", None);
+                }
+                if !d.marginal_density {
+                    flag("--no-marginal-density", None);
+                }
+                if let Some(k) = &d.link_communities {
+                    flag("--link-communities", Some(k.clone()));
+                }
+                if let Some(h) = d.bandwidth {
+                    flag("--bandwidth", Some(h.to_string()));
+                }
+                if let Some(t) = &d.tsv {
+                    flag("--dose-tsv", Some(t.clone()));
+                }
             }
             if let Some(f) = p.cell_types {
                 flag("--lra-cell-types", Some(f.to_string()));

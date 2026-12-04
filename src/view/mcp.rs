@@ -207,6 +207,34 @@ struct ExportArgs {
     /// A TSV path for the drawn pair's receivers' potential outcomes, every
     /// estimate (`--pair-outcomes`).
     outcomes: Option<String>,
+    /// The selected pair's response by dose group against the propensity
+    /// (`--by-propensity`), in place of the map.
+    by_propensity: bool,
+    propensity_quantiles: Option<Vec<f64>>,
+    /// Dose groups, 2 to 6 (2 by default).
+    dose_groups: Option<u8>,
+    /// aipw (default) or observed.
+    arm_curves: Option<String>,
+    bandwidth: Option<f64>,
+    receiver_type: Option<String>,
+    /// A TSV path for its curves.
+    propensity_tsv: Option<String>,
+    /// The selected pair's doubly robust response by dose
+    /// (`--dose-response`), in place of the map.
+    dose_response: bool,
+    /// log (default), sqrt or raw.
+    dose_scale: Option<String>,
+    dose_bins: Option<usize>,
+    min_dosed: Option<usize>,
+    /// Draw the unadjusted curve (default true).
+    unadjusted: Option<bool>,
+    /// Draw the marginal dose density, ticks at the dosed receivers'
+    /// doses (default true).
+    marginal_density: Option<bool>,
+    /// all, or comma-separated link communities.
+    link_communities: Option<String>,
+    /// A TSV path for its curves, points and bins.
+    dose_tsv: Option<String>,
 }
 
 impl Open {
@@ -739,15 +767,112 @@ impl Open {
             !a.curve || selected.is_some(),
             "curve: no lra pair selected; view_lra pair first"
         );
+        anyhow::ensure!(
+            !a.by_propensity || selected.is_some(),
+            "by_propensity: no lra pair selected; view_lra pair first"
+        );
+        anyhow::ensure!(
+            !a.dose_response || selected.is_some(),
+            "dose_response: no lra pair selected; view_lra pair first"
+        );
+        anyhow::ensure!(
+            [a.curve, a.by_propensity, a.dose_response]
+                .iter()
+                .filter(|&&b| b)
+                .count()
+                <= 1,
+            "curve, by_propensity and dose_response are three plots: give one"
+        );
+        anyhow::ensure!(
+            a.by_propensity
+                || (a.propensity_quantiles.is_none()
+                    && a.dose_groups.is_none()
+                    && a.arm_curves.is_none()
+                    && a.receiver_type.is_none()
+                    && a.propensity_tsv.is_none()),
+            "propensity_quantiles, dose_groups, arm_curves, receiver_type and propensity_tsv \
+             go with by_propensity"
+        );
+        anyhow::ensure!(
+            a.dose_response
+                || (a.dose_scale.is_none()
+                    && a.dose_bins.is_none()
+                    && a.min_dosed.is_none()
+                    && a.unadjusted.is_none()
+                    && a.marginal_density.is_none()
+                    && a.link_communities.is_none()
+                    && a.dose_tsv.is_none()),
+            "dose_scale, dose_bins, min_dosed, unadjusted, marginal_density, link_communities and dose_tsv \
+             go with dose_response"
+        );
+        anyhow::ensure!(
+            a.bandwidth.is_none() || a.by_propensity || a.dose_response,
+            "bandwidth goes with by_propensity or dose_response"
+        );
         let outcomes = shown(a.outcomes.as_ref());
+        let plot = a.curve || a.by_propensity || a.dose_response;
         let mut pair = lra
-            .filter(|_| a.curve || self.pair_drawn)
-            .and_then(|v| v.still_pair(a.curve));
+            .filter(|_| plot || self.pair_drawn)
+            .and_then(|v| v.still_pair(plot));
+        let mut dose_panels = 0;
+        if a.dose_response {
+            let scale = match a.dose_scale.as_deref() {
+                None => super::args::DoseScaleShown::default(),
+                Some(m) => clap::ValueEnum::from_str(m, true)
+                    .map_err(|_| anyhow::anyhow!("dose_scale {m:?}: log, sqrt or raw"))?,
+            };
+            let plain = super::still::DoseResponseArgs::default();
+            let communities = super::still::link_communities(
+                a.link_communities.as_deref(),
+                &self.base.run.manifest,
+            )?;
+            // the table's own community is its first panel, not another
+            let own = lra.and_then(|v| v.drawn_options().link_community);
+            dose_panels = 1 + communities.iter().filter(|&&k| Some(k) != own).count();
+            if let Some(p) = pair.as_mut() {
+                p.curve = false;
+                p.dose_response = Some(super::still::DoseResponseArgs {
+                    scale,
+                    bins: a.dose_bins.unwrap_or(plain.bins),
+                    min_dosed: a.min_dosed.unwrap_or(plain.min_dosed),
+                    unadjusted: a.unadjusted.unwrap_or(plain.unadjusted),
+                    marginal_density: a.marginal_density.unwrap_or(plain.marginal_density),
+                    link_communities: a.link_communities.clone(),
+                    bandwidth: a.bandwidth,
+                    tsv: shown(a.dose_tsv.as_ref()),
+                });
+            }
+        }
+        if a.by_propensity {
+            let mode = match a.arm_curves.as_deref() {
+                None => super::args::ArmCurvesShown::default(),
+                Some(m) => clap::ValueEnum::from_str(m, true)
+                    .map_err(|_| anyhow::anyhow!("arm_curves {m:?}: aipw or observed"))?,
+            };
+            let groups = a.dose_groups.unwrap_or(2);
+            anyhow::ensure!(
+                (2..=6).contains(&groups),
+                "dose_groups {groups}: give 2 to 6"
+            );
+            if let Some(p) = pair.as_mut() {
+                p.curve = false;
+                p.by_propensity = Some(super::still::ByPropensity {
+                    quantiles: a.propensity_quantiles.clone(),
+                    groups,
+                    mode,
+                    bandwidth: a.bandwidth,
+                    receiver_type: a.receiver_type.clone(),
+                    tsv: shown(a.propensity_tsv.as_ref()),
+                });
+            }
+        }
         anyhow::ensure!(
             outcomes.is_none()
-                || (pair.as_ref().is_some_and(|p| !p.curve) && !lra.is_some_and(|v| v.together)),
-            "outcomes: the potential outcomes are one drawn lra pair's, not the curve's \
-             or pairs drawn together; view_lra pair first"
+                || (pair.as_ref().is_some_and(|p| {
+                    !p.curve && p.by_propensity.is_none() && p.dose_response.is_none()
+                }) && !lra.is_some_and(|v| v.together)),
+            "outcomes: the potential outcomes are one drawn lra pair's, not the curve's, \
+             the by-propensity or by-dose plot's, or pairs drawn together; view_lra pair first"
         );
         if let Some(p) = pair.as_mut() {
             p.outcomes = outcomes.as_deref().map(Path::new);
@@ -755,6 +880,18 @@ impl Open {
         if a.curve {
             let w = vp.w;
             vp = Viewport::fit(vp.window(), w, super::curve::still_height(w));
+        }
+        if a.by_propensity {
+            let w = vp.w;
+            vp = Viewport::fit(vp.window(), w, super::arm_plot::still_height(w));
+        }
+        if a.dose_response {
+            let w = vp.w;
+            vp = Viewport::fit(
+                vp.window(),
+                w,
+                super::dose_plot::still_height(w, dose_panels),
+            );
         }
         let round = match drawn(self.show, self.at, self.round.as_ref()) {
             (show, _, Some(path)) => Some((lupin::absolute(path), show)),
@@ -772,9 +909,30 @@ impl Open {
             vp,
             window: vp.window(),
         };
-        let wrote: Vec<&String> = png.iter().chain(&pdf).chain(&outcomes).collect();
+        let tsv = still.pair.as_ref().and_then(|p| {
+            p.by_propensity
+                .as_ref()
+                .and_then(|b| b.tsv.clone())
+                .or_else(|| p.dose_response.as_ref().and_then(|d| d.tsv.clone()))
+        });
+        let wrote: Vec<&String> = png
+            .iter()
+            .chain(&pdf)
+            .chain(&outcomes)
+            .chain(&tsv)
+            .collect();
         let summary = match &still.pair {
             Some(p) if p.curve => format!("lra curve of {} on {}", p.name, self.base.run.name()),
+            Some(p) if p.by_propensity.is_some() => format!(
+                "lra response by propensity of {} on {}",
+                p.name,
+                self.base.run.name()
+            ),
+            Some(p) if p.dose_response.is_some() => format!(
+                "lra response by dose of {} on {}",
+                p.name,
+                self.base.run.name()
+            ),
             Some(p) => format!("lra pair {} on {}", p.name, self.base.run.name()),
             None => format!(
                 "{} of {} {}",

@@ -37,6 +37,8 @@ pub const LRA_HELP: &[&str] = &[
     " e map: classes, exposure, outcomes",
     " d estimate: dr, outcome, ipw",
     " c curve, types, none under the map",
+    " P by propensity, K its dose groups",
+    " W by dose, K scale, B communities",
     " y links of the next type pair",
     " v the marked pairs together, or one",
     " s save  z/Z zoom  ? all keys",
@@ -52,6 +54,11 @@ pub enum Below {
     Curve,
     /// Its links by cell type, as a heatmap.
     Types,
+    /// Its response by dose group against the propensity, fitted again on
+    /// demand (`P`).
+    Propensity,
+    /// Its doubly robust response by dose, fitted again on demand (`W`).
+    Dose,
 }
 
 /// A `pinto lra` the layer started, as `pinto run` runs a fit: its
@@ -131,6 +138,8 @@ impl App<'_> {
         self.lra_on = false;
         self.lra_cursor = 0;
         self.lra_below = Below::Nothing;
+        self.lra_arm = None;
+        self.lra_dose = None;
         self.lra_search = None;
         self.pair_pending = false;
     }
@@ -226,9 +235,65 @@ impl App<'_> {
                 }
                 self.need_map = true;
             }
+            KeyCode::Char('P') => {
+                self.lra_below = match self.lra_below {
+                    Below::Propensity => Below::Nothing,
+                    _ => Below::Propensity,
+                };
+                self.status = match self.lra_below {
+                    Below::Propensity => "response by propensity under the map, the pair fitted \
+                                          again at each threshold: P hides it"
+                        .into(),
+                    _ => String::new(),
+                };
+                self.need_map = true;
+            }
+            KeyCode::Char('W') => {
+                self.lra_below = match self.lra_below {
+                    Below::Dose => Below::Nothing,
+                    _ => Below::Dose,
+                };
+                self.status = match self.lra_below {
+                    Below::Dose => "response by dose under the map, the pair fitted again: K its \
+                                    scale, B a panel per link community, W hides it"
+                        .into(),
+                    _ => String::new(),
+                };
+                self.need_map = true;
+            }
+            KeyCode::Char('K') if self.lra_below == Below::Dose => {
+                self.lra_dose_scale = next_value(&self.lra_dose_scale);
+                self.status = format!(
+                    "response by dose on a {} scale",
+                    super::super::value_name(&self.lra_dose_scale)
+                );
+                self.need_map = true;
+            }
+            KeyCode::Char('B') if self.lra_below == Below::Dose => {
+                self.lra_dose_communities = !self.lra_dose_communities;
+                self.status = if self.lra_dose_communities {
+                    "response by dose in every link community too: each is fitted again, \
+                     about one fit per community"
+                        .into()
+                } else {
+                    "response by dose in the table's scope alone".into()
+                };
+                self.need_map = true;
+            }
+            KeyCode::Char('K') if self.lra_below == Below::Propensity => {
+                // K cycles 2, 3, 4 dose groups
+                let next = |g: usize| if g >= 4 { 2 } else { g + 1 };
+                self.lra_arm_groups = next(self.lra_arm_groups);
+                self.status = format!(
+                    "response by {} dose groups: K for {}",
+                    self.lra_arm_groups,
+                    next(self.lra_arm_groups)
+                );
+                self.need_map = true;
+            }
             KeyCode::Char('c') => {
                 self.lra_below = match self.lra_below {
-                    Below::Nothing => Below::Curve,
+                    Below::Nothing | Below::Propensity | Below::Dose => Below::Curve,
                     Below::Curve => Below::Types,
                     Below::Types => Below::Nothing,
                 };
@@ -239,7 +304,7 @@ impl App<'_> {
                             .into()
                     }
                     Below::Types => format!("{}; c hides it", super::super::lra::NO_CELL_TYPES),
-                    Below::Nothing => String::new(),
+                    Below::Nothing | Below::Propensity | Below::Dose => String::new(),
                 };
                 self.need_map = true;
             }
@@ -513,7 +578,7 @@ impl App<'_> {
         };
         match self.lra_below {
             Below::Nothing => false,
-            Below::Curve => true,
+            Below::Curve | Below::Propensity | Below::Dose => true,
             // only once the pair is drawn with cell types to show
             Below::Types => v.shown_types().is_ok(),
         }
@@ -523,14 +588,113 @@ impl App<'_> {
     pub(super) fn lra_chart_suffix(&self) -> &'static str {
         match self.lra_below {
             Below::Types => "types",
+            Below::Propensity => "propensity",
+            Below::Dose => "dose",
             _ => "curve",
         }
+    }
+
+    /// The selected pair's response by propensity, fitted when it was not
+    /// yet for this pair; why not, when it cannot be.
+    fn lra_arm_plot(&mut self) -> Option<&Result<super::super::arm_plot::ArmPlot, String>> {
+        let v = self.lra.as_ref()?;
+        let groups = self.lra_arm_groups;
+        // the pair, its groups and the table's options name what was fitted:
+        // another table or look fits again
+        let name = format!(
+            "{}/{groups}/{}",
+            v.selected_row()?.name(),
+            serde_json::to_string(&v.drawn_options()).unwrap_or_default()
+        );
+        if self.lra_arm.as_ref().is_none_or(|(n, _)| *n != name) {
+            let opts = crate::lr_activity::ligand_effect::arm_curves::ArmOpts {
+                seed: v.options().seed,
+                ..Default::default()
+            };
+            let plot = v
+                .arm_plot(
+                    &self.base.run.manifest,
+                    None,
+                    groups,
+                    None,
+                    crate::lr_activity::ligand_effect::arm_curves::ArmMode::Aipw,
+                    &opts,
+                )
+                .map_err(|e| format!("{e:#}"));
+            self.lra_arm = Some((name, plot));
+        }
+        self.lra_arm.as_ref().map(|(_, p)| p)
+    }
+
+    /// The selected pair's response by dose, fitted when it was not yet for
+    /// this pair, scale, scopes and table; why not, when it cannot be.
+    fn lra_dose_plot(&mut self) -> Option<&Result<super::super::dose_plot::DosePlot, String>> {
+        let v = self.lra.as_ref()?;
+        let scale = self.lra_dose_scale;
+        let name = format!(
+            "{}/{}/{}/{}",
+            v.selected_row()?.name(),
+            super::super::value_name(&scale),
+            self.lra_dose_communities,
+            serde_json::to_string(&v.drawn_options()).unwrap_or_default()
+        );
+        if self.lra_dose.as_ref().is_none_or(|(n, _)| *n != name) {
+            let manifest = &self.base.run.manifest;
+            let plot = (|| {
+                let communities = super::super::still::link_communities(
+                    self.lra_dose_communities.then_some("all"),
+                    manifest,
+                )?;
+                let opts = crate::lr_activity::ligand_effect::dose_response::DoseOpts {
+                    seed: v.options().seed,
+                    ..Default::default()
+                };
+                v.dose_plot(
+                    manifest,
+                    scale.scale(),
+                    &opts,
+                    Default::default(),
+                    &communities,
+                )
+            })()
+            .map_err(|e| format!("{e:#}"));
+            self.lra_dose = Some((name, plot));
+        }
+        self.lra_dose.as_ref().map(|(_, p)| p)
     }
 
     /// `map` with the selected pair's chart under it, as one frame.
     pub(super) fn with_lra_chart(&mut self, map: super::Frame) -> super::Frame {
         let room = (map.w, self.room_below(&map));
         let (theme, px) = (self.base.theme(), self.px_per_cell.1);
+        if self.lra_below == Below::Dose {
+            let below = match self.lra_dose_plot() {
+                Some(Ok(plot)) => Some(super::super::dose_plot::render(plot, room, theme, px)),
+                Some(Err(e)) => {
+                    self.status = format!("response by dose: {e}");
+                    None
+                }
+                None => None,
+            };
+            return match below {
+                Some(below) => super::plots::stack_below(map, &below),
+                None => map,
+            };
+        }
+        if self.lra_below == Below::Propensity {
+            let below = match self.lra_arm_plot() {
+                Some(Ok(plot)) => Some(super::super::arm_plot::render(plot, room, theme, px)),
+                Some(Err(e)) => {
+                    self.status = format!("response by propensity: {e}");
+                    None
+                }
+                None => None,
+            };
+            return match below {
+                Some(below) => super::plots::stack_below(map, &below),
+                None => map,
+            };
+        }
         let Some(v) = self.lra.as_ref() else {
             return map;
         };
@@ -539,7 +703,7 @@ impl App<'_> {
             Below::Types => v
                 .shown()
                 .and_then(|on| type_heat::render(on, room, px, theme)),
-            Below::Nothing => None,
+            Below::Nothing | Below::Propensity | Below::Dose => None,
         };
         match below {
             Some(below) => super::plots::stack_below(map, &below),
@@ -553,6 +717,49 @@ impl App<'_> {
     pub(super) fn export_lra_chart(&mut self, stem: &str) -> anyhow::Result<String> {
         let w = curve::STILL_WIDTH * self.args.export_scale.max(1);
         let theme = self.base.theme();
+        if self.lra_below == Below::Dose {
+            use super::super::dose_plot;
+            let w = dose_plot::STILL_WIDTH * self.args.export_scale.max(1);
+            let Some(Ok(plot)) = self.lra_dose_plot() else {
+                return Ok(String::new());
+            };
+            let h = dose_plot::still_height(w, plot.panels.len());
+            let frame = dose_plot::still(plot, (w, h), theme);
+            let page = dose_plot::page(plot, theme);
+            let label = format!("response by dose · {}", plot.title);
+            let png = format!("{stem}.png");
+            frame.write_png(Path::new(&png))?;
+            let pdf = match page {
+                Ok(page) => {
+                    super::super::pdf::write_chart(page, Path::new(&format!("{stem}.pdf")))?;
+                    " .pdf"
+                }
+                Err(_) => "",
+            };
+            let listed = self.remember(&png, &label, &frame);
+            return Ok(format!(", {png}{pdf}{listed}"));
+        }
+        if self.lra_below == Below::Propensity {
+            use super::super::arm_plot;
+            let w = arm_plot::STILL_WIDTH * self.args.export_scale.max(1);
+            let Some(Ok(plot)) = self.lra_arm_plot() else {
+                return Ok(String::new());
+            };
+            let frame = arm_plot::still(plot, (w, arm_plot::still_height(w)), theme);
+            let page = arm_plot::page(plot, theme);
+            let label = format!("response by propensity · {}", plot.title);
+            let png = format!("{stem}.png");
+            frame.write_png(Path::new(&png))?;
+            let pdf = match page {
+                Ok(page) => {
+                    super::super::pdf::write_chart(page, Path::new(&format!("{stem}.pdf")))?;
+                    " .pdf"
+                }
+                Err(_) => "",
+            };
+            let listed = self.remember(&png, &label, &frame);
+            return Ok(format!(", {png}{pdf}{listed}"));
+        }
         let Some(v) = self.lra.as_ref() else {
             return Ok(String::new());
         };
@@ -573,7 +780,7 @@ impl App<'_> {
                     label,
                 ))
             }),
-            Below::Nothing => None,
+            Below::Nothing | Below::Propensity | Below::Dose => None,
         };
         let Some((frame, page, label)) = chart else {
             return Ok(String::new());
