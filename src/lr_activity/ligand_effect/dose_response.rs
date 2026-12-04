@@ -31,7 +31,9 @@
 //! uncertainty is not carried into them). The unadjusted curve smooths the
 //! dosed receivers' responses alone, at the same bandwidth.
 
-use super::arm_curves::{choose_bandwidth, fit_and_band, percentile_band, tile_draws, Bins, Tiles};
+use super::propensity_curves::{
+    choose_bandwidth, fit_and_band, percentile_band, tile_draws, Bins, Tiles,
+};
 use rayon::prelude::*;
 
 /// Bandwidths tried, as fractions of the drawn range: the narrowest is the

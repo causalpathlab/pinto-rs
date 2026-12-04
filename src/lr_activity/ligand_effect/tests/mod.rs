@@ -1,6 +1,4 @@
 mod adjustment;
-#[cfg(feature = "view")]
-mod arm_curves;
 mod averaging;
 mod batched_propensity;
 mod benchmark;
@@ -25,6 +23,8 @@ mod planted_cell_type;
 mod planted_community;
 #[cfg(feature = "view")]
 mod potential_outcomes;
+#[cfg(feature = "view")]
+mod propensity_curves;
 mod propensity_influence;
 #[cfg(feature = "view")]
 mod receivers;

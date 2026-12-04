@@ -228,6 +228,21 @@ fn view_lra_lists_links_by_type_and_view_map_draws_their_heatmap() {
     .unwrap();
     let types = &r["selected"]["map"]["cell_types"];
     assert_eq!(types["type_pair"], "left > right");
+    // the type pair is the map's: an export of a plot in its place, whose
+    // command `pinto view` then runs, does not carry it
+    {
+        use crate::view::pair_plot::{DoseSettings, PairPlot, PropensitySettings};
+        let v = open.lra.as_ref().unwrap();
+        let kept = |plot: PairPlot| v.still_pair(plot).unwrap().type_pair;
+        assert_eq!(kept(PairPlot::Map).as_deref(), Some("left > right"));
+        for plot in [
+            PairPlot::Curve,
+            PairPlot::Propensity(PropensitySettings::default()),
+            PairPlot::Dose(DoseSettings::default()),
+        ] {
+            assert_eq!(kept(plot.clone()), None, "{plot:?}");
+        }
+    }
     let listed = types["links"].as_array().unwrap();
     assert_eq!(listed.len(), types["type_pairs"].as_u64().unwrap() as usize);
     let shares: f64 = listed.iter().map(|c| c["share"].as_f64().unwrap()).sum();

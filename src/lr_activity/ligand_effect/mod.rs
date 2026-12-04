@@ -94,8 +94,6 @@
 //!   time per stage for the run log; `frame` puts one pair on a run's
 //!   receivers for `pinto view`.
 
-#[cfg(feature = "view")]
-pub mod arm_curves;
 mod association;
 mod averaging;
 mod batched_propensity;
@@ -131,6 +129,8 @@ mod pairs;
 pub mod pipeline;
 #[cfg(feature = "view")]
 pub mod potential_outcomes;
+#[cfg(feature = "view")]
+pub mod propensity_curves;
 mod propensity_influence;
 mod receivers;
 mod reference;

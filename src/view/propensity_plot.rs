@@ -1,6 +1,6 @@
 //! A pair's response by dose group against the receivers' propensity of
 //! exposure, one panel per exposure threshold: each group's curve
-//! ([`crate::lr_activity::ligand_effect::arm_curves`]) with its pointwise
+//! ([`crate::lr_activity::ligand_effect::propensity_curves`]) with its pointwise
 //! 95% band, the outcome model's own curves dashed, and a rug of the
 //! receivers' propensities. Read on demand for one pair, never stored with
 //! the run.
@@ -11,12 +11,14 @@
 
 use super::color::{to_linear, Rgb, Theme};
 use super::curve::{shade, ticks};
+use super::lra::chart_fits::{type_code, UnknownReceiverType};
 use super::pdf::{chart_fits, chart_page, CHART_PAGE};
 use super::render::Frame;
-use crate::lr_activity::ligand_effect::arm_curves::{
-    arm_curves, ArmCurve, ArmInputs, ArmMode, ArmOpts,
-};
 use crate::lr_activity::ligand_effect::potential_outcomes::{DoseGroupOutcomes, ReceiverOutcomes};
+use crate::lr_activity::ligand_effect::propensity_curves::{
+    propensity_curves, PropensityCurve, PropensityCurveInputs, PropensityCurveMode,
+    PropensityCurveOpts,
+};
 use legume_tui::export::Page;
 use legume_tui::map::colour::Lin;
 use legume_tui::map::raster::{self, Frame as Raster};
@@ -28,16 +30,16 @@ const RUG: usize = 250;
 
 /// One panel's curves: two groups about one threshold, or more about
 /// several cutoffs.
-pub struct ArmPanel {
+pub struct PropensityPanel {
     /// The cutoffs between the groups, and each one's share of the
     /// positive doses at or below it.
     pub cutoffs: Vec<f64>,
     pub quantiles: Vec<f64>,
     /// Whether the cutoffs were searched for on the data drawn.
     pub searched: bool,
-    pub curves: Vec<ArmCurve>,
+    pub curves: Vec<PropensityCurve>,
     /// The outcome model's own curves, dashed.
-    pub model: Vec<ArmCurve>,
+    pub model: Vec<PropensityCurve>,
     pub bandwidth: f64,
     /// The receivers' propensities, for the rug.
     pub rug: Vec<f64>,
@@ -46,10 +48,10 @@ pub struct ArmPanel {
 }
 
 /// What the plot shows.
-pub struct ArmPlot {
+pub struct PropensityPlot {
     pub title: String,
-    pub mode: ArmMode,
-    pub panels: Vec<ArmPanel>,
+    pub mode: PropensityCurveMode,
+    pub panels: Vec<PropensityPanel>,
 }
 
 /// Which receivers are drawn: those competent and fitted, of `cell_type`
@@ -77,19 +79,11 @@ fn rows_of(
     let code = match cell_type {
         None => None,
         Some(name) => {
-            let codes = codes.ok_or_else(|| {
-                anyhow::anyhow!("--receiver-type {name}: the run's lra has no cell types")
+            let codes = codes.ok_or_else(|| UnknownReceiverType {
+                name: name.to_string(),
+                known: Vec::new(),
             })?;
-            let k = names
-                .iter()
-                .position(|n| n.eq_ignore_ascii_case(name))
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "--receiver-type {name}: not among the cell types ({})",
-                        names.join(", ")
-                    )
-                })?;
-            Some((codes, k as u32))
+            Some((codes, type_code(names, name)? as u32))
         }
     };
     Ok((0..fitted.len())
@@ -102,9 +96,9 @@ fn rows_of(
 pub fn panel(
     r: &ReceiverOutcomes,
     cell_type: Option<&str>,
-    mode: ArmMode,
-    opts: &ArmOpts,
-) -> anyhow::Result<ArmPanel> {
+    mode: PropensityCurveMode,
+    opts: &PropensityCurveOpts,
+) -> anyhow::Result<PropensityPanel> {
     let rows = scope(r, cell_type)?;
     let pick = |v: &[f64]| rows.iter().map(|&i| v[i]).collect::<Vec<f64>>();
     let x = pick(&r.propensity);
@@ -115,24 +109,24 @@ pub fn panel(
     let (pm0, pm1) = (pick(&r.pooled_m0), pick(&r.pooled_m1));
     let held_out = [m0.as_slice(), m1.as_slice()];
     let pooled = [pm0.as_slice(), pm1.as_slice()];
-    let inputs = |m| ArmInputs {
+    let inputs = |m| PropensityCurveInputs {
         x: &x,
         group: &group,
         y: &y,
         m,
         cluster: &cluster,
     };
-    let drawn = arm_curves(&inputs(&held_out), mode, opts)?;
+    let drawn = propensity_curves(&inputs(&held_out), mode, opts)?;
     // the outcome model as drawn elsewhere: pooled over its folds, at the
     // drawn curves' bandwidth
-    let model_opts = ArmOpts {
+    let model_opts = PropensityCurveOpts {
         bandwidth: Some(drawn.bandwidth),
         draws: 0,
         ..opts.clone()
     };
-    let model = arm_curves(&inputs(&pooled), ArmMode::Model, &model_opts)?;
+    let model = propensity_curves(&inputs(&pooled), PropensityCurveMode::Model, &model_opts)?;
     let step = x.len().div_ceil(RUG).max(1);
-    Ok(ArmPanel {
+    Ok(PropensityPanel {
         cutoffs: vec![r.threshold],
         quantiles: vec![r.quantile],
         searched: false,
@@ -149,9 +143,9 @@ pub fn panel(
 pub fn group_panel(
     d: &DoseGroupOutcomes,
     cell_type: Option<&str>,
-    mode: ArmMode,
-    opts: &ArmOpts,
-) -> anyhow::Result<ArmPanel> {
+    mode: PropensityCurveMode,
+    opts: &PropensityCurveOpts,
+) -> anyhow::Result<PropensityPanel> {
     let rows = rows_of(
         &d.fitted,
         d.cell_type.as_deref(),
@@ -167,22 +161,22 @@ pub fn group_panel(
     let pooled: Vec<Vec<f64>> = d.pooled_m.iter().map(|v| pick(v)).collect();
     let m_s: Vec<&[f64]> = m.iter().map(Vec::as_slice).collect();
     let pooled_s: Vec<&[f64]> = pooled.iter().map(Vec::as_slice).collect();
-    let inputs = |m| ArmInputs {
+    let inputs = |m| PropensityCurveInputs {
         x: &x,
         group: &group,
         y: &y,
         m,
         cluster: &cluster,
     };
-    let drawn = arm_curves(&inputs(&m_s), mode, opts)?;
-    let model_opts = ArmOpts {
+    let drawn = propensity_curves(&inputs(&m_s), mode, opts)?;
+    let model_opts = PropensityCurveOpts {
         bandwidth: Some(drawn.bandwidth),
         draws: 0,
         ..opts.clone()
     };
-    let model = arm_curves(&inputs(&pooled_s), ArmMode::Model, &model_opts)?;
+    let model = propensity_curves(&inputs(&pooled_s), PropensityCurveMode::Model, &model_opts)?;
     let step = x.len().div_ceil(RUG).max(1);
-    Ok(ArmPanel {
+    Ok(PropensityPanel {
         cutoffs: d.cutoffs.clone(),
         quantiles: d.quantiles.clone(),
         searched: d.searched,
@@ -195,8 +189,8 @@ pub fn group_panel(
 }
 
 /// A panel for a threshold with no curves, saying why.
-pub fn empty_panel(why: String) -> ArmPanel {
-    ArmPanel {
+pub fn empty_panel(why: String) -> PropensityPanel {
+    PropensityPanel {
         cutoffs: Vec::new(),
         quantiles: Vec::new(),
         searched: false,
@@ -209,7 +203,7 @@ pub fn empty_panel(why: String) -> ArmPanel {
 }
 
 /// The plot's curves as a table: one row per panel, group and point.
-pub fn write_tsv(plot: &ArmPlot, path: &std::path::Path) -> anyhow::Result<()> {
+pub fn write_tsv(plot: &PropensityPlot, path: &std::path::Path) -> anyhow::Result<()> {
     let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
     writeln!(
         f,
@@ -233,11 +227,11 @@ pub fn write_tsv(plot: &ArmPlot, path: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn mode_name(mode: ArmMode) -> &'static str {
+pub fn mode_name(mode: PropensityCurveMode) -> &'static str {
     match mode {
-        ArmMode::Aipw => "aipw",
-        ArmMode::Observed => "observed",
-        ArmMode::Model => "model",
+        PropensityCurveMode::Aipw => "aipw",
+        PropensityCurveMode::Observed => "observed",
+        PropensityCurveMode::Model => "model",
     }
 }
 
@@ -266,7 +260,7 @@ fn group_ink(theme: Theme, g: usize) -> Rgb {
 }
 
 /// Draw `plot` over the whole of `frame` in `font` (titles in `bold`).
-pub fn draw(frame: &mut Raster, plot: &ArmPlot, theme: Theme, font: Font, bold: Font) {
+pub fn draw(frame: &mut Raster, plot: &PropensityPlot, theme: Theme, font: Font, bold: Font) {
     let page = theme.page();
     let bg = frame.background();
     let (text_ink, dim, hint) = (
@@ -446,17 +440,17 @@ pub fn draw(frame: &mut Raster, plot: &ArmPlot, theme: Theme, font: Font, bold: 
         text_ink,
         bg,
     );
-    let arms = if groups > 2 {
+    let groups_key = if groups > 2 {
         "groups by dose, lowest first: blue, red, green, purple, brown, teal"
     } else {
         "blue: at or below the threshold, red: above"
     };
     let key = format!(
-        "{arms}; solid: {}, 95% band; dashed: outcome model",
+        "{groups_key}; solid: {}, 95% band; dashed: outcome model",
         match plot.mode {
-            ArmMode::Aipw => "doubly robust",
-            ArmMode::Observed => "observed",
-            ArmMode::Model => "outcome model",
+            PropensityCurveMode::Aipw => "doubly robust",
+            PropensityCurveMode::Observed => "observed",
+            PropensityCurveMode::Model => "outcome model",
         }
     );
     if font.width(&key) as i32 <= w - lh {
@@ -512,14 +506,14 @@ pub fn still_height(w: usize) -> usize {
 }
 
 /// The plot as a still image `w × h`.
-pub fn still(plot: &ArmPlot, (w, h): (usize, usize), theme: Theme) -> Frame {
+pub fn still(plot: &PropensityPlot, (w, h): (usize, usize), theme: Theme) -> Frame {
     let (w, h) = (w.max(1), h.max(1));
     let cell = (h as f32 / 28.).clamp(10., 64.);
     render(plot, (w, h), theme, cell)
 }
 
 /// The plot as pixels, `w × h`, its text drawn for lines `cell_px` tall.
-pub fn render(plot: &ArmPlot, (w, h): (usize, usize), theme: Theme, cell_px: f32) -> Frame {
+pub fn render(plot: &PropensityPlot, (w, h): (usize, usize), theme: Theme, cell_px: f32) -> Frame {
     let bg = theme.background();
     let mut frame = Raster::blank_exact(w.max(1), h.max(1), bg);
     let (font, bold) = legume_tui::export::fonts(cell_px.max(6.));
@@ -528,7 +522,7 @@ pub fn render(plot: &ArmPlot, (w, h): (usize, usize), theme: Theme, cell_px: f32
 }
 
 /// The plot as a PDF page, its text kept as text.
-pub fn page(plot: &ArmPlot, theme: Theme) -> Result<Page, &'static str> {
+pub fn page(plot: &PropensityPlot, theme: Theme) -> Result<Page, &'static str> {
     let (w, h) = CHART_PAGE.px(0.45);
     chart_fits(w, h)?;
     let (font, bold) = CHART_PAGE.fonts();
@@ -540,10 +534,10 @@ pub fn page(plot: &ArmPlot, theme: Theme) -> Result<Page, &'static str> {
 mod tests {
     use super::*;
 
-    fn curve(group: usize, shift: f64) -> ArmCurve {
+    fn curve(group: usize, shift: f64) -> PropensityCurve {
         let x: Vec<f64> = (0..50).map(|k| 0.1 + 0.8 * k as f64 / 49.).collect();
         let fit: Vec<f64> = x.iter().map(|v| shift + v).collect();
-        ArmCurve {
+        PropensityCurve {
             group,
             lo: fit.iter().map(|v| v - 0.1).collect(),
             hi: fit.iter().map(|v| v + 0.1).collect(),
@@ -553,8 +547,8 @@ mod tests {
         }
     }
 
-    fn plot() -> ArmPlot {
-        let good = ArmPanel {
+    fn plot() -> PropensityPlot {
+        let good = PropensityPanel {
             cutoffs: vec![1.5],
             quantiles: vec![0.5],
             searched: false,
@@ -564,9 +558,9 @@ mod tests {
             rug: vec![0.2, 0.5, 0.8],
             error: None,
         };
-        ArmPlot {
+        PropensityPlot {
             title: "L1:R1  response by propensity, aipw  (all receivers)".into(),
-            mode: ArmMode::Aipw,
+            mode: PropensityCurveMode::Aipw,
             panels: vec![good, empty_panel("too few receivers".into())],
         }
     }
@@ -590,9 +584,9 @@ mod tests {
 
     #[test]
     fn a_plot_with_no_curves_says_why() {
-        let p = ArmPlot {
+        let p = PropensityPlot {
             title: "t".into(),
-            mode: ArmMode::Observed,
+            mode: PropensityCurveMode::Observed,
             panels: vec![empty_panel("no estimate there".into())],
         };
         let f = still(&p, (600, 300), Theme::Light);

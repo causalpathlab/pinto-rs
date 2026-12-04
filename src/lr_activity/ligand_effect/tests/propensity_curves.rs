@@ -5,7 +5,10 @@
 //! outcome model alone, whose effect does not vary with the propensity,
 //! cannot show the rise.
 
-use super::super::arm_curves::{arm_curves, ArmCurve, ArmInputs, ArmMode, ArmOpts};
+use super::super::propensity_curves::{
+    propensity_curves, PropensityCurve, PropensityCurveInputs, PropensityCurveMode,
+    PropensityCurveOpts,
+};
 use rand::{RngExt as _, SeedableRng};
 use rand_distr::{Distribution, Normal};
 
@@ -48,26 +51,30 @@ fn synthetic(n: usize, effect: impl Fn(f64) -> f64, seed: u64) -> Synthetic {
     }
 }
 
-fn curves(s: &Synthetic, mode: ArmMode, bandwidth: Option<f64>) -> Vec<ArmCurve> {
+fn curves(
+    s: &Synthetic,
+    mode: PropensityCurveMode,
+    bandwidth: Option<f64>,
+) -> Vec<PropensityCurve> {
     let m: Vec<&[f64]> = s.m.iter().map(Vec::as_slice).collect();
-    let inputs = ArmInputs {
+    let inputs = PropensityCurveInputs {
         x: &s.x,
         group: &s.group,
         y: &s.y,
         m: &m,
         cluster: &s.cluster,
     };
-    let opts = ArmOpts {
+    let opts = PropensityCurveOpts {
         bandwidth,
         draws: 200,
         seed: 7,
-        ..ArmOpts::default()
+        ..PropensityCurveOpts::default()
     };
-    arm_curves(&inputs, mode, &opts).unwrap().curves
+    propensity_curves(&inputs, mode, &opts).unwrap().curves
 }
 
 /// The curve's value at the grid point nearest `x`.
-fn at(c: &ArmCurve, x: f64) -> (f64, f64, f64) {
+fn at(c: &PropensityCurve, x: f64) -> (f64, f64, f64) {
     let k = (0..c.x.len())
         .min_by(|&a, &b| (c.x[a] - x).abs().total_cmp(&(c.x[b] - x).abs()))
         .unwrap();
@@ -75,14 +82,14 @@ fn at(c: &ArmCurve, x: f64) -> (f64, f64, f64) {
 }
 
 /// The gap between the exposed and the unexposed curve at `x`.
-fn gap(cs: &[ArmCurve], x: f64) -> f64 {
+fn gap(cs: &[PropensityCurve], x: f64) -> f64 {
     at(&cs[1], x).0 - at(&cs[0], x).0
 }
 
 #[test]
 fn an_effect_rising_with_the_propensity_widens_the_gap() {
     let s = synthetic(8000, |e| 2.0 * e, 1);
-    let cs = curves(&s, ArmMode::Aipw, None);
+    let cs = curves(&s, PropensityCurveMode::Aipw, None);
     assert_eq!(cs.len(), 2);
     let widening = gap(&cs, 0.75) - gap(&cs, 0.25);
     // truth: 2 × (0.75 − 0.25) = 1
@@ -95,7 +102,11 @@ fn an_effect_rising_with_the_propensity_widens_the_gap() {
     let tissues = 10;
     let mut covered = [0.0f64; 2];
     for seed in 1..=tissues {
-        let cs = curves(&synthetic(8000, |e| 2.0 * e, seed), ArmMode::Aipw, None);
+        let cs = curves(
+            &synthetic(8000, |e| 2.0 * e, seed),
+            PropensityCurveMode::Aipw,
+            None,
+        );
         for (g, c) in cs.iter().enumerate() {
             let hits = (0..c.x.len())
                 .filter(|&k| {
@@ -117,7 +128,7 @@ fn the_outcome_model_alone_cannot_show_the_rise() {
     // residual terms carry a constant effect, so the gap they draw does
     // not widen however the effect varies
     let s = synthetic(8000, |e| 2.0 * e, 1);
-    let cs = curves(&s, ArmMode::Model, None);
+    let cs = curves(&s, PropensityCurveMode::Model, None);
     let widening = gap(&cs, 0.75) - gap(&cs, 0.25);
     assert!(
         widening.abs() < 0.05,
@@ -128,18 +139,18 @@ fn the_outcome_model_alone_cannot_show_the_rise() {
 #[test]
 fn a_constant_effect_draws_parallel_curves() {
     let s = synthetic(8000, |_| 0.5, 2);
-    let cs = curves(&s, ArmMode::Aipw, None);
+    let cs = curves(&s, PropensityCurveMode::Aipw, None);
     let widening = gap(&cs, 0.75) - gap(&cs, 0.25);
     assert!(widening.abs() < 0.3, "the gap widens by {widening}");
     assert!((gap(&cs, 0.5) - 0.5).abs() < 0.2, "gap {}", gap(&cs, 0.5));
 }
 
 #[test]
-fn the_observed_responses_by_arm_show_the_same_rise() {
+fn the_observed_responses_by_group_show_the_same_rise() {
     // exposure depends on the propensity alone here, so within one
     // propensity the arms are balanced and their observed means compare
     let s = synthetic(8000, |e| 2.0 * e, 3);
-    let cs = curves(&s, ArmMode::Observed, None);
+    let cs = curves(&s, PropensityCurveMode::Observed, None);
     let widening = gap(&cs, 0.75) - gap(&cs, 0.25);
     assert!((widening - 1.0).abs() < 0.35, "widening {widening}");
     // each curve counts its own arm's receivers
@@ -151,29 +162,29 @@ fn the_observed_responses_by_arm_show_the_same_rise() {
 fn a_given_bandwidth_is_kept_and_a_chosen_one_is_in_range() {
     let s = synthetic(4000, |e| 2.0 * e, 4);
     let m: Vec<&[f64]> = s.m.iter().map(Vec::as_slice).collect();
-    let inputs = ArmInputs {
+    let inputs = PropensityCurveInputs {
         x: &s.x,
         group: &s.group,
         y: &s.y,
         m: &m,
         cluster: &s.cluster,
     };
-    let given = ArmOpts {
+    let given = PropensityCurveOpts {
         bandwidth: Some(0.07),
         draws: 20,
-        ..ArmOpts::default()
+        ..PropensityCurveOpts::default()
     };
     assert_eq!(
-        arm_curves(&inputs, ArmMode::Aipw, &given)
+        propensity_curves(&inputs, PropensityCurveMode::Aipw, &given)
             .unwrap()
             .bandwidth,
         0.07
     );
-    let chosen = ArmOpts {
+    let chosen = PropensityCurveOpts {
         draws: 20,
-        ..ArmOpts::default()
+        ..PropensityCurveOpts::default()
     };
-    let h = arm_curves(&inputs, ArmMode::Aipw, &chosen)
+    let h = propensity_curves(&inputs, PropensityCurveMode::Aipw, &chosen)
         .unwrap()
         .bandwidth;
     // among the candidates: fractions of the x range 0.8
@@ -183,7 +194,7 @@ fn a_given_bandwidth_is_kept_and_a_chosen_one_is_in_range() {
 #[test]
 fn each_curve_stays_inside_its_groups_scores() {
     let s = synthetic(4000, |e| 2.0 * e, 5);
-    let cs = curves(&s, ArmMode::Aipw, Some(0.08));
+    let cs = curves(&s, PropensityCurveMode::Aipw, Some(0.08));
     for (g, c) in cs.iter().enumerate() {
         // between the quantiles of the group's own scores
         let mut x: Vec<f64> = (0..s.x.len())
@@ -204,13 +215,13 @@ fn each_curve_stays_inside_its_groups_scores() {
 #[test]
 fn the_same_seed_draws_the_same_band() {
     let s = synthetic(2000, |e| e, 6);
-    let a = curves(&s, ArmMode::Aipw, Some(0.1));
-    let b = curves(&s, ArmMode::Aipw, Some(0.1));
+    let a = curves(&s, PropensityCurveMode::Aipw, Some(0.1));
+    let b = curves(&s, PropensityCurveMode::Aipw, Some(0.1));
     assert_eq!(a[1].lo, b[1].lo);
     assert_eq!(a[1].hi, b[1].hi);
 }
 
-use super::super::arm_curves::best_cutoffs;
+use super::super::propensity_curves::best_cutoffs;
 
 /// Every way to cut `bins` into `k` contiguous groups of at least
 /// `min_n`, by brute force: the cut with the largest between-group sum of
@@ -392,19 +403,21 @@ fn three_dose_groups_each_recover_their_own_shift() {
         .collect();
     let cluster: Vec<u32> = (0..n).map(|i| (i / 30) as u32).collect();
     let ms: Vec<&[f64]> = m.iter().map(Vec::as_slice).collect();
-    let inputs = ArmInputs {
+    let inputs = PropensityCurveInputs {
         x: &x,
         group: &group,
         y: &y,
         m: &ms,
         cluster: &cluster,
     };
-    let opts = ArmOpts {
+    let opts = PropensityCurveOpts {
         draws: 100,
         seed: 3,
-        ..ArmOpts::default()
+        ..PropensityCurveOpts::default()
     };
-    let cs = arm_curves(&inputs, ArmMode::Aipw, &opts).unwrap().curves;
+    let cs = propensity_curves(&inputs, PropensityCurveMode::Aipw, &opts)
+        .unwrap()
+        .curves;
     assert_eq!(cs.len(), 3);
     for at_x in [0.3, 0.7] {
         for (g, c) in cs.iter().enumerate() {
@@ -437,7 +450,7 @@ fn a_nearly_impossible_exposure_does_not_blow_the_curve_up() {
         s.m[1].push(1.0 + e + 0.5);
         s.cluster.push(tile0 + i / 20);
     }
-    let cs = curves(&s, ArmMode::Aipw, None);
+    let cs = curves(&s, PropensityCurveMode::Aipw, None);
     let exposed = &cs[1];
     assert!(
         exposed.x[0] < 0.05,

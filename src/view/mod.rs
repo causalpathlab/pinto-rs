@@ -6,13 +6,13 @@
 //! of screen pixels, not the number of cells.
 
 mod args;
-mod arm_plot;
 mod color;
 mod curve;
 pub(crate) mod data;
 mod deviation;
 mod dose_plot;
 mod draft;
+pub(crate) mod fit_pool;
 mod gene;
 mod heatmap;
 mod index;
@@ -21,7 +21,10 @@ mod lra;
 mod lupin;
 mod markers;
 pub mod mcp;
+mod pair_plot;
+pub(crate) mod panics;
 mod pdf;
+mod propensity_plot;
 mod render;
 mod round;
 mod saved;
@@ -152,6 +155,8 @@ pub fn run_view(args: &ViewArgs) -> anyhow::Result<()> {
             write_still(args)
         };
     }
+    // A plot is a still's: on screen, `c` draws them under the map.
+    pair_plot::PairPlot::check_for_screen(args)?;
     // An agent's view: its server, and the run it has open, found before
     // the session so a miss is said plainly.
     let with;

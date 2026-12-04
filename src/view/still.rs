@@ -1,13 +1,15 @@
 //! Writing a still figure of a view to a file, without a terminal.
 
 use super::args::{EdgesShown, Show, ViewArgs};
-use super::arm_plot;
 use super::color::{hex, Theme};
 use super::data::Rect;
 use super::dose_plot;
 use super::gene::{GeneMap, Source};
 use super::legend_swatch;
+use super::lra::chart_fits::UnknownReceiverType;
 use super::markers;
+use super::pair_plot::{DoseSettings, PairPlot, PropensitySettings};
+use super::propensity_plot;
 use super::render::{Frame, Layer, Style, Viewport};
 use super::thousands;
 use super::{
@@ -23,30 +25,30 @@ pub(super) fn write_still(args: &ViewArgs) -> anyhow::Result<()> {
     // Without a terminal to ask, `auto` means dark.
     let theme = args.theme.unwrap_or(Theme::Dark);
     let typed = args.type_heatmap || args.type_pair.is_some();
+    let plot = PairPlot::from_args(args)?;
     anyhow::ensure!(
         args.pair_outcomes.is_none() || args.pair.is_some(),
         "--pair-outcomes writes one lra pair's potential outcomes: give --pair"
     );
     if let Some(pair) = args.pair.as_deref() {
         anyhow::ensure!(
-            args.pair_outcomes.is_none()
-                || !(args.curve || args.by_propensity || args.dose_response || pair.contains(',')),
-            "--pair-outcomes writes one pair drawn on the map: not with --curve, \
-             --by-propensity, --dose-response or several pairs"
+            args.pair_outcomes.is_none() || !(plot.replaces_map() || pair.contains(',')),
+            "--pair-outcomes writes one pair drawn on the map: not with --plot or several pairs"
         );
         anyhow::ensure!(
-            !(args.curve && typed),
-            "--curve draws the pair's curve alone: drop --type-heatmap and --type-pair"
+            !(plot.replaces_map() && typed),
+            "--plot draws the pair's plot alone: drop --type-heatmap and --type-pair"
         );
         anyhow::ensure!(
             args.type_pair.is_none() || args.edges || args.type_heatmap,
             "--type-pair leaves the pair's links to one type pair: give --edges to draw them"
         );
-        return write_pair_still(args, theme, pair);
+        return write_pair_still(args, theme, pair, &plot);
     }
     anyhow::ensure!(
-        !(args.curve || typed || args.lra_cell_types.is_some()),
-        "--curve, --type-heatmap, --type-pair and --lra-cell-types draw an lra pair: give --pair"
+        !(plot.replaces_map() || typed || args.lra_cell_types.is_some()),
+        "--plot, --curve, --type-heatmap, --type-pair and --lra-cell-types draw an lra pair: \
+         give --pair"
     );
     let base = Base::load(args.prefix(), &args.units, theme)?;
     let mut level = match args.show {
@@ -148,7 +150,7 @@ fn still_viewport(args: &ViewArgs, base: &Base) -> anyhow::Result<Viewport> {
     Ok(Viewport::fit(window, w, h))
 }
 
-/// The link communities `--link-communities` names: `all`, every one the
+/// The link communities `--dose-communities` names: `all`, every one the
 /// run at `manifest` records, else the comma-separated list; none without it.
 pub(super) fn link_communities(spec: Option<&str>, manifest: &Path) -> anyhow::Result<Vec<i64>> {
     use crate::lr_activity::ligand_effect::link_community_scope::recorded_link_community_sizes;
@@ -168,7 +170,7 @@ pub(super) fn link_communities(spec: Option<&str>, manifest: &Path) -> anyhow::R
         .filter(|k| !k.is_empty())
         .map(|k| {
             k.parse::<i64>()
-                .map_err(|_| anyhow::anyhow!("--link-communities {k:?}: give all, or numbers"))
+                .map_err(|_| anyhow::anyhow!("--dose-communities {k:?}: give all, or numbers"))
         })
         .collect()
 }
@@ -205,9 +207,14 @@ fn pair_layer(run: &data::Run, args: &ViewArgs, pair: &str) -> anyhow::Result<lr
     Ok(view)
 }
 
-/// `--pair`: the pair on the map, or with `--curve` its curve (which needs
-/// only the run, not its cells), as a PNG and/or a PDF figure.
-fn write_pair_still(args: &ViewArgs, theme: Theme, pair: &str) -> anyhow::Result<()> {
+/// `--pair`: the pair on the map, or `plot` of it (which needs only the
+/// run, not its cells), as a PNG and/or a PDF figure.
+fn write_pair_still(
+    args: &ViewArgs,
+    theme: Theme,
+    pair: &str,
+    plot: &PairPlot,
+) -> anyhow::Result<()> {
     let t = Instant::now();
     // the pairs named, once each; two or more are drawn together
     let mut names: Vec<&str> = Vec::new();
@@ -217,165 +224,181 @@ fn write_pair_still(args: &ViewArgs, theme: Theme, pair: &str) -> anyhow::Result
         }
     }
     if names.len() > 1 {
-        return write_pairs_together(args, theme, &names, t);
+        return write_pairs_together(args, theme, &names, plot, t);
     }
     let pair = names.first().copied().unwrap_or(pair);
-    if args.dose_response {
-        anyhow::ensure!(
-            !args.curve && !args.by_propensity,
-            "--dose-response, --by-propensity and --curve are three plots: give one"
-        );
-        let run = data::Run::open(args.prefix())?;
-        let view = pair_layer(&run, args, pair)?;
-        let communities = link_communities(args.link_communities.as_deref(), &run.manifest)?;
-        let opts = crate::lr_activity::ligand_effect::dose_response::DoseOpts {
-            bandwidth: args.bandwidth,
-            seed: view.options().seed,
-            bins: args.dose_bins,
-            min_dosed: args.min_dosed,
-            ..Default::default()
-        };
-        let show = dose_plot::DoseShow {
-            bins: args.dose_bins > 0,
-            unadjusted: !args.no_unadjusted,
-            marginal_density: !args.no_marginal_density,
-        };
-        let plot = view.dose_plot(
-            &run.manifest,
-            args.dose_scale.scale(),
-            &opts,
-            show,
-            &communities,
-        )?;
-        let w = args.width.max(1);
-        let h = args
-            .height
-            .unwrap_or(dose_plot::still_height(w, plot.panels.len()));
-        if let Some(path) = args.png.as_deref() {
-            writing(Path::new(path), |p| {
-                dose_plot::still(&plot, (w, h), theme).write_png(p)
-            })?;
-        }
-        if let Some(path) = args.pdf.as_deref() {
-            let page = dose_plot::page(&plot, theme).map_err(anyhow::Error::msg)?;
-            writing(Path::new(path), |p| Ok(pdf::write_chart(page, p)?))?;
-        }
-        if let Some(path) = args.dose_tsv.as_deref() {
-            writing(Path::new(path), |p| dose_plot::write_tsv(&plot, p))?;
-        }
-        for p in &plot.panels {
-            if let Err(why) = &p.curve {
-                println!("{}: no curve: {why}", p.scope);
+    match plot {
+        PairPlot::Dose(d) => return write_dose_still(args, theme, pair, d),
+        PairPlot::Propensity(p) => return write_propensity_still(args, theme, pair, p),
+        PairPlot::Curve => {
+            let run = data::Run::open(args.prefix())?;
+            let mut view = pair_layer(&run, args, pair)?;
+            // the curve by the estimate asked for, as the list shows it
+            let mut filter = view.filter().clone();
+            filter.estimator = args.lra_estimate;
+            view.set_filter(filter);
+            let curve = view.curve().expect("a pair is selected");
+            let w = args.width.max(1);
+            let h = args.height.unwrap_or(curve::still_height(w));
+            if let Some(path) = args.png.as_deref() {
+                writing(Path::new(path), |p| {
+                    curve::still(&curve, (w, h), theme).write_png(p)
+                })?;
+            }
+            if let Some(path) = args.pdf.as_deref() {
+                let page = curve::page(&curve, theme).map_err(anyhow::Error::msg)?;
+                writing(Path::new(path), |p| Ok(pdf::write_chart(page, p)?))?;
             }
         }
-        return Ok(());
-    }
-    if args.by_propensity {
-        anyhow::ensure!(
-            !args.curve,
-            "--by-propensity and --curve are two plots: give one"
-        );
-        let run = data::Run::open(args.prefix())?;
-        let view = pair_layer(&run, args, pair)?;
-        let opts = crate::lr_activity::ligand_effect::arm_curves::ArmOpts {
-            bandwidth: args.bandwidth,
-            seed: view.options().seed,
-            ..Default::default()
-        };
-        let plot = view.arm_plot(
-            &run.manifest,
-            args.propensity_quantiles.as_deref(),
-            usize::from(args.dose_groups),
-            args.receiver_type.as_deref(),
-            args.arm_curves.mode(),
-            &opts,
-        )?;
-        let w = args.width.max(1);
-        let h = args.height.unwrap_or(arm_plot::still_height(w));
-        if let Some(path) = args.png.as_deref() {
-            writing(Path::new(path), |p| {
-                arm_plot::still(&plot, (w, h), theme).write_png(p)
-            })?;
-        }
-        if let Some(path) = args.pdf.as_deref() {
-            let page = arm_plot::page(&plot, theme).map_err(anyhow::Error::msg)?;
-            writing(Path::new(path), |p| Ok(pdf::write_chart(page, p)?))?;
-        }
-        if let Some(path) = args.propensity_tsv.as_deref() {
-            writing(Path::new(path), |p| arm_plot::write_tsv(&plot, p))?;
-        }
-        return Ok(());
-    }
-    if args.curve {
-        let run = data::Run::open(args.prefix())?;
-        let mut view = pair_layer(&run, args, pair)?;
-        // the curve by the estimate asked for, as the list shows it
-        let mut filter = view.filter().clone();
-        filter.estimator = args.lra_estimate;
-        view.set_filter(filter);
-        let curve = view.curve().expect("a pair is selected");
-        let w = args.width.max(1);
-        let h = args.height.unwrap_or(curve::still_height(w));
-        if let Some(path) = args.png.as_deref() {
-            writing(Path::new(path), |p| {
-                curve::still(&curve, (w, h), theme).write_png(p)
-            })?;
-        }
-        if let Some(path) = args.pdf.as_deref() {
-            let page = curve::page(&curve, theme).map_err(anyhow::Error::msg)?;
-            writing(Path::new(path), |p| Ok(pdf::write_chart(page, p)?))?;
-        }
-    } else {
-        let base = Base::load(args.prefix(), &args.units, theme)?;
-        let mut view = pair_layer(&base.run, args, pair)?;
-        let level = base.run.level_index(args.level.as_deref())?;
-        if let Some(text) = args.type_pair.as_deref() {
-            let options = view.drawn_options();
-            view.look.focus = view.type_pair(&base, &options, text)?;
-        }
-        view.show = args.pair_show;
-        let mut filter = view.filter().clone();
-        filter.estimator = args.lra_estimate;
-        view.set_filter(filter);
-        view.on_map(&base, level)?;
-        // a potential outcome drawn or written: lra's fits for the pair made
-        // again
-        if view.show.needs_outcomes() || args.pair_outcomes.is_some() {
-            let outcomes = view.read_outcomes(&base, level)?;
-            if let Some(path) = args.pair_outcomes.as_deref() {
-                writing(Path::new(path), |p| outcomes.write_table(&base, p))?;
+        PairPlot::Map => {
+            let base = Base::load(args.prefix(), &args.units, theme)?;
+            let mut view = pair_layer(&base.run, args, pair)?;
+            let level = base.run.level_index(args.level.as_deref())?;
+            if let Some(text) = args.type_pair.as_deref() {
+                let options = view.drawn_options();
+                view.look.focus = view.type_pair(&base, &options, text)?;
             }
-        }
-        let on = view.shown().expect("a pair is drawn");
-        print_type_links(&view, on);
-        if args.type_heatmap {
-            return write_type_heatmap(args, theme, on, t);
-        }
-        let vp = still_viewport(args, &base)?;
-        let (level, style, gene) = on.drawn(
-            &base,
-            (args.pair_show, args.lra_estimate),
-            args.edges,
-            args.point_size,
-            args.look(),
-        );
-        write_outputs(
-            &base,
-            level,
-            &style,
-            gene,
-            &vp,
-            args.png.as_deref().map(Path::new),
-            args.pdf.as_deref().map(Path::new),
-        )?;
-        if args.pair_show == lra::PairShow::Classes {
-            for (name, colour, n) in on.legend() {
-                println!("  {name:<22} {} {n:>9} receivers", color::hex(colour));
+            view.show = args.pair_show;
+            let mut filter = view.filter().clone();
+            filter.estimator = args.lra_estimate;
+            view.set_filter(filter);
+            view.on_map(&base, level)?;
+            // a potential outcome drawn or written: lra's fits for the pair made
+            // again
+            if view.show.needs_outcomes() || args.pair_outcomes.is_some() {
+                let outcomes = view.read_outcomes(&base, level)?;
+                if let Some(path) = args.pair_outcomes.as_deref() {
+                    writing(Path::new(path), |p| outcomes.write_table(&base, p))?;
+                }
+            }
+            let on = view.shown().expect("a pair is drawn");
+            print_type_links(&view, on);
+            if args.type_heatmap {
+                return write_type_heatmap(args, theme, on, t);
+            }
+            let vp = still_viewport(args, &base)?;
+            let (level, style, gene) = on.drawn(
+                &base,
+                (args.pair_show, args.lra_estimate),
+                args.edges,
+                args.point_size,
+                args.look(),
+            );
+            write_outputs(
+                &base,
+                level,
+                &style,
+                gene,
+                &vp,
+                args.png.as_deref().map(Path::new),
+                args.pdf.as_deref().map(Path::new),
+            )?;
+            if args.pair_show == lra::PairShow::Classes {
+                for (name, colour, n) in on.legend() {
+                    println!("  {name:<22} {} {n:>9} receivers", color::hex(colour));
+                }
             }
         }
     }
     print_written(args);
     println!("in {:.2?}", t.elapsed());
+    Ok(())
+}
+
+/// `--plot dose`: the pair's response by dose, a panel per scope, as a PNG
+/// and/or a PDF figure, and its numbers as a table when asked.
+fn write_dose_still(
+    args: &ViewArgs,
+    theme: Theme,
+    pair: &str,
+    d: &DoseSettings,
+) -> anyhow::Result<()> {
+    let run = data::Run::open(args.prefix())?;
+    let view = pair_layer(&run, args, pair)?;
+    let communities = link_communities(d.communities.as_deref(), &run.manifest)?;
+    let opts = crate::lr_activity::ligand_effect::dose_response::DoseOpts {
+        bandwidth: d.bandwidth,
+        seed: view.seed(),
+        bins: d.bins,
+        min_dosed: d.min_dosed,
+        ..Default::default()
+    };
+    let show = dose_plot::DoseShow {
+        bins: d.bins > 0,
+        unadjusted: d.unadjusted,
+        marginal_density: d.density,
+    };
+    let plot = view
+        .dose_request(&run.manifest, d.scale.scale(), &opts, show, &communities)?
+        .fit();
+    let w = args.width.max(1);
+    let h = args
+        .height
+        .unwrap_or(dose_plot::still_height(w, plot.panels.len()));
+    if let Some(path) = args.png.as_deref() {
+        writing(Path::new(path), |p| {
+            dose_plot::still(&plot, (w, h), theme).write_png(p)
+        })?;
+    }
+    if let Some(path) = args.pdf.as_deref() {
+        let page = dose_plot::page(&plot, theme).map_err(anyhow::Error::msg)?;
+        writing(Path::new(path), |p| Ok(pdf::write_chart(page, p)?))?;
+    }
+    if let Some(path) = d.tsv.as_deref() {
+        writing(Path::new(path), |p| dose_plot::write_tsv(&plot, p))?;
+    }
+    for p in &plot.panels {
+        if let Err(why) = &p.curve {
+            println!("{}: no curve: {why}", p.scope);
+        }
+    }
+    Ok(())
+}
+
+/// `--plot propensity`: each dose group's response against the propensity
+/// of exposure, as a PNG and/or a PDF figure, and its curves as a table
+/// when asked.
+fn write_propensity_still(
+    args: &ViewArgs,
+    theme: Theme,
+    pair: &str,
+    p: &PropensitySettings,
+) -> anyhow::Result<()> {
+    let run = data::Run::open(args.prefix())?;
+    let view = pair_layer(&run, args, pair)?;
+    let opts = crate::lr_activity::ligand_effect::propensity_curves::PropensityCurveOpts {
+        bandwidth: p.bandwidth,
+        seed: view.seed(),
+        ..Default::default()
+    };
+    let plot = view
+        .propensity_request(
+            &run.manifest,
+            p.cutoffs.as_deref(),
+            usize::from(p.groups),
+            p.receiver_type.as_deref(),
+            p.curves.mode(),
+            &opts,
+        )?
+        .fit()
+        .map_err(|e| match e.downcast_ref::<UnknownReceiverType>() {
+            Some(unknown) => anyhow::anyhow!("--propensity-receiver-type: {unknown}"),
+            None => e,
+        })?;
+    let w = args.width.max(1);
+    let h = args.height.unwrap_or(propensity_plot::still_height(w));
+    if let Some(path) = args.png.as_deref() {
+        writing(Path::new(path), |f| {
+            propensity_plot::still(&plot, (w, h), theme).write_png(f)
+        })?;
+    }
+    if let Some(path) = args.pdf.as_deref() {
+        let page = propensity_plot::page(&plot, theme).map_err(anyhow::Error::msg)?;
+        writing(Path::new(path), |f| Ok(pdf::write_chart(page, f)?))?;
+    }
+    if let Some(path) = p.tsv.as_deref() {
+        writing(Path::new(path), |f| propensity_plot::write_tsv(&plot, f))?;
+    }
     Ok(())
 }
 
@@ -385,11 +408,12 @@ fn write_pairs_together(
     args: &ViewArgs,
     theme: Theme,
     names: &[&str],
+    plot: &PairPlot,
     t: Instant,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
-        !(args.curve || args.type_heatmap || args.type_pair.is_some()),
-        "--pair with several pairs draws them together: --curve, --type-heatmap and \
+        !(plot.replaces_map() || args.type_heatmap || args.type_pair.is_some()),
+        "--pair with several pairs draws them together: --plot, --type-heatmap and \
          --type-pair take one"
     );
     let base = Base::load(args.prefix(), &args.units, theme)?;
@@ -482,7 +506,8 @@ pub(super) struct StillPair<'a> {
     pub show: lra::PairShow,
     /// The table, when it is not the run's first.
     pub table: Option<&'a Path>,
-    pub curve: bool,
+    /// What is drawn of it: the map, or a plot in its place.
+    pub plot: PairPlot,
     /// `--lra-cell-types`, when given.
     pub cell_types: Option<&'a str>,
     /// The type pair its links are left to, `SENDER > RECEIVER`.
@@ -491,53 +516,34 @@ pub(super) struct StillPair<'a> {
     pub estimator: crate::lr_activity::ligand_effect::output::Estimator,
     /// Where its receivers' potential outcomes are written, when asked.
     pub outcomes: Option<&'a Path>,
-    /// Its response by dose group against the propensity, in place of the
-    /// map, when asked.
-    pub by_propensity: Option<ByPropensity>,
-    /// Its doubly robust response by dose, in place of the map, when asked.
-    pub dose_response: Option<DoseResponseArgs>,
 }
 
-/// `--dose-response` and its settings, as a still's command names them.
-#[derive(Clone, Debug)]
-pub(super) struct DoseResponseArgs {
-    pub scale: super::args::DoseScaleShown,
-    pub bins: usize,
-    pub min_dosed: usize,
-    pub unadjusted: bool,
-    pub marginal_density: bool,
-    pub link_communities: Option<String>,
-    pub bandwidth: Option<f64>,
-    pub tsv: Option<String>,
-}
-
-impl Default for DoseResponseArgs {
-    fn default() -> Self {
-        let opts = crate::lr_activity::ligand_effect::dose_response::DoseOpts::default();
-        let show = super::dose_plot::DoseShow::default();
-        Self {
-            scale: Default::default(),
-            bins: opts.bins,
-            min_dosed: opts.min_dosed,
-            unadjusted: show.unadjusted,
-            marginal_density: show.marginal_density,
-            link_communities: None,
-            bandwidth: None,
-            tsv: None,
+impl StillPair<'_> {
+    /// The `pinto view` flags that draw this pair as it is drawn: the pair,
+    /// its look and table, and its plot.
+    pub(super) fn flags(&self) -> Vec<(&'static str, Option<String>)> {
+        let mut out = vec![
+            ("--pair", Some(self.name.clone())),
+            ("--pair-show", Some(value_name(&self.show))),
+        ];
+        if self.estimator != Default::default() {
+            out.push(("--lra-estimate", Some(value_name(&self.estimator))));
         }
+        if let Some(path) = self.outcomes {
+            out.push(("--pair-outcomes", Some(path.display().to_string())));
+        }
+        if let Some(t) = self.table {
+            out.push(("--lra-table", Some(t.display().to_string())));
+        }
+        out.extend(self.plot.flags());
+        if let Some(f) = self.cell_types {
+            out.push(("--lra-cell-types", Some(f.to_string())));
+        }
+        if let Some(t) = &self.type_pair {
+            out.push(("--type-pair", Some(t.clone())));
+        }
+        out
     }
-}
-
-/// `--by-propensity` and its settings, as a still's command names them.
-#[derive(Clone, Debug)]
-pub(super) struct ByPropensity {
-    pub quantiles: Option<Vec<f64>>,
-    /// Dose groups, 2 by default.
-    pub groups: u8,
-    pub mode: super::args::ArmCurvesShown,
-    pub bandwidth: Option<f64>,
-    pub receiver_type: Option<String>,
-    pub tsv: Option<String>,
 }
 
 /// One view as `pinto view` draws it without a terminal, to say the
@@ -621,75 +627,8 @@ impl Still<'_> {
             flag("--show", Some(value_name(&show)));
         }
         if let Some(p) = &self.pair {
-            flag("--pair", Some(p.name.clone()));
-            flag("--pair-show", Some(value_name(&p.show)));
-            if p.estimator != Default::default() {
-                flag("--lra-estimate", Some(value_name(&p.estimator)));
-            }
-            if let Some(path) = p.outcomes {
-                flag("--pair-outcomes", Some(path.display().to_string()));
-            }
-            if let Some(t) = p.table {
-                flag("--lra-table", Some(t.display().to_string()));
-            }
-            if p.curve {
-                flag("--curve", None);
-            }
-            if let Some(b) = &p.by_propensity {
-                flag("--by-propensity", None);
-                if let Some(qs) = &b.quantiles {
-                    let qs: Vec<String> = qs.iter().map(f64::to_string).collect();
-                    flag("--propensity-quantiles", Some(qs.join(",")));
-                }
-                if b.groups != super::args::DOSE_GROUPS {
-                    flag("--dose-groups", Some(b.groups.to_string()));
-                }
-                if b.mode != Default::default() {
-                    flag("--arm-curves", Some(value_name(&b.mode)));
-                }
-                if let Some(h) = b.bandwidth {
-                    flag("--bandwidth", Some(h.to_string()));
-                }
-                if let Some(t) = &b.receiver_type {
-                    flag("--receiver-type", Some(t.clone()));
-                }
-                if let Some(t) = &b.tsv {
-                    flag("--propensity-tsv", Some(t.clone()));
-                }
-            }
-            if let Some(d) = &p.dose_response {
-                let plain = DoseResponseArgs::default();
-                flag("--dose-response", None);
-                if d.scale != plain.scale {
-                    flag("--dose-scale", Some(value_name(&d.scale)));
-                }
-                if d.bins != plain.bins {
-                    flag("--dose-bins", Some(d.bins.to_string()));
-                }
-                if d.min_dosed != plain.min_dosed {
-                    flag("--min-dosed", Some(d.min_dosed.to_string()));
-                }
-                if !d.unadjusted {
-                    flag("--no-unadjusted", None);
-                }
-                if !d.marginal_density {
-                    flag("--no-marginal-density", None);
-                }
-                if let Some(k) = &d.link_communities {
-                    flag("--link-communities", Some(k.clone()));
-                }
-                if let Some(h) = d.bandwidth {
-                    flag("--bandwidth", Some(h.to_string()));
-                }
-                if let Some(t) = &d.tsv {
-                    flag("--dose-tsv", Some(t.clone()));
-                }
-            }
-            if let Some(f) = p.cell_types {
-                flag("--lra-cell-types", Some(f.to_string()));
-            }
-            if let Some(t) = &p.type_pair {
-                flag("--type-pair", Some(t.clone()));
+            for (name, value) in p.flags() {
+                flag(name, value);
             }
             return args;
         }

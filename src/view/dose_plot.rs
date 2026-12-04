@@ -8,10 +8,10 @@
 //! each has its own response axis. Read on demand for one pair, never
 //! stored with the run.
 
-use super::arm_plot::line;
 use super::color::{to_linear, Theme};
 use super::curve::{shade, ticks};
 use super::pdf::{chart_fits, chart_page, CHART_PAGE};
+use super::propensity_plot::line;
 use super::render::Frame;
 use crate::lr_activity::ligand_effect::dose_response::{DoseResponse, DoseScale};
 use legume_tui::export::Page;
@@ -24,6 +24,7 @@ use std::io::Write as _;
 const COLUMNS: usize = 5;
 
 /// One scope's panel: its name, and its curve or why there is none.
+#[derive(Clone, Debug)]
 pub struct DosePanel {
     pub scope: String,
     pub curve: Result<DoseResponse, String>,
@@ -49,6 +50,7 @@ impl Default for DoseShow {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct DosePlot {
     pub title: String,
     pub scale: DoseScale,
@@ -417,8 +419,8 @@ mod tests {
     {
         let show = DoseShow::default();
         assert!(show.bins && show.unadjusted && show.marginal_density);
-        let args = crate::view::still::DoseResponseArgs::default();
-        assert!(args.unadjusted && args.marginal_density);
+        let settings = crate::view::pair_plot::DoseSettings::default();
+        assert!(settings.unadjusted && settings.density);
     }
 
     #[test]

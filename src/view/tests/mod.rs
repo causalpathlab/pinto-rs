@@ -1,3 +1,4 @@
+mod chart_fits;
 mod color;
 mod data;
 pub(super) mod deviation;
@@ -17,6 +18,7 @@ mod lra_outcomes;
 mod lra_together;
 mod lupin;
 mod markers;
+mod pair_plot;
 mod pdf;
 mod render;
 mod round;

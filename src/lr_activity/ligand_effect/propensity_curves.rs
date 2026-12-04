@@ -5,7 +5,7 @@
 //!
 //! Each receiver `i` in group `gᵢ` (0 the lowest dose) carries, for every
 //! group `k`, the outcome model's prediction `m_k`, cross-fitted. Drawn by
-//! [`ArmMode`], group `k`'s curve at score `x` is
+//! [`PropensityCurveMode`], group `k`'s curve at score `x` is
 //!
 //! | mode | curve | smoothed over |
 //! |---|---|---|
@@ -40,7 +40,7 @@ use rand::{RngExt as _, SeedableRng};
 
 /// What each group's curve smooths: see the module's table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ArmMode {
+pub enum PropensityCurveMode {
     Aipw,
     Observed,
     Model,
@@ -48,7 +48,7 @@ pub enum ArmMode {
 
 /// Per receiver: its score, dose group, response, and per group `k` the
 /// outcome model's prediction `m[k]`; its tile, the band's resampling unit.
-pub struct ArmInputs<'a> {
+pub struct PropensityCurveInputs<'a> {
     pub x: &'a [f64],
     pub group: &'a [u8],
     pub y: &'a [f64],
@@ -57,7 +57,7 @@ pub struct ArmInputs<'a> {
 }
 
 #[derive(Clone, Debug)]
-pub struct ArmOpts {
+pub struct PropensityCurveOpts {
     /// Kernel SD on the score's scale; `None` chooses it by
     /// leave-one-tile-out cross-validation.
     pub bandwidth: Option<f64>,
@@ -70,7 +70,7 @@ pub struct ArmOpts {
     pub support: (f64, f64),
 }
 
-impl Default for ArmOpts {
+impl Default for PropensityCurveOpts {
     fn default() -> Self {
         Self {
             bandwidth: None,
@@ -85,7 +85,7 @@ impl Default for ArmOpts {
 /// One group's curve: the fit at each `x` and its pointwise 95% band; NaN
 /// where too few receivers lie near.
 #[derive(Clone, Debug)]
-pub struct ArmCurve {
+pub struct PropensityCurve {
     pub group: usize,
     pub x: Vec<f64>,
     pub fit: Vec<f64>,
@@ -95,8 +95,8 @@ pub struct ArmCurve {
     pub n: usize,
 }
 
-pub struct ArmCurves {
-    pub curves: Vec<ArmCurve>,
+pub struct PropensityCurves {
+    pub curves: Vec<PropensityCurve>,
     pub bandwidth: f64,
 }
 
@@ -226,7 +226,11 @@ pub(super) fn percentile_band(v: Vec<f64>) -> (f64, f64) {
 }
 
 /// The curves of every group the inputs have.
-pub fn arm_curves(inp: &ArmInputs<'_>, mode: ArmMode, opts: &ArmOpts) -> anyhow::Result<ArmCurves> {
+pub fn propensity_curves(
+    inp: &PropensityCurveInputs<'_>,
+    mode: PropensityCurveMode,
+    opts: &PropensityCurveOpts,
+) -> anyhow::Result<PropensityCurves> {
     let n = inp.x.len();
     let k_groups = inp.m.len();
     anyhow::ensure!(
@@ -246,7 +250,7 @@ pub fn arm_curves(inp: &ArmInputs<'_>, mode: ArmMode, opts: &ArmOpts) -> anyhow:
             inp.x[i].is_finite()
                 && inp.y[i].is_finite()
                 && (inp.group[i] as usize) < k_groups
-                && (fitted || mode == ArmMode::Observed)
+                && (fitted || mode == PropensityCurveMode::Observed)
         })
         .collect();
     let xs: Vec<f64> = (0..n).filter(|&i| valid[i]).map(|i| inp.x[i]).collect();
@@ -270,9 +274,9 @@ pub fn arm_curves(inp: &ArmInputs<'_>, mode: ArmMode, opts: &ArmOpts) -> anyhow:
     let response = |k: usize, i: usize| in_group(k, i).then_some(inp.y[i]);
     type Part<'f> = &'f dyn Fn(usize, usize) -> Option<f64>;
     let parts: Vec<Part<'_>> = match mode {
-        ArmMode::Aipw => vec![&all_part, &residual],
-        ArmMode::Model => vec![&all_part],
-        ArmMode::Observed => vec![&response],
+        PropensityCurveMode::Aipw => vec![&all_part, &residual],
+        PropensityCurveMode::Model => vec![&all_part],
+        PropensityCurveMode::Observed => vec![&response],
     };
     let cells_of = |k: usize, part: Part<'_>| -> Cells {
         let (mut x, mut v, mut t) = (Vec::new(), Vec::new(), Vec::new());
@@ -338,7 +342,7 @@ pub fn arm_curves(inp: &ArmInputs<'_>, mode: ArmMode, opts: &ArmOpts) -> anyhow:
                 .collect();
             let (fit, band_lo, band_hi) =
                 fit_and_band(&cells[k], mid, &x, bandwidth, &draws, tiles.count());
-            ArmCurve {
+            PropensityCurve {
                 group: k,
                 x,
                 fit,
@@ -348,7 +352,7 @@ pub fn arm_curves(inp: &ArmInputs<'_>, mode: ArmMode, opts: &ArmOpts) -> anyhow:
             }
         })
         .collect();
-    Ok(ArmCurves { curves, bandwidth })
+    Ok(PropensityCurves { curves, bandwidth })
 }
 
 /// Per bin, the receivers and their values summed over tiles weighted `w`.

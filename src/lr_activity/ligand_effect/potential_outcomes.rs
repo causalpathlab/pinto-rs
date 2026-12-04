@@ -212,7 +212,7 @@ pub fn receiver_outcomes_at(
 pub enum DoseCutoffs {
     /// `groups` groups, cut where the response, less the outcome model's
     /// prediction without exposure, differs most between them
-    /// ([`super::arm_curves::best_cutoffs`]), among τ = 0 and the `grid`
+    /// ([`super::propensity_curves::best_cutoffs`]), among τ = 0 and the `grid`
     /// quantiles of the positive doses. Chosen from the data it draws: the
     /// drawing is descriptive.
     Search { groups: usize, grid: Vec<f64> },
@@ -487,15 +487,18 @@ impl PairContext<'_> {
                         bins[b].1 += self.r.y[i] - base[i];
                     }
                 }
-                let cuts =
-                    super::arm_curves::best_cutoffs(&bins, *groups, self.opts.min_arm as f64)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "{} dose groups of at least {} receivers each: too few receivers",
-                                groups,
-                                self.opts.min_arm
-                            )
-                        })?;
+                let cuts = super::propensity_curves::best_cutoffs(
+                    &bins,
+                    *groups,
+                    self.opts.min_arm as f64,
+                )
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{} dose groups of at least {} receivers each: too few receivers",
+                        groups,
+                        self.opts.min_arm
+                    )
+                })?;
                 // a cut before bin b puts doses above cand[b − 1] in the next group
                 cuts.iter().map(|&b| cand[b - 1]).collect()
             }
@@ -756,30 +759,72 @@ pub fn receiver_outcomes_of_run_at(
 }
 
 /// [`dose_group_outcomes`] of `pair` on the run at `manifest`, as a table
-/// made with `options` reads it.
+/// made with `options` reads it; its contacts `loaded` already
+/// ([`load_run_contacts`]), else read here.
 pub fn dose_group_outcomes_of_run(
     manifest: &std::path::Path,
     options: &LraOptions,
     pair: &str,
     cutoffs: &DoseCutoffs,
+    loaded: Option<&RunContacts>,
 ) -> anyhow::Result<DoseGroupOutcomes> {
-    with_run_pair(manifest, options, pair, None, |inp| {
+    with_run_pair(manifest, options, pair, loaded, |inp| {
         dose_group_outcomes(inp, cutoffs, &options.identity_excluded)
     })
 }
 
 /// [`pair_dose_response`] of `pair` on the run at `manifest`, as a table
-/// made with `options` reads it.
+/// made with `options` reads it; its contacts `loaded` already
+/// ([`load_run_contacts`]), else read here.
 pub fn dose_response_of_run(
     manifest: &std::path::Path,
     options: &LraOptions,
     pair: &str,
     scale: DoseScale,
     opts: &DoseOpts,
+    loaded: Option<&RunContacts>,
 ) -> anyhow::Result<DoseResponse> {
-    with_run_pair(manifest, options, pair, None, |inp| {
+    with_run_pair(manifest, options, pair, loaded, |inp| {
         pair_dose_response(inp, scale, opts, &options.identity_excluded)
     })
+}
+
+/// The run's contacts, data and labels as a table made with `options`
+/// reads them, read once to refit several pairs or scopes on: scopes whose
+/// options share their cell types share these, and a regions file one of
+/// them reads (one made without regions reads none).
+pub fn load_run_contacts(
+    manifest: &std::path::Path,
+    options: &LraOptions,
+) -> anyhow::Result<RunContacts> {
+    load_contacts(&run_input(manifest, options)?)
+}
+
+/// The input a refit reads the run at `manifest` with, as a table made
+/// with `options` read it; refused when a file it was made with is gone.
+fn run_input(
+    manifest: &std::path::Path,
+    options: &LraOptions,
+) -> anyhow::Result<crate::lr_activity::input::LraInput> {
+    // every file the table was made with, as it was: the refit adjusts for
+    // what they hold
+    let files = options.lr_pairs.iter().chain(&options.targets);
+    for f in files.chain(&options.cell_types).chain(&options.region) {
+        anyhow::ensure!(
+            std::path::Path::new(f).is_file(),
+            "{f}: the file the lra table was made with is not there; run pinto lra \
+             again to draw its potential outcomes"
+        );
+    }
+    LraInputArgs {
+        from: Some(manifest.to_string_lossy().into()),
+        knn_spatial: 5,
+        seed: options.seed,
+        cell_types: options.cell_types.as_deref().map(Into::into),
+        region: options.region.as_deref().map(Into::into),
+        ..Default::default()
+    }
+    .resolve()
 }
 
 /// `f` on the inputs that fit `pair` alone on the run at `manifest`, as a
@@ -792,25 +837,7 @@ fn with_run_pair<R>(
     loaded: Option<&RunContacts>,
     f: impl FnOnce(&RunInputs<'_>) -> anyhow::Result<R>,
 ) -> anyhow::Result<R> {
-    // every file the table was made with, as it was: the refit adjusts for
-    // what they hold
-    let files = options.lr_pairs.iter().chain(&options.targets);
-    for f in files.chain(&options.cell_types).chain(&options.region) {
-        anyhow::ensure!(
-            std::path::Path::new(f).is_file(),
-            "{f}: the file the lra table was made with is not there; run pinto lra \
-             again to draw its potential outcomes"
-        );
-    }
-    let input = LraInputArgs {
-        from: Some(manifest.to_string_lossy().into()),
-        knn_spatial: 5,
-        seed: options.seed,
-        cell_types: options.cell_types.as_deref().map(Into::into),
-        region: options.region.as_deref().map(Into::into),
-        ..Default::default()
-    }
-    .resolve()?;
+    let input = run_input(manifest, options)?;
     let read_here;
     let contacts = match loaded {
         Some(c) => c,

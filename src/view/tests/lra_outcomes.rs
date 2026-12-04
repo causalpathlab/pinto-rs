@@ -127,12 +127,13 @@ fn the_thresholds_table_reads_each_estimate_and_an_older_curve_reads_too() {
 
 #[test]
 fn the_pair_outcomes_table_is_refused_beside_a_plot_that_would_not_write_it() {
-    for plot in ["--by-propensity", "--dose-response"] {
+    for plot in ["propensity", "dose", "curve"] {
         let args = super::view_args(
             "no-run",
             &[
                 "--pair",
                 "L1:R1",
+                "--plot",
                 plot,
                 "--pair-outcomes",
                 "o.tsv",
