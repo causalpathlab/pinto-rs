@@ -21,6 +21,54 @@ pub const ABF_PRIOR_SCALE: f64 = 10.0;
 /// beside τ = 0 ([`super::curve::curve_taus`]).
 pub const CURVE_QUANTILES: [f64; 3] = [0.25, 0.5, 0.75];
 
+/// Most curve quantiles `--curve-quantiles` takes.
+pub const MAX_CURVE_QUANTILES: usize = 19;
+
+/// The quantiles the curve visits beside τ = 0 and the pair's own
+/// threshold (`--curve-quantiles`, [`CURVE_QUANTILES`] by default): each in
+/// (0, 1), strictly increasing. The estimate averages over the same
+/// thresholds, so other quantiles change it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurveQuantiles {
+    q: [f64; MAX_CURVE_QUANTILES],
+    len: usize,
+}
+
+impl CurveQuantiles {
+    /// `qs` sorted, once each; refused when one is outside (0, 1), or
+    /// there are none or more than [`MAX_CURVE_QUANTILES`].
+    pub fn new(qs: &[f64]) -> Result<Self, String> {
+        let mut v: Vec<f64> = qs.to_vec();
+        if let Some(bad) = v
+            .iter()
+            .find(|q| !(q.is_finite() && **q > 0.0 && **q < 1.0))
+        {
+            return Err(format!("curve quantile {bad}: each must be in (0, 1)"));
+        }
+        v.sort_by(f64::total_cmp);
+        v.dedup();
+        if v.is_empty() || v.len() > MAX_CURVE_QUANTILES {
+            return Err(format!(
+                "{} curve quantiles: give 1 to {MAX_CURVE_QUANTILES}",
+                v.len()
+            ));
+        }
+        let mut q = [0.0; MAX_CURVE_QUANTILES];
+        q[..v.len()].copy_from_slice(&v);
+        Ok(Self { q, len: v.len() })
+    }
+
+    pub fn as_slice(&self) -> &[f64] {
+        &self.q[..self.len]
+    }
+}
+
+impl Default for CurveQuantiles {
+    fn default() -> Self {
+        Self::new(&CURVE_QUANTILES).expect("the default quantiles are valid")
+    }
+}
+
 /// Multiplier draws for the simultaneous band.
 pub const BAND_DRAWS: usize = 2000;
 
@@ -50,6 +98,9 @@ pub struct EffectOpts {
     pub min_overlap: f64,
     /// Prior SD in multiples of the median standard error ([`ABF_PRIOR_SCALE`]).
     pub abf_prior_scale: f64,
+    /// The curve's quantiles, and the thresholds the estimate averages over
+    /// ([`CurveQuantiles`]).
+    pub curve_quantiles: CurveQuantiles,
     pub seed: u64,
     /// Run even the fits whose every subset leaves an arm thin
     /// ([`super::fits::Reads`]), which the guard then reports as not estimable all the
@@ -72,6 +123,7 @@ impl Default for EffectOpts {
             min_ess: 30.0,
             min_overlap: 0.01,
             abf_prior_scale: ABF_PRIOR_SCALE,
+            curve_quantiles: CurveQuantiles::default(),
             seed: 42,
             fit_thin: false,
             region_jackknife: RegionJackknife::NoRefit,

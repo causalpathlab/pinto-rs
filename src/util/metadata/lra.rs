@@ -146,6 +146,13 @@ pub struct LraOptions {
     pub region_jackknife: String,
     /// `--abf-prior-scale`.
     pub abf_prior_scale: f64,
+    /// `--curve-quantiles`: recorded only when not the default, so a
+    /// default run's record is as before.
+    #[serde(
+        default = "default_curve_quantiles",
+        skip_serializing_if = "is_default_curve_quantiles"
+    )]
+    pub curve_quantiles: Vec<f64>,
     /// `--tile-width` (25, the fixed width, in runs before 0.17.31).
     pub tile_width: f64,
     /// `--null-permutations`, when the null table was made.
@@ -228,6 +235,7 @@ impl Default for LraOptions {
             region: None,
             region_jackknife: value_name(&crate::lr_activity::args::RegionJackknife::default()),
             abf_prior_scale: crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
+            curve_quantiles: default_curve_quantiles(),
             tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
             null_permutations: None,
             link_community: None,
@@ -256,4 +264,12 @@ pub struct LraSubset {
     pub null: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<LraOptions>,
+}
+
+fn default_curve_quantiles() -> Vec<f64> {
+    crate::lr_activity::ligand_effect::CURVE_QUANTILES.to_vec()
+}
+
+fn is_default_curve_quantiles(q: &[f64]) -> bool {
+    q == crate::lr_activity::ligand_effect::CURVE_QUANTILES
 }

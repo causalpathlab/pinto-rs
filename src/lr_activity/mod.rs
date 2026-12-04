@@ -139,6 +139,10 @@ impl crate::util::metadata::LraOptions {
         if self.abf_prior_scale != d.abf_prior_scale {
             flag("--abf-prior-scale", self.abf_prior_scale.to_string());
         }
+        if self.curve_quantiles != d.curve_quantiles {
+            let qs: Vec<String> = self.curve_quantiles.iter().map(f64::to_string).collect();
+            flag("--curve-quantiles", qs.join(","));
+        }
         if self.tile_width != d.tile_width {
             flag("--tile-width", self.tile_width.to_string());
         }

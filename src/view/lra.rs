@@ -12,6 +12,8 @@
 
 use super::color::{Rgb, Theme};
 use super::curve::Curve;
+use super::pair_plot::PairPlot;
+use chart_fits::{DoseRequest, DoseScope, PropensityCut, PropensityRequest};
 
 use super::gene::GeneMap;
 use super::lupin::same_file;
@@ -28,6 +30,7 @@ use crate::lr_activity::ligand_effect::output::{
 use crate::util::metadata::{LraOptions, LraSubset};
 use std::path::{Path, PathBuf};
 
+pub mod chart_fits;
 mod on_map;
 mod tables;
 pub use tables::{lra_command, lra_table, Table, TableRef};
@@ -537,10 +540,20 @@ impl LraView {
             .unwrap_or_default()
     }
 
+    /// The shown table's seed, read without its options copied.
+    pub fn seed(&self) -> u64 {
+        self.tables
+            .get(self.at)
+            .map_or_else(|| LraOptions::default().seed, |t| t.options.seed)
+    }
+
     /// The options the shown table's receivers are read with here
-    /// ([`TypeLook::options_of`]).
+    /// ([`TypeLook::options_of`]), copied once.
     pub fn drawn_options(&self) -> LraOptions {
-        self.look.options_of(&self.options())
+        match self.tables.get(self.at) {
+            Some(t) => self.look.options_of(&t.options),
+            None => self.look.options_of(&LraOptions::default()),
+        }
     }
 
     /// Read the cell types from `file` in place of the tables' own, or
@@ -845,13 +858,14 @@ impl LraView {
     }
 
     /// The selected pair as a still's redraw command names it: its table
-    /// when that is not the run's first, and with `curve` its curve.
-    pub fn still_pair(&self, curve: bool) -> Option<StillPair<'_>> {
+    /// when that is not the run's first, and `plot` of it.
+    pub fn still_pair(&self, plot: PairPlot) -> Option<StillPair<'_>> {
         let first = self.tables.first().map(|t| t.path.as_path());
         let at = self.tables.get(self.at).map(|t| t.path.as_path());
         // the marked pairs together, as the map draws them, else the selected
         // pair; nothing while they are to be drawn together but are not
-        let together = match self.together && !curve {
+        let replaces_map = plot.replaces_map();
+        let together = match self.together && !replaces_map {
             true => Some(self.together_shown()?),
             false => None,
         };
@@ -863,10 +877,14 @@ impl LraView {
             name,
             show: self.show,
             table: at.filter(|&t| Some(t) != first),
-            curve,
+            plot,
             cell_types: self.look.cell_types.as_deref(),
-            // a type pair leaves one pair's links
-            type_pair: self.look.focus_label().filter(|_| together.is_none()),
+            // a type pair leaves one pair's links on the map: not on the
+            // marked pairs together, nor on a plot drawn in the map's place
+            type_pair: self
+                .look
+                .focus_label()
+                .filter(|_| together.is_none() && !replaces_map),
             estimator: self.filter.estimator,
             outcomes: None,
         })
@@ -907,6 +925,132 @@ impl LraView {
                 .tau_top
                 .is_finite()
                 .then_some(row.estimate(estimator).effect),
+        })
+    }
+
+    /// What the selected pair's doubly robust response by dose
+    /// ([`super::dose_plot`]) is fitted from: a panel for the table's own
+    /// scope, then one per link community of `communities`, each fitted as
+    /// `pinto lra --link-community` fits it (no region, the community's
+    /// links alone). Read from the table at once; [`DoseRequest::fit`]
+    /// refits the pair.
+    pub fn dose_request(
+        &self,
+        manifest: &Path,
+        scale: crate::lr_activity::ligand_effect::dose_response::DoseScale,
+        opts: &crate::lr_activity::ligand_effect::dose_response::DoseOpts,
+        show: super::dose_plot::DoseShow,
+        communities: &[i64],
+    ) -> anyhow::Result<DoseRequest> {
+        let pair = self
+            .selected_row()
+            .ok_or_else(|| anyhow::anyhow!("no lra pair selected"))?
+            .name();
+        let own = self.drawn_options();
+        let own_name = match own.link_community {
+            Some(k) => format!("link community {k}"),
+            None => "whole tissue".to_string(),
+        };
+        let mut scopes = vec![DoseScope {
+            name: own_name,
+            options: own.clone(),
+        }];
+        for &k in communities
+            .iter()
+            .filter(|&&k| Some(k) != own.link_community)
+        {
+            let mut options = own.clone();
+            options.link_community = Some(k);
+            options.region = None;
+            scopes.push(DoseScope {
+                name: format!("link community {k}"),
+                options,
+            });
+        }
+        Ok(DoseRequest {
+            manifest: manifest.to_path_buf(),
+            pair,
+            scale,
+            opts: opts.clone(),
+            show,
+            scopes,
+        })
+    }
+
+    /// What the selected pair's response by dose group against the
+    /// propensity ([`super::propensity_plot`]) is fitted from: two groups,
+    /// a panel at each of the quantiles given, else at the thresholds the
+    /// table's curve holds for it; more groups, one panel cut at the
+    /// quantiles given, else where the response differs most. Read from
+    /// the table at once; [`PropensityRequest::fit`] refits the pair.
+    pub fn propensity_request(
+        &self,
+        manifest: &Path,
+        quantiles: Option<&[f64]>,
+        groups: usize,
+        receiver_type: Option<&str>,
+        mode: crate::lr_activity::ligand_effect::propensity_curves::PropensityCurveMode,
+        opts: &crate::lr_activity::ligand_effect::propensity_curves::PropensityCurveOpts,
+    ) -> anyhow::Result<PropensityRequest> {
+        use crate::lr_activity::ligand_effect::potential_outcomes::{
+            DoseCutoffs, ThresholdAt, SEARCH_GRID,
+        };
+        let i = self
+            .selected
+            .ok_or_else(|| anyhow::anyhow!("no lra pair selected"))?;
+        let pair = self.table().rows[i].name();
+        anyhow::ensure!(groups >= 2, "{groups} dose groups: give at least two");
+        let cut = if groups > 2 {
+            PropensityCut::Groups(match quantiles {
+                Some(qs) => {
+                    anyhow::ensure!(
+                        qs.len() == groups - 1,
+                        "{groups} dose groups take {} cutoff quantiles, not {}",
+                        groups - 1,
+                        qs.len()
+                    );
+                    DoseCutoffs::Quantiles(qs.to_vec())
+                }
+                None => DoseCutoffs::Search {
+                    groups,
+                    grid: SEARCH_GRID.to_vec(),
+                },
+            })
+        } else {
+            PropensityCut::Thresholds(match quantiles {
+                Some(qs) => {
+                    for &q in qs {
+                        anyhow::ensure!(
+                            (0.0..1.0).contains(&q),
+                            "quantile {q}: give quantiles in [0, 1)"
+                        );
+                    }
+                    qs.iter().map(|&q| ThresholdAt::Quantile(q)).collect()
+                }
+                None => {
+                    let (_, points) = self.table().curve_by(i, Estimator::Outcome);
+                    let mut taus: Vec<f64> = points
+                        .iter()
+                        .map(|p| p.tau)
+                        .filter(|t| t.is_finite())
+                        .collect();
+                    taus.sort_by(f64::total_cmp);
+                    taus.dedup();
+                    match taus.is_empty() {
+                        true => vec![ThresholdAt::Own],
+                        false => taus.into_iter().map(ThresholdAt::Tau).collect(),
+                    }
+                }
+            })
+        };
+        Ok(PropensityRequest {
+            manifest: manifest.to_path_buf(),
+            pair,
+            options: self.drawn_options(),
+            cut,
+            receiver_type: receiver_type.map(String::from),
+            mode,
+            opts: opts.clone(),
         })
     }
 

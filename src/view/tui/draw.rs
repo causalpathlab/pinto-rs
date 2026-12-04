@@ -105,12 +105,10 @@ impl App<'_> {
                 scalebar::draw(&mut frame, &vp, units, self.gfx.shows_images());
             }
             let mode = render::mode(&scene, &vp, self.point);
-            if self.bars.height > 0 {
-                frame = if self.lra_chart_shows() {
-                    self.with_lra_chart(frame)
-                } else {
-                    self.with_structure(frame)
-                };
+            if self.lra_chart_drawn_below() {
+                frame = self.with_lra_chart(frame);
+            } else if self.bars.height > 0 {
+                frame = self.with_structure(frame);
             }
             self.render_time = t.elapsed();
             self.mode = mode;

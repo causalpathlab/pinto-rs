@@ -6,6 +6,9 @@ mod cell_type_strata;
 mod clusters;
 mod combining;
 mod covariates;
+mod curve_quantiles;
+#[cfg(feature = "view")]
+mod dose_response;
 mod exposure_thresholds;
 mod field_methods;
 mod interface;
@@ -20,6 +23,8 @@ mod planted_cell_type;
 mod planted_community;
 #[cfg(feature = "view")]
 mod potential_outcomes;
+#[cfg(feature = "view")]
+mod propensity_curves;
 mod propensity_influence;
 #[cfg(feature = "view")]
 mod receivers;

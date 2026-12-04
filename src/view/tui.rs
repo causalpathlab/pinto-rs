@@ -11,6 +11,7 @@
 mod actions;
 mod annotate;
 mod browse;
+mod chart_cache;
 mod deviation;
 mod draw;
 mod follow;
@@ -75,6 +76,9 @@ pub fn run(
     args: &ViewArgs,
     follow: Option<&legume_mcp::watch::Live>,
 ) -> anyhow::Result<()> {
+    // A chart fit that panics on its own thread answers why, and must not
+    // take the screen down with the screen's panic hook.
+    let _quiet = super::panics::quiet_while_caught();
     // The terminal is fresh: a repaint asked for by now is this one. It
     // is asked first, before the mouse is on, so no report lands amid its
     // answer: its background picks the theme the palette is built in.
@@ -308,8 +312,40 @@ struct App<'a> {
     lra_on: bool,
     /// The list's cursor, a position among the pairs shown.
     lra_cursor: usize,
-    /// What is under the map: the pair's curve or links by type (`c`).
+    /// What is under the map: the pair's curve, its response by propensity
+    /// or by dose, or its links by type (`c` steps through them).
     lra_below: lra::Below,
+    /// Responses by propensity fitted or fitting, each by what it is for.
+    lra_propensity_charts:
+        chart_cache::ChartFits<lra::PropensityKey, super::propensity_plot::PropensityPlot>,
+    /// Dose groups the response by propensity draws (`+` and `-`, 2 to 6).
+    lra_propensity_groups: u8,
+    /// Panels of responses by dose fitted or fitting, each by its scope.
+    lra_dose_panels: chart_cache::ChartFits<lra::DoseScopeKey, super::dose_plot::DosePanel>,
+    /// The response by dose's scale (`S`).
+    lra_dose_scale: super::args::DoseScaleShown,
+    /// Whether the response by dose has a panel per link community besides
+    /// the table's own (`a`).
+    lra_dose_communities_on: bool,
+    /// The run's link communities, read the first time they are asked for
+    /// (`a`), once for the run; none before, or when unreadable.
+    lra_dose_communities: Option<Vec<i64>>,
+    /// What the status last said of the chart fitted on demand under the
+    /// map, so it is said again only when it changes and another key's
+    /// status meanwhile is kept.
+    lra_chart_said: Option<String>,
+    /// The chart fitted on demand asked for under the map, and since when:
+    /// its fit starts once it has stayed there a moment.
+    lra_chart_asked: chart_cache::Dwell<lra::ChartAsked>,
+    /// The time the charts' dwell reads: the clock's, or a time a test
+    /// fixes.
+    lra_fixed_now: Option<std::time::Instant>,
+    /// The newest lupin round on disk when last looked at, once looked at
+    /// ([`App::check_newest_round`]): the lra charts' refits read its cell
+    /// types when the table has none of its own.
+    lra_round_seen: Option<Option<PathBuf>>,
+    /// The run's round files when last listed (`round_files`).
+    lra_round_files: Option<Vec<(PathBuf, u64, Option<std::time::SystemTime>)>>,
     /// The gene search being typed (`/` in the layer).
     lra_search: Option<legume_tui::save::Field>,
     /// A `pinto lra` started from the layer.
@@ -415,6 +451,17 @@ impl<'a> App<'a> {
             lra_on: false,
             lra_cursor: 0,
             lra_below: lra::Below::Nothing,
+            lra_propensity_charts: chart_cache::ChartFits::new(lra::CHARTS_KEPT),
+            lra_propensity_groups: super::pair_plot::PROPENSITY_GROUPS,
+            lra_dose_panels: chart_cache::ChartFits::new(lra::PANELS_KEPT),
+            lra_dose_scale: Default::default(),
+            lra_dose_communities_on: false,
+            lra_dose_communities: None,
+            lra_chart_said: None,
+            lra_chart_asked: Default::default(),
+            lra_fixed_now: None,
+            lra_round_seen: None,
+            lra_round_files: None,
             lra_search: None,
             lra_job: None,
             pair_pending: false,
@@ -446,6 +493,7 @@ impl<'a> App<'a> {
             self.poll_job(terminal)?;
             self.poll_lra();
             self.poll_layout();
+            self.poll_lra_charts();
             // a panel browser fills in as its folder is listed
             if let Some(annotate::Modal::Browse(b)) = &mut self.modal {
                 self.need_panel |= b.poll();

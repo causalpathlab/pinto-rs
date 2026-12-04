@@ -213,6 +213,7 @@ pub(super) fn with_test_tissue_inputs<R>(
                 region_jackknife: RegionJackknife::NoRefit,
                 tile_width,
                 abf_prior_scale: crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
+                curve_quantiles: Default::default(),
                 null_permutations,
                 memory_budget: None,
             },

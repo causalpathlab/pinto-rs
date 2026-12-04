@@ -7,15 +7,22 @@
 //! table opens in the layer when it is done. A run without a table is
 //! offered a full `pinto lra`.
 
+use super::super::dose_plot::{self, DosePanel, DosePlot};
 use super::super::gene::GeneMap;
+use super::super::lra::chart_fits::{DoseRequest, DoseScope, PropensityRequest};
 use super::super::lra::{
     change, lra_command, lra_table, probability_text, type_heat, Filter, LraView, PairShow,
     TableRef, TypeFocus, MOST_PAIRS,
 };
+use super::super::propensity_plot::{self, PropensityPlot};
 use super::super::render::Style;
 use super::super::{curve, Level, StillPair};
 use super::{rgb, App, Pick};
+use crate::lr_activity::ligand_effect::dose_response::DoseOpts;
 use crate::lr_activity::ligand_effect::output::{percent_short, strip_zeros, CONTROLS};
+use crate::lr_activity::ligand_effect::propensity_curves::{
+    PropensityCurveMode, PropensityCurveOpts,
+};
 use crate::run::tui::{JobQueue, JobState, QueuedJob};
 use crate::tui::style;
 use crate::util::cli::next_value;
@@ -36,14 +43,71 @@ pub const LRA_HELP: &[&str] = &[
     " T next table  X stop",
     " e map: classes, exposure, outcomes",
     " d estimate: dr, outcome, ipw",
-    " c curve, types, none under the map",
+    " c under the map: curve, types, by",
+    "   propensity, by dose, none; C back",
+    " + - dose groups (by propensity; z/Z zoom)",
+    " S scale, a link communities (by dose)",
     " y links of the next type pair",
     " v the marked pairs together, or one",
     " s save  z/Z zoom  ? all keys",
     " I or Esc leave the pairs",
 ];
 
-/// What the layer draws under the map (`c` in the layer).
+/// How the status begins while a chart fits.
+const FITTING: &str = "fitting the response";
+
+/// Responses by propensity kept fitted: stepping back to one drawn before
+/// draws it at once.
+pub(super) const CHARTS_KEPT: usize = 8;
+
+/// Panels of responses by dose kept fitted, a few pairs' worth of scopes.
+pub(super) const PANELS_KEPT: usize = 64;
+
+/// What a response by propensity was fitted for: another pair, table or
+/// number of groups is fitted again.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PropensityKey {
+    pub(super) pair: String,
+    /// The table drawn: two tables made with the same options draw at
+    /// their own thresholds.
+    pub(super) table: PathBuf,
+    pub(super) options: crate::util::metadata::LraOptions,
+    pub(super) groups: u8,
+}
+
+/// The chart fitted on demand asked for under the map: what its fit
+/// waits on before it starts.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ChartAsked {
+    Propensity(Box<PropensityKey>),
+    Dose(Vec<DoseScopeKey>),
+}
+
+/// What one panel of a response by dose was fitted for: its pair, the
+/// scale, and its scope (the options it was fitted with).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct DoseScopeKey {
+    pair: String,
+    scale: super::super::args::DoseScaleShown,
+    scope: DoseScope,
+}
+
+/// A chart fitted on demand, as far as it is: drawn, why it is not (its
+/// fit failed or stopped), or what it waits for (its fit, or another's).
+enum ChartNow<T> {
+    Drawn(T),
+    Unfit(String),
+    Fitting(String),
+}
+
+/// What the export says of a chart it does not save, and why.
+fn not_saved(why: &str) -> String {
+    format!("; the chart is not saved: {why}")
+}
+
+/// What the layer draws under the map: `c` steps from nothing through the
+/// curve, the links by type and the responses by propensity and by dose
+/// (fitted on demand, so last), then back to nothing; `C` steps back.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Below {
     #[default]
@@ -52,6 +116,12 @@ pub enum Below {
     Curve,
     /// Its links by cell type, as a heatmap.
     Types,
+    /// Its response by dose group against the propensity, fitted again on
+    /// demand; `+` and `-` its dose groups.
+    Propensity,
+    /// Its doubly robust response by dose, fitted again on demand; `S` its
+    /// scale, `a` a panel per link community.
+    Dose,
 }
 
 /// A `pinto lra` the layer started, as `pinto run` runs a fit: its
@@ -131,13 +201,33 @@ impl App<'_> {
         self.lra_on = false;
         self.lra_cursor = 0;
         self.lra_below = Below::Nothing;
+        self.forget_lra_charts();
+        // another run: its link communities are its own
+        self.lra_dose_communities = None;
+        self.lra_dose_communities_on = false;
         self.lra_search = None;
         self.pair_pending = false;
     }
 
+    /// What the charts fitted on demand kept goes, a failure too: the
+    /// tables or cell types they were fitted from may have changed. A fit
+    /// in flight runs on, its answers dropped. The run's link communities,
+    /// read once for the run, stay.
+    pub(super) fn forget_lra_charts(&mut self) {
+        self.lra_propensity_charts.forget();
+        self.lra_dose_panels.forget();
+        self.lra_chart_said = None;
+        self.lra_chart_asked.clear();
+    }
+
+    /// `I` or Esc: the layer closed, what its charts kept and the fit
+    /// running kept for when it opens again (nothing they were fitted
+    /// from changed).
     fn leave_lra(&mut self) {
         self.lra_on = false;
         self.lra_search = None;
+        // said again when the layer opens over the chart
+        self.lra_chart_said = None;
         self.need_map = true;
         self.status = "pairs left: I opens them again".into();
     }
@@ -226,28 +316,128 @@ impl App<'_> {
                 }
                 self.need_map = true;
             }
-            KeyCode::Char('c') => {
-                self.lra_below = match self.lra_below {
-                    Below::Nothing => Below::Curve,
-                    Below::Curve => Below::Types,
-                    Below::Types => Below::Nothing,
-                };
-                self.status = match self.lra_below {
-                    Below::Curve => "threshold-response curve under the map: c for types".into(),
-                    Below::Types if self.lra_chart_shows() => {
-                        "links by cell type under the map, receiver (rows) by sender: c hides it"
-                            .into()
-                    }
-                    Below::Types => format!("{}; c hides it", super::super::lra::NO_CELL_TYPES),
-                    Below::Nothing => String::new(),
-                };
+            KeyCode::Char(c @ ('c' | 'C'))
+                if c == 'c' || (self.chart_keys_free() && self.lra_chart_drawn_below()) =>
+            {
+                // one key for what is under the map: the drawn charts first,
+                // then the two fitted on demand; C steps back while a chart
+                // is drawn under the map (else it is the viewer's own C)
+                const ORDER: [Below; 5] = [
+                    Below::Nothing,
+                    Below::Curve,
+                    Below::Types,
+                    Below::Propensity,
+                    Below::Dose,
+                ];
+                let at = ORDER.iter().position(|&b| b == self.lra_below).unwrap_or(0);
+                let step = if c == 'c' { 1 } else { ORDER.len() - 1 };
+                self.lra_below = ORDER[(at + step) % ORDER.len()];
+                self.status = self.below_status();
                 self.need_map = true;
             }
+            KeyCode::Char(c @ ('+' | '=' | '-' | '_')) if self.chart_keys(Below::Propensity) => {
+                // dose groups, 2 to 6 as --propensity-groups takes
+                let g = self.lra_propensity_groups;
+                self.lra_propensity_groups = if matches!(c, '-' | '_') {
+                    g.max(3) - 1
+                } else {
+                    (g + 1).min(6)
+                };
+                self.status = self.below_status();
+                self.need_map = true;
+            }
+            KeyCode::Char('S') if self.chart_keys(Below::Dose) => {
+                self.lra_dose_scale = next_value(&self.lra_dose_scale);
+                self.status = self.below_status();
+                self.need_map = true;
+            }
+            KeyCode::Char('a') if self.chart_keys(Below::Dose) => self.toggle_dose_communities(),
             KeyCode::Char('y') => self.next_type_pair(),
             KeyCode::Char('v') => self.toggle_together(),
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// `a` by dose: a panel per link community the run records besides the
+    /// table's own; again, the table's alone. It turns on what is not drawn
+    /// (as the status shows it) and off what is; the communities are read
+    /// the first time they are asked for, once for the run.
+    fn toggle_dose_communities(&mut self) {
+        self.lra_dose_communities_on = !self.dose_communities_drawn();
+        if self.lra_dose_communities_on && self.lra_dose_communities.is_none() {
+            let read = super::super::still::link_communities(Some("all"), &self.base.run.manifest);
+            match communities_to_draw(read) {
+                Ok(communities) => self.lra_dose_communities = Some(communities),
+                Err(why) => {
+                    // none to draw: `a` stays off
+                    self.lra_dose_communities_on = false;
+                    self.status = format!("no link communities to draw: {why}");
+                    return;
+                }
+            }
+        }
+        self.status = self.below_status();
+        self.need_map = true;
+    }
+
+    /// Whether the response by dose draws a panel per link community: asked
+    /// for (`a`), and the run has some to draw.
+    fn dose_communities_drawn(&self) -> bool {
+        self.lra_dose_communities_on && self.lra_dose_communities.is_some()
+    }
+
+    /// What the status says of what is under the map, and the keys it
+    /// takes.
+    pub(super) fn below_status(&self) -> String {
+        match self.lra_below {
+            Below::Curve => {
+                "threshold-response curve under the map: c for links by cell type, C back".into()
+            }
+            Below::Types if self.lra_chart_shows() => {
+                "links by cell type under the map, receiver (rows) by sender: c for the \
+                 response by propensity, C back"
+                    .into()
+            }
+            Below::Types => format!(
+                "{}; c for the response by propensity, C back",
+                super::super::lra::NO_CELL_TYPES
+            ),
+            Below::Propensity => format!(
+                "response by propensity in {} dose groups, the pair fitted again at each \
+                 threshold: + - dose groups (z/Z zoom the map), c for the response by \
+                 dose, C back",
+                self.lra_propensity_groups
+            ),
+            Below::Dose => format!(
+                "response by dose on a {} scale{}, the pair fitted again: S scale, a {}, c \
+                 hides it, C back",
+                super::super::value_name(&self.lra_dose_scale),
+                if self.dose_communities_drawn() {
+                    " in every link community"
+                } else {
+                    ""
+                },
+                if self.dose_communities_drawn() {
+                    "the table's scope alone"
+                } else {
+                    "every link community"
+                },
+            ),
+            Below::Nothing => String::new(),
+        }
+    }
+
+    /// Whether a chart's own keys are its: `chart` is under the map and
+    /// they shadow no other's ([`App::chart_keys_free`]).
+    fn chart_keys(&self, chart: Below) -> bool {
+        self.lra_below == chart && self.chart_keys_free() && self.lra_chart_drawn_below()
+    }
+
+    /// Whether the keys of the chart under the map shadow none of the
+    /// batch grid's, a relabel's or the heatmap's.
+    fn chart_keys_free(&self) -> bool {
+        !self.grid_shows() && self.relabel.is_none() && self.view == super::plots::View::Map
     }
 
     /// The layer on `tables`, its cell types `--lra-cell-types`' when given.
@@ -501,8 +691,9 @@ impl App<'_> {
         v.map_drawn(self.base, self.edges, self.point, self.look)
     }
 
-    /// Whether a chart of the selected pair is under the map: its curve, or
-    /// its links by cell type.
+    /// Whether a chart of the selected pair is under the map: its curve,
+    /// its responses by propensity or by dose, or its links by cell type
+    /// (once drawn with cell types to show).
     pub(super) fn lra_chart_shows(&self) -> bool {
         let Some(v) = self
             .lra
@@ -513,7 +704,7 @@ impl App<'_> {
         };
         match self.lra_below {
             Below::Nothing => false,
-            Below::Curve => true,
+            Below::Curve | Below::Propensity | Below::Dose => true,
             // only once the pair is drawn with cell types to show
             Below::Types => v.shown_types().is_ok(),
         }
@@ -523,24 +714,404 @@ impl App<'_> {
     pub(super) fn lra_chart_suffix(&self) -> &'static str {
         match self.lra_below {
             Below::Types => "types",
+            Below::Propensity => "propensity",
+            Below::Dose => "dose",
             _ => "curve",
         }
     }
 
-    /// `map` with the selected pair's chart under it, as one frame.
+    /// The selected pair's response by propensity as far as it is fitted:
+    /// asked for the first time for this pair, table and number of groups,
+    /// it fits off the screen's thread once it has stayed under the map a
+    /// moment and no other chart fits.
+    fn propensity_chart(&mut self) -> Option<ChartNow<&PropensityPlot>> {
+        // a chart kept is drawn only as fitted on the newest round
+        self.check_newest_round();
+        let key = self.propensity_key()?;
+        if self.lra_propensity_charts.get(&key).is_none() {
+            let what = format!("the response by propensity of {}", key.pair);
+            let fitting = format!(
+                "{FITTING} by propensity of {} in {} dose groups ...",
+                key.pair, key.groups
+            );
+            let missing = self
+                .lra_propensity_charts
+                .missing(std::slice::from_ref(&key));
+            if missing.is_empty() {
+                return Some(ChartNow::Fitting(fitting));
+            }
+            if let Some(waits) =
+                self.chart_waits(ChartAsked::Propensity(Box::new(key.clone())), &what)
+            {
+                return Some(ChartNow::Fitting(waits));
+            }
+            let request = match self.propensity_request(key.groups)? {
+                Ok(r) => r,
+                Err(e) => return Some(ChartNow::Unfit(e)),
+            };
+            self.lra_propensity_charts.start(missing, &what, move || {
+                vec![request.fit().map_err(|e| format!("{e:#}"))]
+            });
+            return Some(ChartNow::Fitting(fitting));
+        }
+        Some(match self.lra_propensity_charts.get(&key)? {
+            Ok(plot) => ChartNow::Drawn(plot),
+            Err(e) => ChartNow::Unfit(e.clone()),
+        })
+    }
+
+    /// Why the chart `asked` for, `what` it is, does not start fitting
+    /// now: it has not stayed under the map long enough, or another chart
+    /// fits (one at a time, of either kind); `None` when it may start.
+    fn chart_waits(&mut self, asked: ChartAsked, what: &str) -> Option<String> {
+        let now = self.chart_now();
+        if !self.lra_chart_asked.due(asked, now) {
+            return Some(format!("{what}: fitting once it stays shown ..."));
+        }
+        if let Some(running) = self
+            .lra_propensity_charts
+            .fitting()
+            .or(self.lra_dose_panels.fitting())
+        {
+            return Some(format!("{what} waits for the fit of {running} ..."));
+        }
+        // a job from before the tables changed runs to its end
+        (self.lra_propensity_charts.busy() || self.lra_dose_panels.busy())
+            .then(|| format!("{what} waits for an earlier fit to end ..."))
+    }
+
+    /// The charts kept let go when the newest lupin round on disk is not
+    /// the one last seen: a refit reads that round's cell types when the
+    /// table has none of its own, whoever wrote it (lupin here, an agent,
+    /// anyone). The first look only notes it; the rounds the viewer steps
+    /// through are not this one's to change.
+    pub(super) fn check_newest_round(&mut self) {
+        // the rounds are read only when their files changed: a cheap
+        // listing, exact whatever the file system's time resolution
+        let manifest = &self.base.run.manifest;
+        let files = crate::util::lupin_rounds::round_files(manifest);
+        if self.lra_round_seen.is_some() && self.lra_round_files.as_ref() == Some(&files) {
+            return;
+        }
+        self.lra_round_files = Some(files);
+        let newest = crate::lr_activity::input::newest_round(manifest);
+        let changed = self
+            .lra_round_seen
+            .as_ref()
+            .is_some_and(|seen| match (seen, &newest) {
+                (Some(a), Some(b)) => !super::super::lupin::same_file(a, b),
+                (a, b) => a.is_some() != b.is_some(),
+            });
+        self.lra_round_seen = Some(newest);
+        if changed {
+            self.forget_lra_charts();
+            self.need_map = true;
+        }
+    }
+
+    /// The time the charts' dwell reads.
+    fn chart_now(&self) -> std::time::Instant {
+        self.lra_fixed_now.unwrap_or_else(std::time::Instant::now)
+    }
+
+    /// The selected pair's response by propensity in `groups` dose groups,
+    /// as the screen asks it; why it cannot be.
+    fn propensity_request(&self, groups: u8) -> Option<Result<PropensityRequest, String>> {
+        let v = self.lra.as_ref()?;
+        let opts = PropensityCurveOpts {
+            seed: v.seed(),
+            ..Default::default()
+        };
+        Some(
+            v.propensity_request(
+                &self.base.run.manifest,
+                None,
+                usize::from(groups),
+                None,
+                PropensityCurveMode::Aipw,
+                &opts,
+            )
+            .map_err(|e| format!("{e:#}")),
+        )
+    }
+
+    /// What the selected pair's response by propensity is fitted for now.
+    pub(super) fn propensity_key(&self) -> Option<PropensityKey> {
+        let v = self.lra.as_ref()?;
+        Some(PropensityKey {
+            pair: v.selected_row()?.name(),
+            table: v.tables[v.at].path.clone(),
+            options: v.drawn_options(),
+            groups: self.lra_propensity_groups,
+        })
+    }
+
+    /// The selected pair's response by dose as far as it is fitted: its
+    /// panels kept by scope, and the scopes it lacks fitted together off
+    /// the screen's thread once it has stayed under the map a moment and
+    /// no other chart fits, so another scale or set of link communities
+    /// fits only the panels it lacks: drawn, or what it waits for (a
+    /// panel's failure is drawn in its panel).
+    fn dose_chart(&mut self) -> Option<ChartNow<DosePlot>> {
+        // a chart kept is drawn only as fitted on the newest round
+        self.check_newest_round();
+        let request = self.dose_request()?;
+        let keys = self.dose_keys(&request);
+        let panels: Vec<Option<DosePanel>> = keys
+            .iter()
+            .map(|k| {
+                self.lra_dose_panels.get(k).map(|answer| match answer {
+                    Ok(panel) => panel.clone(),
+                    Err(why) => DosePanel {
+                        scope: k.scope.name.clone(),
+                        curve: Err(why.clone()),
+                    },
+                })
+            })
+            .collect();
+        let (fitted, all) = (panels.iter().flatten().count(), panels.len());
+        if fitted == all {
+            return Some(ChartNow::Drawn(
+                request.plot(panels.into_iter().flatten().collect()),
+            ));
+        }
+        let fitting = format!(
+            "{FITTING} by dose of {}: {fitted} of {all} panels fitted ...",
+            request.pair
+        );
+        let missing = self.lra_dose_panels.missing(&keys);
+        if missing.is_empty() {
+            return Some(ChartNow::Fitting(fitting));
+        }
+        let what = format!("the response by dose of {}", request.pair);
+        if let Some(waits) = self.chart_waits(ChartAsked::Dose(keys), &what) {
+            return Some(ChartNow::Fitting(waits));
+        }
+        // the request fits only the scopes missing, in their order
+        let mut batch = request;
+        batch
+            .scopes
+            .retain(|scope| missing.iter().any(|k| k.scope == *scope));
+        self.lra_dose_panels.start(missing, &what, move || {
+            batch.fit().panels.into_iter().map(Ok).collect()
+        });
+        Some(ChartNow::Fitting(fitting))
+    }
+
+    /// The selected pair's response by dose as asked now: its scale and
+    /// the link communities `a` read; none with no pair selected.
+    fn dose_request(&self) -> Option<DoseRequest> {
+        let v = self.lra.as_ref()?;
+        v.selected_row()?;
+        let opts = DoseOpts {
+            seed: v.seed(),
+            ..Default::default()
+        };
+        let communities = match self.dose_communities_drawn() {
+            true => self.lra_dose_communities.as_deref().unwrap_or_default(),
+            false => &[],
+        };
+        v.dose_request(
+            &self.base.run.manifest,
+            self.lra_dose_scale.scale(),
+            &opts,
+            Default::default(),
+            communities,
+        )
+        .ok()
+    }
+
+    /// The keys of `request`'s panels, one per scope in order.
+    fn dose_keys(&self, request: &DoseRequest) -> Vec<DoseScopeKey> {
+        request
+            .scopes
+            .iter()
+            .map(|scope| DoseScopeKey {
+                pair: request.pair.clone(),
+                scale: self.lra_dose_scale,
+                scope: scope.clone(),
+            })
+            .collect()
+    }
+
+    /// Keep the charts fitted since the last frame, let go of the least
+    /// used past what is kept (never the chart on screen's), and draw the
+    /// chart under the map again: drawn, or the next fit it lacks started.
+    pub(super) fn poll_lra_charts(&mut self) {
+        let charted = self.lra_on && matches!(self.lra_below, Below::Propensity | Below::Dose);
+        let now = self.chart_now();
+        // a round written while nothing is drawn is seen too
+        if charted {
+            self.check_newest_round();
+        }
+        // the dwell is kept only for the chart the screen still asks for,
+        // and that chart, once it has stayed its moment, is drawn again,
+        // which starts its fit, though no key is pressed
+        if self.lra_chart_asked.is_set() {
+            let asked = self.chart_asked_now();
+            self.lra_chart_asked.keep_only(asked.as_ref());
+        }
+        if self.lra_chart_asked.ended_unseen(now) {
+            self.need_map = true;
+        }
+        // what came is kept; past the cap, the least used go, never the
+        // chart under the map's
+        let mut came = false;
+        if self.lra_propensity_charts.poll() {
+            let on_screen: Vec<PropensityKey> = match charted && self.lra_below == Below::Propensity
+            {
+                true => self.propensity_key().into_iter().collect(),
+                false => Vec::new(),
+            };
+            self.lra_propensity_charts.let_go_past_cap(&on_screen);
+            came = true;
+        }
+        if self.lra_dose_panels.poll() {
+            let on_screen = match self.dose_request() {
+                Some(r) if charted && self.lra_below == Below::Dose => self.dose_keys(&r),
+                _ => Vec::new(),
+            };
+            self.lra_dose_panels.let_go_past_cap(&on_screen);
+            came = true;
+        }
+        if came && charted {
+            self.need_map = true;
+        }
+    }
+
+    /// The chart fitted on demand that the screen asks for now: drawn
+    /// under the map, with keys not yet kept or fitting; none otherwise.
+    fn chart_asked_now(&self) -> Option<ChartAsked> {
+        if !self.lra_chart_drawn_below() {
+            return None;
+        }
+        match self.lra_below {
+            Below::Propensity => {
+                let key = self.propensity_key()?;
+                let missing = self
+                    .lra_propensity_charts
+                    .missing(std::slice::from_ref(&key));
+                (!missing.is_empty()).then(|| ChartAsked::Propensity(Box::new(key)))
+            }
+            Below::Dose => {
+                let keys = self.dose_keys(&self.dose_request()?);
+                let missing = self.lra_dose_panels.missing(&keys);
+                (!missing.is_empty()).then_some(ChartAsked::Dose(keys))
+            }
+            _ => None,
+        }
+    }
+
+    /// The chart fitted on demand under the map as `pinto view` draws it,
+    /// with the settings on screen; `None` under any other.
+    fn chart_plot(&self) -> Option<super::super::pair_plot::PairPlot> {
+        use super::super::pair_plot::{DoseSettings, PairPlot, PropensitySettings};
+        match self.lra_below {
+            Below::Propensity => Some(PairPlot::Propensity(PropensitySettings {
+                groups: self.lra_propensity_groups,
+                ..Default::default()
+            })),
+            Below::Dose => Some(PairPlot::Dose(DoseSettings {
+                scale: self.lra_dose_scale,
+                communities: self.dose_communities_drawn().then(|| "all".into()),
+                ..Default::default()
+            })),
+            _ => None,
+        }
+    }
+
+    /// The `pinto view` command that draws the chart under the map, its
+    /// pair, table, cell types and settings as on screen, to a PNG.
+    fn chart_command(&self) -> Option<String> {
+        let pair = self.lra.as_ref()?.still_pair(self.chart_plot()?)?;
+        let mut argv = vec!["view".to_string(), self.base.run.prefix.to_string()];
+        for (name, value) in pair.flags() {
+            argv.push(value.map_or_else(|| name.into(), |v| crate::tui::flag_value(name, v)));
+        }
+        argv.push(crate::tui::flag_value("--png", "chart.png"));
+        Some(crate::tui::pinto_line(&argv))
+    }
+
+    /// Why the next map drawn has no chart of the layer under it: another
+    /// view, an error over it, the batch grid, no room below it, or no
+    /// chart shown; `None` when it has one. The redraw draws the chart
+    /// exactly when this is `None`.
+    fn why_no_chart_below(&self) -> Option<&'static str> {
+        if self.view != super::plots::View::Map {
+            Some("another view is shown")
+        } else if self.error.is_some() {
+            Some("an error is over the map")
+        } else if self.grid_shows() {
+            Some("the batch grid is shown")
+        } else if self.bars.height == 0 {
+            Some("no room under the map; make the terminal taller")
+        } else if !self.lra_chart_shows() {
+            Some("no pair is selected, or the pairs are closed")
+        } else {
+            None
+        }
+    }
+
+    /// Whether the next map drawn has the layer's chart under it
+    /// ([`App::why_no_chart_below`]).
+    pub(super) fn lra_chart_drawn_below(&self) -> bool {
+        self.why_no_chart_below().is_none()
+    }
+
+    /// The status of the chart fitted on demand under the map, said when it
+    /// differs from what was last said of it: another key's status said
+    /// meanwhile stays, and coming back to a chart says it again.
+    fn say_chart_status(&mut self, text: Option<String>) {
+        if text != self.lra_chart_said {
+            if let Some(text) = &text {
+                self.status = text.clone();
+            }
+            self.lra_chart_said = text;
+        }
+    }
+
+    /// `map` with the selected pair's chart under it, as one frame; a chart
+    /// still fitting, or whose fit failed, leaves the map alone and says so.
     pub(super) fn with_lra_chart(&mut self, map: super::Frame) -> super::Frame {
         let room = (map.w, self.room_below(&map));
         let (theme, px) = (self.base.theme(), self.px_per_cell.1);
-        let Some(v) = self.lra.as_ref() else {
-            return map;
+        // the chart's own status line, said once it is drawn
+        let drawn = self.below_status();
+        let (below, status) = match self.lra_below {
+            Below::Dose => match self.dose_chart() {
+                Some(ChartNow::Drawn(plot)) => {
+                    (Some(dose_plot::render(&plot, room, theme, px)), Some(drawn))
+                }
+                Some(ChartNow::Unfit(e)) => (None, Some(format!("response by dose: {e}"))),
+                Some(ChartNow::Fitting(what)) => (None, Some(what)),
+                None => (None, None),
+            },
+            Below::Propensity => match self.propensity_chart() {
+                Some(ChartNow::Drawn(plot)) => (
+                    Some(propensity_plot::render(plot, room, theme, px)),
+                    Some(drawn),
+                ),
+                Some(ChartNow::Unfit(e)) => (None, Some(format!("response by propensity: {e}"))),
+                Some(ChartNow::Fitting(what)) => (None, Some(what)),
+                None => (None, None),
+            },
+            Below::Curve => (
+                self.lra
+                    .as_ref()
+                    .and_then(LraView::curve)
+                    .map(|c| curve::render(&c, room, theme, px)),
+                None,
+            ),
+            Below::Types => (
+                self.lra
+                    .as_ref()
+                    .and_then(LraView::shown)
+                    .and_then(|on| type_heat::render(on, room, px, theme)),
+                None,
+            ),
+            Below::Nothing => (None, None),
         };
-        let below = match self.lra_below {
-            Below::Curve => v.curve().map(|c| curve::render(&c, room, theme, px)),
-            Below::Types => v
-                .shown()
-                .and_then(|on| type_heat::render(on, room, px, theme)),
-            Below::Nothing => None,
-        };
+        self.say_chart_status(status);
         match below {
             Some(below) => super::plots::stack_below(map, &below),
             None => map,
@@ -548,24 +1119,65 @@ impl App<'_> {
     }
 
     /// The chart under the map, saved beside the map's export (`s`): a PNG
-    /// of [`curve::STILL_WIDTH`] times the export scale, whatever room the
-    /// screen gives it, and a PDF figure.
+    /// at its still's width times the export scale, whatever room the
+    /// screen gives it, and a PDF figure; a chart still fitting, or whose
+    /// fit failed, is not saved, and the answer says so.
     pub(super) fn export_lra_chart(&mut self, stem: &str) -> anyhow::Result<String> {
-        let w = curve::STILL_WIDTH * self.args.export_scale.max(1);
+        let scale = self.args.export_scale.max(1);
         let theme = self.base.theme();
-        let Some(v) = self.lra.as_ref() else {
-            return Ok(String::new());
-        };
+        // a chart fitted on demand is saved as drawn (fitted on the newest
+        // round, as its chart function checks); one not on screen is neither
+        // fitted nor asked for here
+        if matches!(self.lra_below, Below::Dose | Below::Propensity) {
+            if let Some(why) = self.why_no_chart_below() {
+                let command = self.chart_command().unwrap_or_default();
+                return Ok(not_saved(&format!(
+                    "it is not on screen ({why}); draw it with {command}"
+                )));
+            }
+        }
         let chart = match self.lra_below {
-            Below::Curve => v.curve().map(|c| {
-                let frame = curve::still(&c, (w, curve::still_height(w)), theme);
+            Below::Dose => match self.dose_chart() {
+                Some(ChartNow::Drawn(plot)) => {
+                    let w = dose_plot::STILL_WIDTH * scale;
+                    let h = dose_plot::still_height(w, plot.panels.len());
+                    Some((
+                        dose_plot::still(&plot, (w, h), theme),
+                        dose_plot::page(&plot, theme),
+                        format!("response by dose · {}", plot.title),
+                    ))
+                }
+                Some(ChartNow::Fitting(what)) => {
+                    return Ok(not_saved(&format!("{what} (s again once it is drawn)")))
+                }
+                Some(ChartNow::Unfit(why)) => return Ok(not_saved(&why)),
+                None => None,
+            },
+            Below::Propensity => match self.propensity_chart() {
+                Some(ChartNow::Drawn(plot)) => {
+                    let w = propensity_plot::STILL_WIDTH * scale;
+                    Some((
+                        propensity_plot::still(plot, (w, propensity_plot::still_height(w)), theme),
+                        propensity_plot::page(plot, theme),
+                        format!("response by propensity · {}", plot.title),
+                    ))
+                }
+                Some(ChartNow::Fitting(what)) => {
+                    return Ok(not_saved(&format!("{what} (s again once it is drawn)")))
+                }
+                Some(ChartNow::Unfit(why)) => return Ok(not_saved(&why)),
+                None => None,
+            },
+            Below::Curve => self.lra.as_ref().and_then(LraView::curve).map(|c| {
+                let w = curve::STILL_WIDTH * scale;
                 (
-                    frame,
+                    curve::still(&c, (w, curve::still_height(w)), theme),
                     curve::page(&c, theme),
                     format!("curve · {}", c.title),
                 )
             }),
-            Below::Types => v.shown().and_then(|on| {
+            Below::Types => self.lra.as_ref().and_then(LraView::shown).and_then(|on| {
+                let w = curve::STILL_WIDTH * scale;
                 let label = format!("links by cell type · {}:{}", on.ligand, on.receptor);
                 Some((
                     type_heat::still(on, w, theme)?,
@@ -592,13 +1204,13 @@ impl App<'_> {
     }
 
     /// The pair the map draws, as the export's redraw command names it.
-    pub(super) fn still_pair(&self, curve: bool) -> Option<StillPair<'_>> {
+    pub(super) fn still_pair(&self) -> Option<StillPair<'_>> {
         let v = self.lra.as_ref().filter(|_| self.lra_on)?;
         // the selected pair is drawn when the map draws it alone
-        if !(v.together && !curve) {
+        if !v.together {
             v.shown()?;
         }
-        v.still_pair(curve)
+        v.still_pair(super::super::pair_plot::PairPlot::Map)
     }
 
     // * Running lra
@@ -726,6 +1338,8 @@ impl App<'_> {
             Some(v) => v.load_path(r),
             None => self.new_lra_view(vec![r]).map(|v| self.lra = v),
         };
+        // the charts were fitted from what the run held before
+        self.forget_lra_charts();
         match loaded {
             Ok(()) => {
                 self.lra_on = true;
@@ -736,5 +1350,15 @@ impl App<'_> {
             Err(e) => self.fail(format!("{e:#}")),
         }
         self.need_map = true;
+    }
+}
+
+/// The link communities a response by dose draws a panel for, from the
+/// run's list as read: none read, or none recorded, is why there are none.
+pub(super) fn communities_to_draw(read: anyhow::Result<Vec<i64>>) -> Result<Vec<i64>, String> {
+    match read {
+        Ok(communities) if !communities.is_empty() => Ok(communities),
+        Ok(_) => Err("the run records none".into()),
+        Err(e) => Err(format!("{e:#}")),
     }
 }

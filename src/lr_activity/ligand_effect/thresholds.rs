@@ -109,7 +109,13 @@ pub fn thresholds(
         return Vec::new();
     }
     let arm = arm_receivers(rows, levels);
-    curve_taus(&ex.dose, ex.tau, &arm, opts.min_arm)
+    curve_taus(
+        &ex.dose,
+        ex.tau,
+        &arm,
+        opts.min_arm,
+        opts.curve_quantiles.as_slice(),
+    )
 }
 
 /// Every estimand of a pair over its own threshold and `taus`: the fits at

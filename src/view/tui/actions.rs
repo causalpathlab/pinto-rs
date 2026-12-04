@@ -358,7 +358,7 @@ impl App<'_> {
                 .filter(|_| round_drawn)
                 .map(|r| (&*r.path, self.show)),
             gene: self.gene.as_ref(),
-            pair: self.still_pair(false),
+            pair: self.still_pair(),
             vp: *vp,
             window,
         };

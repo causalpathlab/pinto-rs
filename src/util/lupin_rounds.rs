@@ -49,6 +49,29 @@ pub fn latest_rounds(manifest: &Path) -> Vec<PathBuf> {
     tips
 }
 
+/// When `p` was last modified, if known.
+/// Every `*.lupin.json` beside the run at `manifest`, with its size and
+/// modification time, by path: a cheap listing (no round is read) that
+/// changes whenever a round is written, moved in or rewritten.
+#[cfg(feature = "view")]
+pub fn round_files(manifest: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
+    let Some(dir) = manifest.parent().map(dir_or_cwd) else {
+        return Vec::new();
+    };
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".lupin.json"))
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            Some((e.path(), meta.len(), meta.modified().ok()))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
 fn modified(p: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }

@@ -571,7 +571,9 @@ each on the tissue (see `view`, `I`).
 A pair has an estimate only if its
 receptor-competent receivers fill both arms at the middle competence threshold.
 The threshold on neighbouring ligand is not chosen: each pair is estimated at
-any detected ligand and at the quartiles of its positive doses (both read on
+any detected ligand and at the quartiles of its positive doses (other
+quantiles with `--curve-quantiles`, e.g. `0.1,0.25,0.5,0.75,0.9`; the
+default writes the tables it always wrote; both read on
 the receptor-competent receivers the arms count; when any detected ligand
 leaves an arm thin, the pair's own threshold, `exposure_threshold`, is
 their median dose), and those
@@ -1233,6 +1235,10 @@ pinto view out --pdf effect.pdf --pair L1:R3 --pair-show effect \
 pinto view out --png ite.png --pair L1:R3 --pair-show individual-smoothed
                                      # each responder's individual effect
 pinto view out --png curve.png --pdf curve.pdf --pair L1:R3 --curve
+pinto view out --pdf prop.pdf --pair L1:R3 --plot propensity \
+  --propensity-tsv prop.tsv          # response by dose group against propensity
+pinto view out --pdf dose.pdf --pair L1:R3 --plot dose --dose-communities all \
+  --dose-tsv dose.tsv                # doubly robust response by dose, per community
 pinto view out --png k3.png --pair L1:R3 --edges --bbox 8200,6800,8800,7250 \
   --lra-table out.lra.link-community-3.parquet   # through community 3's links
 pinto view out --png k3.png --pair L1:R3 --edges --type-pair 'B cell > T cell'
@@ -1296,6 +1302,43 @@ fitted and the map keeps the pair's classes. In the viewer `e` steps the
 map through classes, exposure and the outcome layers, and `d` the estimate
 the list sorts by and the layers read; over MCP, `view_lra` takes `show`
 and `estimate`, and `view_export` writes the table (`outcomes`).
+
+`--plot` draws a pair as a chart in place of the map: `curve` (the
+threshold-response curve, also `--curve`), `propensity` or `dose`. Each
+refits the pair as lra fits it, so nothing of it is stored with the run,
+and each setting below goes only with its own plot (another is refused).
+
+- `--plot propensity`: each dose group's response smoothed against the
+  receivers' propensity of exposure, with a pointwise 95% band from a
+  bootstrap over tiles, and the outcome model's own curves dashed
+  (`--propensity-curves aipw`, the default, smooths the doubly robust
+  potential outcomes; `observed`, the group's own responses). Two groups
+  (`--propensity-groups`, 2 to 6) give a panel per exposure threshold, at
+  the table's thresholds or `--propensity-cutoffs` (quantiles of the
+  positive exposures); more give one panel, cut at the cutoffs given or
+  where the response differs most. `--propensity-receiver-type` keeps one
+  cell type's receivers; `--propensity-tsv` writes the curves.
+- `--plot dose`: the mean response had every receiver been given each
+  dose, doubly robust (Kennedy, Ma, McHugh and Small 2017): lra's outcome
+  model with a spline in dose, and the chance of any dose and the dose's
+  density given the receiver, both refit on lra's summaries of it (its
+  prediction with no dose, lra's propensity, competence, cell type), all
+  cross-fitted on lra's folds. The pseudo-outcomes are smoothed along the
+  dose (`--dose-scale log`, the default, `sqrt` or `raw`) with a
+  bandwidth chosen by leave-one-tile-out risk and a pointwise 95% band
+  from a bootstrap over tiles; weights are capped at 20 and the panel
+  says how many were. No dose is its own point at 0; equal-count dose bins
+  (`--dose-bins`, 20) are drawn with their standard errors, the unadjusted
+  curve dashed and ticks at the doses (their marginal density); the last
+  two go with `--dose-hide-unadjusted` and `--dose-hide-density`. A scope
+  with fewer than `--dose-min-dosed` (200) dosed receivers draws no curve
+  and says why. `--dose-communities all` (or a list) adds a panel per
+  link community, each fitted as `pinto lra --link-community` fits it;
+  `--dose-tsv` writes the curves, points and bins.
+
+`--bandwidth` fixes either plot's smoother instead of choosing it. Over
+MCP, `view_export` takes the same settings (`plot`, `propensity_groups`,
+`dose_scale`, `dose_communities`, and so on).
 
 With edges on (`--edges`, or the edge key in the viewer), a pair's map
 zoomed in far enough shows its links too: those its exposure is summed over
@@ -1414,12 +1457,16 @@ cells of their identity bin, the share with the receptor detected reaches
 the middle competence threshold, 10%; the identity bin is an expression bin
 that leaves out the signalling and program genes, not a cell type, so a
 receiver's own receptor count counts only through that share). `e`
-draws the exposure itself instead; `c` puts the pair's threshold–response
-curve (the effect at each exposure threshold by the estimate the list shows,
-outcome regression or doubly robust, pointwise 95% whiskers, the doubly
+draws the exposure itself instead; `c` steps what is under the map
+through the threshold-response curve, the links by cell type, the
+response by propensity and the response by dose, then nothing (`C` steps
+back; by propensity `+` and `-` change the dose groups, by dose `S` the
+scale and `a` adds a panel per link community; the last two refit the pair
+when drawn). The curve shows the effect at each exposure threshold by the
+estimate the list shows (outcome regression or doubly robust, pointwise 95% whiskers, the doubly
 robust one's simultaneous 95% band; the table's effect, averaged over
 thresholds, dashed across it, and the threshold that average weighs most
-ringed) under the map. It reads `{out}.lra.thresholds.parquet`: one row per
+ringed). It reads `{out}.lra.thresholds.parquet`: one row per
 pair and threshold, `tau` and `quantile`, the outcome regression's
 `effect_outcome` with `_se`, `_df`, `_p`, `_lo` and `_hi` (SE and df its
 delete-one-tile jackknife's), the doubly robust `effect_dr` with the same

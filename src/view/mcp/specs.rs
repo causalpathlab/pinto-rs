@@ -142,7 +142,8 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             "view_export",
             "Write the current view as a PNG and/or a one-page PDF figure (title, scale \
              bar, legend, focused groups' markers); with curve, the selected lra pair's \
-             threshold-response curve instead. Refuses to replace a file unless overwrite.",
+             threshold-response curve instead, and with plot a plot of it. Refuses to replace \
+             a file unless overwrite.",
             json!({
                 "type": "object",
                 "properties": {
@@ -150,7 +151,21 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     "pdf": {"type": "string", "description": "PDF path, ending .pdf"},
                     "width": {"type": "integer", "minimum": 1, "maximum": MAX_SIDE, "description": "Image width in pixels [default: 2400]"},
                     "overwrite": {"type": "boolean", "description": "Replace files that exist"},
-                    "curve": {"type": "boolean", "description": "Write the selected lra pair's threshold-response curve (view_lra pair) instead of the map"},
+                    "curve": {"type": "boolean", "description": "Write the selected lra pair's threshold-response curve (view_lra pair) instead of the map; as plot curve"},
+                    "plot": {"type": "string", "enum": ["curve", "propensity", "dose"], "description": "Write a plot of the selected lra pair (view_lra pair) instead of the map. curve: its threshold-response curve (as curve: true). propensity: each dose group's response against the receivers' propensity of exposure, one panel per exposure threshold, each group's curve smoothed (local linear) with a pointwise 95% tile-bootstrap band, the outcome model's curves dashed; the pair is fitted again at each threshold. dose: its doubly robust response by dose (Kennedy et al. 2017), the outcome model and the dose's density cross-fitted on lra's design and tiles, a pointwise 95% tile-bootstrap band, dose-bin means as points and the mean with no dose as its own point; the pair is fitted again for each panel. Each plot's settings are prefixed by its name and refused without it"},
+                    "bandwidth": {"type": "number", "exclusiveMinimum": 0, "description": "With plot propensity or dose: the smoother's bandwidth on its x-axis [default: leave-one-tile-out cross-validation]"},
+                    "propensity_groups": {"type": "integer", "minimum": 2, "maximum": 6, "description": format!("With plot propensity: dose groups [default: {}]. Above 2: one panel, a curve per group against the mean propensity of a dose above each cutoff, the groups cut at propensity_cutoffs (K - 1 of them) or, without them, where the response less the outcome model's prediction without exposure differs most between groups (descriptive: chosen from the data drawn)", super::super::pair_plot::PROPENSITY_GROUPS)},
+                    "propensity_cutoffs": {"type": "array", "items": {"type": "number", "minimum": 0, "exclusiveMaximum": 1}, "description": "With plot propensity: the exposure cutoffs as quantiles of the positive exposures (0: any ligand on a neighbour) [default: the table's curve thresholds]"},
+                    "propensity_curves": {"type": "string", "enum": ["aipw", "observed"], "description": "With plot propensity: smooth each group's doubly robust potential outcomes (aipw, default) or its observed responses"},
+                    "propensity_receiver_type": {"type": "string", "description": "With plot propensity: only receivers of this cell type"},
+                    "propensity_tsv": {"type": "string", "description": "With plot propensity: also write its curves as a TSV (cutoffs, quantiles, searched, group, curve, score, value, lo, hi, n, bandwidth)"},
+                    "dose_scale": {"type": "string", "enum": ["log", "sqrt", "raw"], "description": "With plot dose: the dose's scale, along which it is drawn and smoothed [default: log, log(1 + dose)]"},
+                    "dose_bins": {"type": "integer", "minimum": 0, "description": format!("With plot dose: dose bins of equal count drawn as points, 0 for none [default: {}]", crate::lr_activity::ligand_effect::dose_response::DOSE_BINS)},
+                    "dose_min_dosed": {"type": "integer", "minimum": 1, "description": format!("With plot dose: the fewest dosed receivers a panel's curve is drawn for [default: {}]", crate::lr_activity::ligand_effect::dose_response::MIN_DOSED)},
+                    "dose_communities": {"type": "string", "description": "With plot dose: a panel per link community beside the table's own, each fitted as pinto lra --link-community fits it (up to four at once, each holding its own copy of the tissue): all, or a comma-separated list"},
+                    "dose_unadjusted": {"type": "boolean", "description": "With plot dose: draw the unadjusted curve, dashed [default: true]"},
+                    "dose_density": {"type": "boolean", "description": "With plot dose: the marginal dose density, ticks at a sample of the dosed receivers' doses [default: true]"},
+                    "dose_tsv": {"type": "string", "description": "With plot dose: also write its curves, points and bins as a TSV (scope, part, dose, value, lo, hi, n, dosed, capped, bandwidth)"},
                     "outcomes": {"type": "string", "description": "TSV path: also write the drawn lra pair's receivers' potential outcomes, every estimate (cell, exposure, exposed, competent, observed, m0, m1, propensity, then y0, y1 and effect by dr, outcome and ipw, then pooled_m0, pooled_m1, individual and individual_smoothed: the outcome model averaged over its folds and each responder's individual effect, alone and as the map smooths it)"},
                 },
                 "additionalProperties": false,

@@ -13,7 +13,7 @@ use crate::lr_activity::ligand_effect::effects::{effects_on, Sensitivity};
 use crate::lr_activity::ligand_effect::estimate::*;
 use crate::lr_activity::ligand_effect::fits::{fit_main, Fit, Rows, ThresholdFits};
 use crate::lr_activity::ligand_effect::inference::{Estimate, Z_975};
-use crate::lr_activity::ligand_effect::options::EffectOpts;
+use crate::lr_activity::ligand_effect::options::{EffectOpts, CURVE_QUANTILES};
 use crate::lr_activity::ligand_effect::report::report;
 use crate::lr_activity::ligand_effect::response::Response;
 use crate::lr_activity::ligand_effect::rows::EffectRow;
@@ -261,7 +261,7 @@ fn curve_thresholds_are_increasing_and_leave_both_arms() {
         .map(|i| if i < 100 { 0.0 } else { (i % 10) as f64 + 1.0 })
         .collect();
     let all = vec![true; a.len()];
-    let taus = curve_taus(&a, 0.0, &all, 20);
+    let taus = curve_taus(&a, 0.0, &all, 20, &CURVE_QUANTILES);
     assert_eq!(taus[0], (0.0, 0.0), "τ = 0 first");
     assert!(taus.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 <= w[1].1));
     assert!(taus.len() >= 3, "{taus:?}");
@@ -271,10 +271,10 @@ fn curve_thresholds_are_increasing_and_leave_both_arms() {
         assert!((0.0..=1.0).contains(&q));
     }
     // An own threshold outside the quartiles joins the grid.
-    let taus = curve_taus(&a, 9.0, &all, 20);
+    let taus = curve_taus(&a, 9.0, &all, 20, &CURVE_QUANTILES);
     assert!(taus.iter().any(|&(t, _)| t == 9.0));
     // A strict arm minimum drops the high thresholds.
-    let few = curve_taus(&a, 0.0, &all, 250);
+    let few = curve_taus(&a, 0.0, &all, 250, &CURVE_QUANTILES);
     assert!(few
         .iter()
         .all(|&(t, _)| a.iter().filter(|&&v| v > t).count() >= 250));

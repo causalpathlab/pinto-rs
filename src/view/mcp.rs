@@ -9,6 +9,7 @@ use super::color::{hex, Theme};
 use super::data::{Rect, NO_CLUSTER};
 use super::gene::{GeneMap, Source};
 use super::lra::{self as lra_layer, LraView, PairShow};
+use super::pair_plot::PairPlot;
 use super::render::{Layer, Style, Viewport};
 use super::round::{round_name, Round};
 use super::{lupin, markers, scalebar, Base, Level, Show, FIT_MARGIN};
@@ -28,6 +29,19 @@ mod specs;
 
 #[cfg(test)]
 pub(super) use lra::LraArgs;
+
+/// The plot `view_export`'s `args` ask for, as the export reads it.
+#[cfg(test)]
+pub(super) fn export_plot(args: Value) -> anyhow::Result<PairPlot> {
+    parse::<ExportArgs>(args)?.pair_plot()
+}
+
+/// Whether `view_export`'s `args` name outputs it may write, as the export
+/// checks them.
+#[cfg(test)]
+pub(super) fn export_outputs_checked(args: Value) -> anyhow::Result<()> {
+    parse::<ExportArgs>(args)?.checked_plot().map(|_| ())
+}
 
 /// Width of a map drawn without one: enough to read a tissue by, small
 /// enough to keep the image cheap for the agent.
@@ -207,6 +221,137 @@ struct ExportArgs {
     /// A TSV path for the drawn pair's receivers' potential outcomes, every
     /// estimate (`--pair-outcomes`).
     outcomes: Option<String>,
+    /// A plot of the selected pair in place of the map (`--plot`):
+    /// curve, propensity or dose.
+    plot: Option<String>,
+    bandwidth: Option<f64>,
+    propensity_groups: Option<u8>,
+    propensity_cutoffs: Option<Vec<f64>>,
+    /// aipw (default) or observed.
+    propensity_curves: Option<String>,
+    propensity_receiver_type: Option<String>,
+    /// A TSV path for its curves.
+    propensity_tsv: Option<String>,
+    /// log (default), sqrt or raw.
+    dose_scale: Option<String>,
+    dose_bins: Option<usize>,
+    dose_min_dosed: Option<usize>,
+    /// all, or comma-separated link communities.
+    dose_communities: Option<String>,
+    /// Draw the unadjusted curve (default true).
+    dose_unadjusted: Option<bool>,
+    /// Draw the marginal dose density (default true).
+    dose_density: Option<bool>,
+    /// A TSV path for its curves, points and bins.
+    dose_tsv: Option<String>,
+}
+
+impl ExportArgs {
+    /// Refuse an output that is not a new file of its kind: only figures
+    /// and tables are written, so no other file (a script, a config, a
+    /// run's .json) can be written over, and none over another unless
+    /// `overwrite`.
+    fn check_outputs(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.png.is_some() || self.pdf.is_some(),
+            "give png, pdf or both"
+        );
+        let outputs = [
+            (&self.png, "png"),
+            (&self.pdf, "pdf"),
+            (&self.outcomes, "tsv"),
+            (&self.propensity_tsv, "tsv"),
+            (&self.dose_tsv, "tsv"),
+        ];
+        for (path, ext) in outputs {
+            let Some(path) = path else { continue };
+            let ok = Path::new(path)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(ext));
+            anyhow::ensure!(ok, "{ext} {path:?}: a .{ext} file");
+            anyhow::ensure!(
+                self.overwrite || !Path::new(path).exists(),
+                "{} exists; give another path, or overwrite",
+                shown_path(Path::new(path))
+            );
+        }
+        Ok(())
+    }
+
+    /// The plot these fields ask for, and the outputs it writes checked:
+    /// a setting without its plot (a TSV among them) is refused first, as
+    /// the command line refuses it, so only the chosen plot's outputs are
+    /// looked at.
+    fn checked_plot(&self) -> anyhow::Result<PairPlot> {
+        let plot = self.pair_plot()?;
+        self.check_outputs()?;
+        Ok(plot)
+    }
+
+    /// The plot these fields ask for, refused as the command line refuses
+    /// the same flags ([`PairPlot::parse`]).
+    fn pair_plot(&self) -> anyhow::Result<PairPlot> {
+        anyhow::ensure!(
+            self.propensity_cutoffs
+                .as_ref()
+                .is_none_or(|q| !q.is_empty()),
+            "propensity_cutoffs: give at least one quantile, or leave it out for the table's \
+             thresholds"
+        );
+        PairPlot::parse(&self.plot_flags())
+    }
+
+    /// The `pinto view` flags that ask for the plot these fields do, each
+    /// field its flag of the same name but `dose_unadjusted` and
+    /// `dose_density`, which say what is shown and are given as the flags
+    /// that hide it (`--dose-hide-unadjusted`, `--dose-hide-density`); TSV
+    /// paths as the records show them.
+    fn plot_flags(&self) -> Vec<String> {
+        let shown = |p: &String| shown_path(Path::new(p));
+        let mut out: Vec<String> = Vec::new();
+        if self.curve {
+            out.push("--curve".into());
+        }
+        let values = [
+            ("--plot", self.plot.clone()),
+            ("--bandwidth", self.bandwidth.map(|h| h.to_string())),
+            (
+                "--propensity-groups",
+                self.propensity_groups.map(|k| k.to_string()),
+            ),
+            (
+                "--propensity-cutoffs",
+                self.propensity_cutoffs
+                    .as_ref()
+                    .map(|qs| qs.iter().map(f64::to_string).collect::<Vec<_>>().join(",")),
+            ),
+            ("--propensity-curves", self.propensity_curves.clone()),
+            (
+                "--propensity-receiver-type",
+                self.propensity_receiver_type.clone(),
+            ),
+            ("--propensity-tsv", self.propensity_tsv.as_ref().map(shown)),
+            ("--dose-scale", self.dose_scale.clone()),
+            ("--dose-bins", self.dose_bins.map(|n| n.to_string())),
+            (
+                "--dose-min-dosed",
+                self.dose_min_dosed.map(|n| n.to_string()),
+            ),
+            ("--dose-communities", self.dose_communities.clone()),
+            ("--dose-tsv", self.dose_tsv.as_ref().map(shown)),
+        ];
+        // flag and value as one word, so a value starting with a dash is
+        // read as the value it is
+        let hidden = |shown: Option<bool>| shown.map(|on| (!on).to_string());
+        let values = values.into_iter().chain([
+            ("--dose-hide-unadjusted", hidden(self.dose_unadjusted)),
+            ("--dose-hide-density", hidden(self.dose_density)),
+        ]);
+        out.extend(
+            values.filter_map(|(name, value)| value.map(|v| crate::tui::flag_value(name, v))),
+        );
+        out
+    }
 }
 
 impl Open {
@@ -706,55 +851,60 @@ impl Open {
     /// draws them, so the project's records (`runall.sh`, `INDEX.tsv`)
     /// can make them again.
     fn export(&mut self, a: ExportArgs, cx: &Call) -> anyhow::Result<Vec<Content>> {
-        anyhow::ensure!(a.png.is_some() || a.pdf.is_some(), "give png, pdf or both");
-        let paths: Vec<&Path> = [a.png.as_deref(), a.pdf.as_deref(), a.outcomes.as_deref()]
-            .into_iter()
-            .flatten()
-            .map(Path::new)
-            .collect();
-        // Only figures and the outcomes table are written, so no other file
-        // (a script, a config, a run's .json) can be written over.
-        for (path, ext) in [(&a.png, "png"), (&a.pdf, "pdf"), (&a.outcomes, "tsv")] {
-            if let Some(path) = path {
-                let ok = Path::new(path)
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case(ext));
-                anyhow::ensure!(ok, "{ext} {path:?}: a .{ext} file");
-            }
-        }
-        for p in &paths {
-            anyhow::ensure!(
-                a.overwrite || !p.exists(),
-                "{} exists; give another path, or overwrite",
-                shown_path(p)
-            );
-        }
+        // The pair drawn, or a plot of the selected pair: asked for as the
+        // command line asks, and refused as it would be.
+        let plot = a.checked_plot()?;
         let mut vp = self.viewport(a.width.unwrap_or(2400));
         let shown = |p: Option<&String>| p.map(|p| shown_path(Path::new(p)));
         let (png, pdf) = (shown(a.png.as_ref()), shown(a.pdf.as_ref()));
-        // The pair drawn, or with `curve` the selected pair's curve.
         let lra = self.lra.as_ref();
-        let selected = lra.and_then(LraView::selected_row);
         anyhow::ensure!(
-            !a.curve || selected.is_some(),
-            "curve: no lra pair selected; view_lra pair first"
+            !plot.replaces_map() || lra.and_then(LraView::selected_row).is_some(),
+            "plot: no lra pair selected; view_lra pair first"
         );
-        let outcomes = shown(a.outcomes.as_ref());
         let mut pair = lra
-            .filter(|_| a.curve || self.pair_drawn)
-            .and_then(|v| v.still_pair(a.curve));
+            .filter(|_| plot.replaces_map() || self.pair_drawn)
+            .and_then(|v| v.still_pair(plot.clone()));
+        let outcomes = shown(a.outcomes.as_ref());
         anyhow::ensure!(
             outcomes.is_none()
-                || (pair.as_ref().is_some_and(|p| !p.curve) && !lra.is_some_and(|v| v.together)),
-            "outcomes: the potential outcomes are one drawn lra pair's, not the curve's \
-             or pairs drawn together; view_lra pair first"
+                || (pair.as_ref().is_some_and(|p| p.plot == PairPlot::Map)
+                    && !lra.is_some_and(|v| v.together)),
+            "outcomes: the potential outcomes are one drawn lra pair's, not a plot's or \
+             pairs drawn together; view_lra pair first"
         );
         if let Some(p) = pair.as_mut() {
             p.outcomes = outcomes.as_deref().map(Path::new);
         }
-        if a.curve {
-            let w = vp.w;
-            vp = Viewport::fit(vp.window(), w, super::curve::still_height(w));
+        let w = vp.w;
+        let height = match &plot {
+            PairPlot::Map => None,
+            PairPlot::Curve => Some(super::curve::still_height(w)),
+            PairPlot::Propensity(_) => Some(super::propensity_plot::still_height(w)),
+            PairPlot::Dose(d) => {
+                let communities = super::still::link_communities(
+                    d.communities.as_deref(),
+                    &self.base.run.manifest,
+                )?;
+                // a panel per scope the request fits, as the still draws it
+                let panels = match lra {
+                    Some(v) => v
+                        .dose_request(
+                            &self.base.run.manifest,
+                            d.scale.scale(),
+                            &Default::default(),
+                            Default::default(),
+                            &communities,
+                        )?
+                        .scopes
+                        .len(),
+                    None => 1 + communities.len(),
+                };
+                Some(super::dose_plot::still_height(w, panels))
+            }
+        };
+        if let Some(h) = height {
+            vp = Viewport::fit(vp.window(), w, h);
         }
         let round = match drawn(self.show, self.at, self.round.as_ref()) {
             (show, _, Some(path)) => Some((lupin::absolute(path), show)),
@@ -772,10 +922,26 @@ impl Open {
             vp,
             window: vp.window(),
         };
-        let wrote: Vec<&String> = png.iter().chain(&pdf).chain(&outcomes).collect();
+        let tsv = still
+            .pair
+            .as_ref()
+            .and_then(|p| p.plot.tsv().map(String::from));
+        let wrote: Vec<&String> = png
+            .iter()
+            .chain(&pdf)
+            .chain(&outcomes)
+            .chain(&tsv)
+            .collect();
         let summary = match &still.pair {
-            Some(p) if p.curve => format!("lra curve of {} on {}", p.name, self.base.run.name()),
-            Some(p) => format!("lra pair {} on {}", p.name, self.base.run.name()),
+            Some(p) => {
+                let what = match p.plot {
+                    PairPlot::Map => "lra pair",
+                    PairPlot::Curve => "lra curve of",
+                    PairPlot::Propensity(_) => "lra response by propensity of",
+                    PairPlot::Dose(_) => "lra response by dose of",
+                };
+                format!("{what} {} on {}", p.name, self.base.run.name())
+            }
             None => format!(
                 "{} of {} {}",
                 still.style.layer,

@@ -384,6 +384,17 @@ impl<'a> ThresholdFits<'a> {
     }
 }
 
+/// The pair's own columns the outcome model carries beside the design:
+/// its ligand's and its receptor's ([`fit_main`]'s `extra` but spillover
+/// and bleed).
+#[cfg(feature = "view")]
+pub(super) fn pair_columns<'f>(fits: &'f ThresholdFits<'_>) -> Vec<&'f [f64]> {
+    slices(&fits.ligand_cols)
+        .into_iter()
+        .chain(slices(&fits.receptor_cols))
+        .collect()
+}
+
 /// One cross-fitted fit of a pair on `design`, every competence threshold
 /// at once, with its propensity from `fits` ([`ThresholdFits`]): the main one,
 /// or adjustment step `step`'s; an error when that one is not fitted.

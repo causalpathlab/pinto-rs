@@ -43,15 +43,15 @@ fn each_command_s_help_shows_a_short_list_of_flags() {
         ("apply predict", 23),
         ("apply impute", 21),
         ("apply propensity", 11),
-        ("lra", 25),
-        ("lra simulate", 31),
+        ("lra", 26),
+        ("lra simulate", 32),
         ("sim new", 10),
         ("sim score-by-set", 8),
         ("sim score-by-pair", 10),
         ("sim baseline", 8),
         ("compare", 9),
         #[cfg(feature = "view")]
-        ("view", 46),
+        ("view", 60),
     ];
     let mut cli = Cli::command();
     cli.build();

@@ -103,6 +103,8 @@ mod contacts;
 mod crossfit;
 mod curve;
 mod dose;
+#[cfg(feature = "view")]
+pub mod dose_response;
 mod effects;
 mod estimate;
 mod field_methods;
@@ -127,6 +129,8 @@ mod pairs;
 pub mod pipeline;
 #[cfg(feature = "view")]
 pub mod potential_outcomes;
+#[cfg(feature = "view")]
+pub mod propensity_curves;
 mod propensity_influence;
 mod receivers;
 mod reference;
@@ -145,7 +149,13 @@ mod tissue;
 #[cfg(test)]
 mod tests;
 
-pub use options::ABF_PRIOR_SCALE;
+pub use options::{CurveQuantiles, ABF_PRIOR_SCALE, CURVE_QUANTILES};
+
+/// Most quantiles `--curve-quantiles` takes, for the MCP schema.
+#[cfg(feature = "view")]
+pub const fn options_max_curve_quantiles() -> usize {
+    options::MAX_CURVE_QUANTILES
+}
 
 use crate::lr_activity::args::{ReferenceSpecies, RegionJackknife};
 use crate::util::cli::value_name;
@@ -260,6 +270,8 @@ pub struct Settings<'a> {
     pub region_jackknife: RegionJackknife,
     /// `--abf-prior-scale` ([`options::ABF_PRIOR_SCALE`] by default).
     pub abf_prior_scale: f64,
+    /// `--curve-quantiles` ([`options::CURVE_QUANTILES`] by default).
+    pub curve_quantiles: options::CurveQuantiles,
     /// `--tile-width` ([`TILE_WIDTH`] by default).
     pub tile_width: f64,
     /// `--null-permutations`: permutation draws of each ligand, estimated
@@ -295,6 +307,7 @@ impl Settings<'_> {
             region: self.region.map(abs),
             region_jackknife: value_name(&self.region_jackknife),
             abf_prior_scale: self.abf_prior_scale,
+            curve_quantiles: self.curve_quantiles.as_slice().to_vec(),
             tile_width: self.tile_width,
             null_permutations: (self.null_permutations > 0).then_some(self.null_permutations),
             link_community: self.link_community,

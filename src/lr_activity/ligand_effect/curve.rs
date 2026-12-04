@@ -2,7 +2,7 @@
 
 use super::averaging::combine;
 use super::inference::Estimate;
-use super::options::{BAND_DRAWS, CURVE_QUANTILES};
+use super::options::BAND_DRAWS;
 use super::rows::CurvePoint;
 use super::timing;
 use crate::util::common::quantile_sorted;
@@ -10,13 +10,19 @@ use crate::util::common::quantile_sorted;
 /// The curve's thresholds as `(τ, quantile)` over the doses `a` of the
 /// `eligible` rows (a pair's receivers its arms are counted on,
 /// [`super::thresholds::arm_receivers`]): τ = 0 (any ligand on a
-/// neighbour), the [`super::options::CURVE_QUANTILES`] of the eligible
+/// neighbour), the `quantiles` ([`super::options::CurveQuantiles`]) of the eligible
 /// rows' positive doses, and the pair's own τ; each kept only when it leaves
 /// `min_arm` eligible rows on either side. `quantile` is the share of the
 /// eligible rows' positive doses at or below τ. Rows not eligible (a
 /// stratum's senders, receivers outside it, receivers not competent) are
 /// read for nothing. Strictly increasing in τ.
-pub fn curve_taus(a: &[f64], own: f64, eligible: &[bool], min_arm: usize) -> Vec<(f64, f64)> {
+pub fn curve_taus(
+    a: &[f64],
+    own: f64,
+    eligible: &[bool],
+    min_arm: usize,
+    quantiles: &[f64],
+) -> Vec<(f64, f64)> {
     let mut pos: Vec<f64> = a
         .iter()
         .zip(eligible)
@@ -29,7 +35,7 @@ pub fn curve_taus(a: &[f64], own: f64, eligible: &[bool], min_arm: usize) -> Vec
     pos.sort_by(f64::total_cmp);
     let at = |q: f64| quantile_sorted(&pos, q).expect("pos is not empty");
     let mut cand: Vec<f64> = std::iter::once(0.0)
-        .chain(CURVE_QUANTILES.iter().map(|&q| at(q)))
+        .chain(quantiles.iter().map(|&q| at(q)))
         .chain(std::iter::once(own))
         .filter(|t| t.is_finite())
         .collect();

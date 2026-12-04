@@ -215,9 +215,15 @@ fn build_tissue(
 }
 
 /// The estimator's options: the fixed settings and the run's seed.
-fn effect_opts(seed: u64, region_jackknife: RegionJackknife, abf_prior_scale: f64) -> EffectOpts {
+fn effect_opts(
+    seed: u64,
+    region_jackknife: RegionJackknife,
+    abf_prior_scale: f64,
+    curve_quantiles: options::CurveQuantiles,
+) -> EffectOpts {
     let k = INTERNALS;
     EffectOpts {
+        curve_quantiles,
         keep_arm_weights: false,
         threshold: None,
         min_overlap: k.min_overlap,
@@ -289,7 +295,12 @@ pub(super) fn prepare(inp: &RunInputs<'_>) -> anyhow::Result<Prepared> {
         ),
         store,
         local,
-        eopts: effect_opts(a.seed, a.region_jackknife, a.abf_prior_scale),
+        eopts: effect_opts(
+            a.seed,
+            a.region_jackknife,
+            a.abf_prior_scale,
+            a.curve_quantiles,
+        ),
         reference_record: Some(record),
         identity_excluded,
         memory_budget: a.memory_budget,
@@ -370,7 +381,12 @@ fn ligands_at_once(prep: &Prepared, ligands: usize) -> usize {
     let nc = eopts.competences.len();
     let threshold_fits = 2 * nc + 2 + 1 + 3;
     let own = super::fits::ligand_col_count(tissue);
-    let per_ligand = ligand_memory(34 + threshold_fits, own, tissue);
+    let per_ligand = ligand_memory(
+        34 + threshold_fits,
+        own,
+        tissue,
+        prep.eopts.curve_quantiles.as_slice().len(),
+    );
     pair_workers(per_ligand, tissue, prep.memory_budget).min(ligands)
 }
 
@@ -397,7 +413,8 @@ fn estimate_in_chunks(
 ) -> anyhow::Result<Vec<(usize, Vec<rows::EffectRow>)>> {
     let concurrent = ligands_at_once(prep, groups.len());
     let mut by_pair = Vec::with_capacity(prep.pairs.len());
-    for chunk in ligand_chunks(groups, &prep.tissue, prep.memory_budget) {
+    let curve = prep.eopts.curve_quantiles.as_slice().len();
+    for chunk in ligand_chunks(groups, &prep.tissue, prep.memory_budget, curve) {
         let chunk: Vec<&Vec<usize>> = chunk.iter().collect();
         let lig: Vec<Vec<f64>> = chunk.par_iter().map(|g| counts(g)).collect();
         let shares = ligand_shares(prep, &chunk, &lig, lines.sensitivity())?;

@@ -207,6 +207,306 @@ fn linear_predictor(
     }
 }
 
+/// Per dose group, each row's held-out and pooled predictions.
+#[cfg(feature = "view")]
+pub type GroupPredictions = (Vec<Vec<f64>>, Vec<Vec<f64>>);
+
+/// The outcome model by dose group, for the viewer: a linear ridge of `y`
+/// on the design, `extra` and the nested dose indicators `steps` (`steps[j]`
+/// is 1 above the `j`-th cutoff), cross-fitted as the main outcome model is.
+/// Group `k` (0 the lowest dose) is predicted with the first `k` indicators
+/// set: each row's from the fold that holds it out, and from the folds'
+/// coefficients averaged (pooled, what is drawn of the model). The steps
+/// carry no effect modifiers: one shift per group.
+#[cfg(feature = "view")]
+pub fn group_outcomes(
+    design: DesignView<'_>,
+    cf: &CrossFit,
+    y: &[f64],
+    extra: &[&[f64]],
+    steps: &[&[f64]],
+    ridge: f64,
+) -> anyhow::Result<GroupPredictions> {
+    let n = design.x.nrows();
+    anyhow::ensure!(
+        y.len() == n && extra.iter().chain(steps).all(|c| c.len() == n),
+        "row count mismatch"
+    );
+    let groups = steps.len() + 1;
+    let mut cols: Vec<&[f64]> = extra.to_vec();
+    cols.extend_from_slice(steps);
+    let products = fold_products(design.x, design.p, &cols, y, &cf.fold, cf.k);
+    let at = design.p + extra.len();
+    let shifts = |beta: &[f64]| -> Vec<f64> {
+        (0..groups)
+            .map(|k| beta[at..at + k].iter().sum::<f64>())
+            .collect()
+    };
+    let mut held = vec![vec![f64::NAN; n]; groups];
+    let mut sum: Vec<f64> = Vec::new();
+    let mut fitted = 0.0;
+    for (k, fold) in products.iter().enumerate() {
+        let (train, test) = (&cf.train[k], &cf.test[k]);
+        if test.is_empty() {
+            continue;
+        }
+        anyhow::ensure!(!train.is_empty(), "fold {k} leaves no training rows");
+        let (beta, _) = ridge_bordered(&design.gram[k], fold, train.len(), ridge)?;
+        let beta = beta.as_slice();
+        sum.resize(beta.len(), 0.0);
+        sum.iter_mut().zip(beta).for_each(|(s, b)| *s += b);
+        fitted += 1.0;
+        let shift = shifts(beta);
+        linear_predictor(design, test, beta, extra, |i, base| {
+            for g in 0..groups {
+                held[g][i] = base + shift[g];
+            }
+        });
+    }
+    anyhow::ensure!(fitted > 0.0, "no fold holds rows out");
+    let mean: Vec<f64> = sum.iter().map(|s| s / fitted).collect();
+    let shift = shifts(&mean);
+    let mut pooled = vec![vec![f64::NAN; n]; groups];
+    let all: Vec<usize> = (0..n).collect();
+    linear_predictor(design, &all, &mean, extra, |i, base| {
+        for g in 0..groups {
+            pooled[g][i] = base + shift[g];
+        }
+    });
+    Ok((held, pooled))
+}
+
+/// Each row's held-out prediction without the dose's basis, and each
+/// fold's basis coefficients ([`dose_outcomes`]).
+#[cfg(feature = "view")]
+pub type DoseFit = (Vec<f64>, Vec<Option<Vec<f64>>>);
+
+/// The outcome model in dose, for the viewer: a linear ridge of `y` on the
+/// design, `extra` and the dose's `basis` columns, cross-fitted as the main
+/// outcome model is. Returns each row's held-out prediction without the
+/// basis (NaN for a row no fold holds out) and each fold's basis
+/// coefficients (`None` for a fold holding no rows out), so the model at
+/// any dose is the row's prediction plus its fold's coefficients times the
+/// dose's basis.
+#[cfg(feature = "view")]
+pub fn dose_outcomes(
+    design: DesignView<'_>,
+    cf: &CrossFit,
+    y: &[f64],
+    extra: &[&[f64]],
+    basis: &[&[f64]],
+    ridge: f64,
+) -> anyhow::Result<DoseFit> {
+    let n = design.x.nrows();
+    anyhow::ensure!(
+        y.len() == n && extra.iter().chain(basis).all(|c| c.len() == n),
+        "row count mismatch"
+    );
+    let mut cols: Vec<&[f64]> = extra.to_vec();
+    cols.extend_from_slice(basis);
+    let products = fold_products(design.x, design.p, &cols, y, &cf.fold, cf.k);
+    let at = design.p + extra.len();
+    let mut base = vec![f64::NAN; n];
+    let mut coef = vec![None; cf.k];
+    for (k, fold) in products.iter().enumerate() {
+        let (train, test) = (&cf.train[k], &cf.test[k]);
+        if test.is_empty() {
+            continue;
+        }
+        anyhow::ensure!(!train.is_empty(), "fold {k} leaves no training rows");
+        let (beta, _) = ridge_bordered(&design.gram[k], fold, train.len(), ridge)?;
+        let beta = beta.as_slice();
+        linear_predictor(design, test, beta, extra, |i, eta| base[i] = eta);
+        coef[k] = Some(beta[at..].to_vec());
+    }
+    anyhow::ensure!(coef.iter().any(Option::is_some), "no fold holds rows out");
+    Ok((base, coef))
+}
+
+/// Multiples of the nuisance ridge the dose's density chooses among.
+#[cfg(feature = "view")]
+const DENSITY_RIDGES: [f64; 5] = [1.0, 10.0, 100.0, 1_000.0, 10_000.0];
+
+/// The dose's density among dosed rows, for the viewer: a linear ridge of
+/// `x` on the design over the `dosed` training rows of each fold, its
+/// penalty (a multiple of `ridge`, [`DENSITY_RIDGES`]) the one whose
+/// held-out residuals over the dosed rows are least, and the Gaussian's sd
+/// theirs: a small link community's folds fit about as many columns as
+/// rows, so the lightest penalty predicts held-out rows poorly and the
+/// training residuals understate the spread. Returns each row's held-out
+/// mean and that sd (NaN for a row no fold holds out).
+#[cfg(feature = "view")]
+pub fn dose_density(
+    design: DesignView<'_>,
+    cf: &CrossFit,
+    dosed: &[bool],
+    x: &[f64],
+    ridge: f64,
+) -> anyhow::Result<(Vec<f64>, Vec<f64>)> {
+    use super::regression::{factor_spd, penalize_diagonal, weighted_gram};
+    let n = design.x.nrows();
+    let p = design.p;
+    anyhow::ensure!(dosed.len() == n && x.len() == n, "row count mismatch");
+    // each fold's dosed cross-products, once
+    let mut buf = Vec::new();
+    let mut folds = Vec::with_capacity(cf.k);
+    for k in 0..cf.k {
+        if cf.test[k].is_empty() {
+            folds.push(None);
+            continue;
+        }
+        let train: Vec<usize> = cf.train[k].iter().copied().filter(|&i| dosed[i]).collect();
+        anyhow::ensure!(
+            train.len() >= 2,
+            "fold {k}: {} dosed training rows",
+            train.len()
+        );
+        let mut xtx = nalgebra::DMatrix::<f64>::zeros(p, p);
+        let mut xty = DVector::<f64>::zeros(p);
+        let ones = vec![1.0; ROW_BLOCK];
+        for block in train.chunks(ROW_BLOCK) {
+            gather_rows(design.x, p, block, &mut buf);
+            xtx += weighted_gram(&buf, p, &ones[..block.len()]);
+            for (zi, &i) in buf.chunks_exact(p.max(1)).zip(block) {
+                for (t, &z) in xty.iter_mut().zip(zi) {
+                    *t += z * x[i];
+                }
+            }
+        }
+        folds.push(Some((xtx, xty, train.len())));
+    }
+    let held_out = |penalty: f64| -> anyhow::Result<Vec<f64>> {
+        let mut mean = vec![f64::NAN; n];
+        for (k, fold) in folds.iter().enumerate() {
+            let Some((xtx, xty, rows)) = fold else {
+                continue;
+            };
+            let mut g = xtx.clone();
+            penalize_diagonal(&mut g, 1, penalty, *rows as f64);
+            let beta = factor_spd(g)?.solve(xty);
+            let test = &cf.test[k];
+            for (&i, m) in test
+                .iter()
+                .zip(design_predictions(design, test, beta.as_slice()))
+            {
+                mean[i] = m;
+            }
+        }
+        Ok(mean)
+    };
+    // the held-out residuals' sum of squares over the dosed rows, and how many
+    let residuals = |mean: &[f64]| {
+        (0..n)
+            .filter(|&i| dosed[i] && mean[i].is_finite())
+            .fold((0.0, 0usize), |(ss, c), i| {
+                (ss + (x[i] - mean[i]).powi(2), c + 1)
+            })
+    };
+    let mut best: Option<(f64, Vec<f64>, usize)> = None;
+    for m in DENSITY_RIDGES {
+        let mean = held_out(ridge * m)?;
+        let (ss, held) = residuals(&mean);
+        if best.as_ref().is_none_or(|(b, _, _)| ss < *b) {
+            best = Some((ss, mean, held));
+        }
+    }
+    let (ss, mean, held) = best.expect("a penalty tried");
+    anyhow::ensure!(held > 1, "{held} dosed rows held out");
+    let s = (ss / held as f64).sqrt();
+    let sd = mean
+        .iter()
+        .map(|m| if m.is_finite() { s } else { f64::NAN })
+        .collect();
+    Ok((mean, sd))
+}
+
+/// lra's summaries of each receiver, for [`summary_nuisances`].
+#[cfg(feature = "view")]
+#[derive(Clone, Copy)]
+pub struct Summaries<'a> {
+    /// The no-dose prediction.
+    pub m0: &'a [f64],
+    /// lra's chance of any dose.
+    pub p_dosed: &'a [f64],
+    pub cell_type: Option<&'a [u32]>,
+    pub competent: &'a [bool],
+}
+
+/// The chance of any dose, and the dose's density among dosed receivers
+/// ([`dose_density`]), each cross-fitted on `cf` on lra's summaries of a
+/// receiver rather than its whole design: its no-dose prediction `m0`, the
+/// logit of lra's chance of a dose, whether its receptor is competent, and
+/// its cell type (one indicator per type but the most common). The
+/// summaries already carry what the design says of a receiver; refit on
+/// them within a scope (a link community, say), the chance is calibrated
+/// to the scope's own receivers, and a few columns keep a small scope's
+/// density from blurring.
+#[cfg(feature = "view")]
+pub fn summary_nuisances(
+    s: &Summaries<'_>,
+    cf: &CrossFit,
+    dosed: &[bool],
+    x: &[f64],
+    ridge: f64,
+) -> anyhow::Result<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+    let Summaries {
+        m0,
+        p_dosed,
+        cell_type,
+        competent,
+    } = *s;
+    let n = x.len();
+    anyhow::ensure!(
+        m0.len() == n && p_dosed.len() == n && competent.len() == n,
+        "row count mismatch"
+    );
+    let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+    let logit = |p: f64| {
+        let p = p.clamp(1e-6, 1.0 - 1e-6);
+        (p / (1.0 - p)).ln()
+    };
+    let mut cols: Vec<Vec<f64>> = vec![
+        m0.iter().map(|&v| finite(v)).collect(),
+        p_dosed.iter().map(|&p| finite(logit(p))).collect(),
+        indicator(competent),
+    ];
+    if let Some(ct) = cell_type {
+        anyhow::ensure!(ct.len() == n, "row count mismatch");
+        // the outcome model's own modifiers, its reference type the same
+        let rows: Vec<u32> = (0..n as u32).collect();
+        cols.extend(super::tissue::cell_type_modifiers(ct, &rows));
+    }
+    let z = nalgebra::DMatrix::<f32>::from_fn(n, cols.len() + 1, |i, j| {
+        if j == 0 {
+            1.0
+        } else {
+            cols[j - 1][i] as f32
+        }
+    });
+    let design = super::crossfit::Design::new(z, cf);
+    let chance = fit_tasks(
+        design.view(),
+        cf,
+        &[Task {
+            t: dosed,
+            cols: Vec::new(),
+        }],
+        ridge,
+        None,
+    )?;
+    let (mean, sd) = dose_density(design.view(), cf, dosed, x, ridge)?;
+    let p = chance.into_iter().next().expect("one task").e;
+    Ok((p, mean, sd))
+}
+
+/// `x_i·β` for each row `i` of `rows`, over the design's `p` columns.
+#[cfg(feature = "view")]
+fn design_predictions(design: DesignView<'_>, rows: &[usize], beta: &[f64]) -> Vec<f64> {
+    let mut out = Vec::with_capacity(rows.len());
+    linear_predictor(design, rows, beta, &[], |_, eta| out.push(eta));
+    out
+}
+
 /// The cross-fitted propensity `e` of each row: a logistic ridge of `t` on
 /// the design and `extra` (standardized, [`super::regression::standardize`]),
 /// fitted per fold on the other folds' rows ([`super::batched_propensity`],

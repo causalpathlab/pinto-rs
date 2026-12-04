@@ -138,7 +138,7 @@ pub struct LraInputArgs {
     #[arg(
         long,
         default_value_t = crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
-        value_parser = positive_scale,
+        value_parser = positive_number,
         help_heading = "Input",
         help = "Prior SD of an effect, in SEs, weighing the exposure thresholds",
         long_help = "The prior SD of an effect, in multiples of the upper-median SE of a\n\
@@ -148,6 +148,22 @@ pub struct LraInputArgs {
                      harder on the threshold of largest z."
     )]
     pub abf_prior_scale: f64,
+
+    #[arg(
+        long,
+        value_name = "Q,Q,...",
+        default_value = "0.25,0.5,0.75",
+        value_parser = curve_quantiles,
+        help_heading = "Input",
+        help = "Quantiles of the positive exposures the threshold curve visits, and the estimate averages over",
+        long_help = "The exposure thresholds each pair is read at beside τ = 0 and its\n\
+                     own threshold, as quantiles in (0, 1) of its arm receivers' positive\n\
+                     exposures: the threshold-response curve's points, and the thresholds\n\
+                     the estimate averages over. Other quantiles change the estimates,\n\
+                     not only the curve; each costs about one more fit per pair. Shards\n\
+                     run with other quantiles do not merge."
+    )]
+    pub curve_quantiles: crate::lr_activity::ligand_effect::CurveQuantiles,
 
     #[arg(
         long,
@@ -754,8 +770,20 @@ impl LraSimulateArgs {
     }
 }
 
-/// A positive, finite `--abf-prior-scale`.
-fn positive_scale(s: &str) -> Result<f64, String> {
+/// `--curve-quantiles`: comma-separated quantiles in (0, 1).
+fn curve_quantiles(s: &str) -> Result<crate::lr_activity::ligand_effect::CurveQuantiles, String> {
+    let qs = s
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| t.parse::<f64>().map_err(|_| format!("{t:?}: a number")))
+        .collect::<Result<Vec<f64>, String>>()?;
+    crate::lr_activity::ligand_effect::CurveQuantiles::new(&qs)
+}
+
+/// A positive, finite number: `--abf-prior-scale`, and `pinto view`'s
+/// `--bandwidth`.
+pub(crate) fn positive_number(s: &str) -> Result<f64, String> {
     match s.parse::<f64>() {
         Ok(v) if v.is_finite() && v > 0.0 => Ok(v),
         _ => Err(format!("{s:?}: a positive number")),
