@@ -72,6 +72,19 @@ pub fn ticks(lo: f64, hi: f64) -> Vec<f64> {
     (first..=last).map(|k| k as f64 * step).collect()
 }
 
+/// `ticks` as labels, all with the fewest decimals (up to six) at which
+/// each prints exactly, so a quarter step is not rounded to its neighbour.
+pub fn tick_labels(ticks: &[f64]) -> Vec<String> {
+    let exact = |d: usize| {
+        let scale = 10f64.powi(d as i32);
+        ticks
+            .iter()
+            .all(|t| ((t * scale).round() - t * scale).abs() < 1e-6)
+    };
+    let d = (0..=6).find(|&d| exact(d)).unwrap_or(6);
+    ticks.iter().map(|t| format!("{t:.d$}")).collect()
+}
+
 /// The y range `c` is drawn over, in percent: its points' and the
 /// average's, with 0, padded; `None` when no threshold has a point.
 #[cfg(test)]
@@ -156,15 +169,7 @@ pub fn draw(frame: &mut Raster, c: &Curve, theme: Theme, font: Font, bold: Font)
         [x0 as usize, y0 as usize, x0 as usize + 1, y1 as usize + 1],
         dim,
     );
-    // A dashed line across the plot at `y`: dashes `dash` long, gaps as
-    // long, `thick` pixels.
-    let dashed = |frame: &mut Raster, y: usize, dash: i32, thick: usize, ink: Lin| {
-        for x in (x0..x1).step_by(2 * dash as usize) {
-            let end = (x + dash).min(x1);
-            frame.fill([x as usize, y, end as usize, y + thick], ink);
-        }
-    };
-    dashed(frame, py(0.) as usize, 2, 1, dim);
+    dashed(frame, (x0, x1), py(0.) as usize, 2, 1, dim);
     for (&y, s) in ys.iter().zip(&y_labels) {
         let at = py(y) as i32;
         frame.fill(
@@ -258,7 +263,14 @@ pub fn draw(frame: &mut Raster, c: &Curve, theme: Theme, font: Font, bold: Font)
     }
     // The table's average, dashed across the plot.
     if let Some(avg) = c.average.map(pct).filter(|v| v.is_finite()) {
-        dashed(frame, py(avg) as usize, (lh / 2).max(4), 2, text_ink);
+        dashed(
+            frame,
+            (x0, x1),
+            py(avg) as usize,
+            (lh / 2).max(4),
+            2,
+            text_ink,
+        );
     }
     for p in &pts {
         let (x, y) = (px(p.quantile), py(p.effect));
@@ -288,6 +300,22 @@ pub fn draw(frame: &mut Raster, c: &Curve, theme: Theme, font: Font, bold: Font)
             let y = h - (2 - k as i32) * lh - lh / 4;
             text::draw(frame, font, line, lh / 2, y, to_linear(page.hint), bg);
         }
+    }
+}
+
+/// A dashed line from column `x0` to `x1` at row `y`: dashes `dash` long,
+/// gaps as long, `thick` pixels.
+pub(super) fn dashed(
+    frame: &mut Raster,
+    (x0, x1): (i32, i32),
+    y: usize,
+    dash: i32,
+    thick: usize,
+    ink: Lin,
+) {
+    for x in (x0..x1).step_by(2 * dash.max(1) as usize) {
+        let end = (x + dash).min(x1);
+        frame.fill([x as usize, y, end as usize, y + thick], ink);
     }
 }
 

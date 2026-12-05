@@ -73,12 +73,14 @@ fn a_plots_flags_draw_the_same_plot_again() {
         }),
         PairPlot::Dose(DoseSettings::default()),
         PairPlot::Dose(DoseSettings {
-            scale: DoseScaleShown::Sqrt,
+            scale: DoseScaleShown::Raw,
             bins: 0,
             min_dosed: 50,
             communities: Some("1,3".into()),
             unadjusted: false,
             density: false,
+            zero: true,
+            y_scale: crate::view::args::DoseYScale::Log1p,
             bandwidth: Some(0.2),
             tsv: Some("d.tsv".into()),
         }),
@@ -97,6 +99,8 @@ fn a_plots_flags_draw_the_same_plot_again() {
 #[test]
 fn the_help_states_the_defaults_the_plots_use() {
     use crate::lr_activity::ligand_effect::dose_response::{DOSE_BINS, MIN_DOSED};
+    use crate::util::cli::value_name;
+    use crate::view::args::{DoseScaleShown, DoseYScale};
     use clap::CommandFactory;
     #[derive(clap::Parser)]
     struct Args {
@@ -115,6 +119,8 @@ fn the_help_states_the_defaults_the_plots_use() {
         ("propensity-groups", PROPENSITY_GROUPS.to_string()),
         ("dose-bins", DOSE_BINS.to_string()),
         ("dose-min-dosed", MIN_DOSED.to_string()),
+        ("dose-scale", value_name(&DoseScaleShown::default())),
+        ("dose-y-scale", value_name(&DoseYScale::default())),
     ] {
         let h = help(long);
         assert!(
@@ -156,6 +162,8 @@ fn the_export_refuses_a_setting_without_its_plot_as_the_command_line_does() {
         "dose_scale": "sqrt",
         "dose_bins": 0,
         "dose_unadjusted": false,
+        "dose_zero": true,
+        "dose_y_scale": "sqrt",
         "dose_communities": "all",
     }))
     .unwrap();
@@ -163,7 +171,8 @@ fn the_export_refuses_a_setting_without_its_plot_as_the_command_line_does() {
         panic!("{read:?}")
     };
     assert_eq!(d.bins, 0);
-    assert!(!d.unadjusted && d.density);
+    assert!(!d.unadjusted && d.density && d.zero);
+    assert_eq!(d.y_scale, crate::view::args::DoseYScale::Sqrt);
     assert_eq!(d.communities.as_deref(), Some("all"));
 }
 
@@ -196,6 +205,15 @@ fn hiding_a_dose_layer_either_way_goes_with_the_dose_plot() {
         PairPlot::Dose(d) => (d.unadjusted, d.density),
         other => panic!("{other:?}"),
     };
+    let zero = |rest: &[&str]| match plot_of(rest).unwrap() {
+        PairPlot::Dose(d) => d.zero,
+        other => panic!("{other:?}"),
+    };
+    // the point at 0 is drawn only when asked for
+    assert!(!zero(&["--plot", "dose"]));
+    assert!(zero(&["--plot", "dose", "--dose-show-zero"]));
+    assert!(!zero(&["--plot", "dose", "--dose-show-zero=false"]));
+    assert!(plot_of(&["--plot", "curve", "--dose-show-zero"]).is_err());
     assert_eq!(shown(&["--plot", "dose"]), (true, true));
     assert_eq!(
         shown(&["--plot", "dose", "--dose-hide-unadjusted"]),

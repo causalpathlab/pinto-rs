@@ -327,6 +327,10 @@ struct App<'a> {
     /// Whether the response by dose has a panel per link community besides
     /// the table's own (`a`).
     lra_dose_communities_on: bool,
+    /// What the response by dose draws, nothing of it refitted: its
+    /// unadjusted curve (`h`), the point with no dose (`O`) and the response
+    /// axis's scale (`Y`).
+    lra_dose_show: super::dose_plot::DoseShow,
     /// The run's link communities, read the first time they are asked for
     /// (`a`), once for the run; none before, or when unreadable.
     lra_dose_communities: Option<Vec<i64>>,
@@ -456,6 +460,7 @@ impl<'a> App<'a> {
             lra_dose_panels: chart_cache::ChartFits::new(lra::PANELS_KEPT),
             lra_dose_scale: Default::default(),
             lra_dose_communities_on: false,
+            lra_dose_show: Default::default(),
             lra_dose_communities: None,
             lra_chart_said: None,
             lra_chart_asked: Default::default(),

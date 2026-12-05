@@ -327,6 +327,8 @@ fn write_dose_still(
         bins: d.bins > 0,
         unadjusted: d.unadjusted,
         marginal_density: d.density,
+        zero: d.zero,
+        y_scale: d.y_scale,
     };
     let plot = view
         .dose_request(&run.manifest, d.scale.scale(), &opts, show, &communities)?

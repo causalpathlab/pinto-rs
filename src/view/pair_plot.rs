@@ -68,6 +68,10 @@ pub struct DoseSettings {
     pub unadjusted: bool,
     /// The marginal dose density, ticks at the dosed receivers' doses.
     pub density: bool,
+    /// The mean with no dose as its own point at dose 0.
+    pub zero: bool,
+    /// How the response axis is drawn.
+    pub y_scale: crate::view::args::DoseYScale,
     /// The smoother's bandwidth; cross-validated when `None`.
     pub bandwidth: Option<f64>,
     /// Where its curves, points and bins are written as a table, when asked.
@@ -85,6 +89,8 @@ impl Default for DoseSettings {
             communities: None,
             unadjusted: show.unadjusted,
             density: show.marginal_density,
+            zero: show.zero,
+            y_scale: show.y_scale,
             bandwidth: None,
             tsv: None,
         }
@@ -124,6 +130,8 @@ impl PairPlot {
                 args.dose_hide_unadjusted.is_some(),
             ),
             ("--dose-hide-density", args.dose_hide_density.is_some()),
+            ("--dose-show-zero", args.dose_show_zero.is_some()),
+            ("--dose-y-scale", args.dose_y_scale.is_some()),
             ("--dose-tsv", args.dose_tsv.is_some()),
         ]);
         let refuse = |flags: &[&str], plot: &str| {
@@ -162,6 +170,8 @@ impl PairPlot {
                     communities: args.dose_communities.clone(),
                     unadjusted: args.dose_hide_unadjusted != Some(true),
                     density: args.dose_hide_density != Some(true),
+                    zero: args.dose_show_zero.unwrap_or(plain.zero),
+                    y_scale: args.dose_y_scale.unwrap_or(plain.y_scale),
                     bandwidth: args.bandwidth,
                     tsv: args.dose_tsv.clone(),
                 })
@@ -261,6 +271,12 @@ impl PairPlot {
                 }
                 if !d.density {
                     out.push(("--dose-hide-density", None));
+                }
+                if d.zero {
+                    out.push(("--dose-show-zero", None));
+                }
+                if d.y_scale != plain.y_scale {
+                    out.push(("--dose-y-scale", Some(value_name(&d.y_scale))));
                 }
                 if let Some(h) = d.bandwidth {
                     out.push(("--bandwidth", Some(h.to_string())));

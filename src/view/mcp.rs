@@ -232,7 +232,7 @@ struct ExportArgs {
     propensity_receiver_type: Option<String>,
     /// A TSV path for its curves.
     propensity_tsv: Option<String>,
-    /// log (default), sqrt or raw.
+    /// sqrt (default), log or raw.
     dose_scale: Option<String>,
     dose_bins: Option<usize>,
     dose_min_dosed: Option<usize>,
@@ -242,6 +242,10 @@ struct ExportArgs {
     dose_unadjusted: Option<bool>,
     /// Draw the marginal dose density (default true).
     dose_density: Option<bool>,
+    /// Draw the mean with no dose as a point at dose 0 (default false).
+    dose_zero: Option<bool>,
+    /// linear (default), sqrt or log1p: the response axis's scale.
+    dose_y_scale: Option<String>,
     /// A TSV path for its curves, points and bins.
     dose_tsv: Option<String>,
 }
@@ -304,8 +308,9 @@ impl ExportArgs {
     /// The `pinto view` flags that ask for the plot these fields do, each
     /// field its flag of the same name but `dose_unadjusted` and
     /// `dose_density`, which say what is shown and are given as the flags
-    /// that hide it (`--dose-hide-unadjusted`, `--dose-hide-density`); TSV
-    /// paths as the records show them.
+    /// that hide it (`--dose-hide-unadjusted`, `--dose-hide-density`), and
+    /// `dose_zero`, given as `--dose-show-zero`; TSV paths as the records
+    /// show them.
     fn plot_flags(&self) -> Vec<String> {
         let shown = |p: &String| shown_path(Path::new(p));
         let mut out: Vec<String> = Vec::new();
@@ -338,6 +343,8 @@ impl ExportArgs {
                 self.dose_min_dosed.map(|n| n.to_string()),
             ),
             ("--dose-communities", self.dose_communities.clone()),
+            ("--dose-y-scale", self.dose_y_scale.clone()),
+            ("--dose-show-zero", self.dose_zero.map(|on| on.to_string())),
             ("--dose-tsv", self.dose_tsv.as_ref().map(shown)),
         ];
         // flag and value as one word, so a value starting with a dash is
