@@ -619,14 +619,13 @@ regression, its `effect_outcome`), each with `estimate`, `se`, `df` and `p`
 as the table has them (the same delete-one-tile jackknife).
 It is a comparison for the reader, not a verdict: lra reads nothing from it,
 and cells are not exchangeable across contacts, so this null is not the
-truth's either; how far it strays from N(0, 1), either way, is the tissue's own
-(on a glioblastoma section its doubly robust z had sd 1.13). A draw is
-seeded by the run's seed, the ligand and its index, so the pairs of one
-ligand share it, and a shard draws it as the whole run does. A draw on which
-a pair cannot be estimated leaves its rows with no estimate, as the table
-does. Each draw costs about one more run's fits: what the null table does
-not hold (the field methods, `marginal_cor`, the sensitivity fits and the
-threshold–response curve) is not read on a draw.
+truth's either; how far it strays from N(0, 1), either way, is the tissue's
+own. A draw is seeded by the run's seed, the ligand and its index, so the
+pairs of one ligand share it, and a shard draws it as the whole run does.
+A draw on which a pair cannot be estimated leaves its rows with no
+estimate, as the table does. Each draw costs about one more run's fits:
+what the null table does not hold (the field methods, `marginal_cor`, the
+sensitivity fits and the threshold–response curve) is not read on a draw.
 
 ### `lra-simulate`: power and calibration check
 
