@@ -2,13 +2,13 @@
 //! ([`crate::lr_activity::ligand_effect::dose_response`]), one panel per
 //! scope: the whole tissue, or one link community. Each panel draws the
 //! curve with its 95% band, the dose bins' means as open circles with
-//! their standard errors, the mean with no dose as its own point at dose 0
-//! and a dashed gray line across, and, when asked, the unadjusted curve
-//! dashed and the marginal dose density, ticks at a sample of the dosed
-//! receivers' doses (both unless told not to). Each panel has its own dose
-//! axis and its own response axis, spanning its bars of a typical size (a
-//! longer one runs past the panel to an arrowhead). Read on demand for one
-//! pair, never stored with the run.
+//! their standard errors, the mean with no dose as a dashed gray line
+//! across (and, when asked, as its own point at dose 0), the unadjusted
+//! curve dashed and the marginal dose density, ticks at a sample of the
+//! dosed receivers' doses (both unless told not to). Each panel has its own
+//! dose axis and its own response axis, spanning its bars of a typical size
+//! (a longer one runs past the panel to an arrowhead). Read on demand for
+//! one pair, never stored with the run.
 
 use super::args::DoseYScale;
 use super::color::{to_linear, Theme};
@@ -43,8 +43,8 @@ pub struct DoseShow {
     /// marginal density among them.
     pub marginal_density: bool,
     /// The mean with no dose as its own point at dose 0, its axis then
-    /// starting there; without it, the dose axis starts at the smallest
-    /// dose and the mean is the dashed line alone.
+    /// starting there; without it (the default), the dose axis starts at
+    /// the smallest dose and the mean is the dashed line alone.
     pub zero: bool,
     /// How the response axis is drawn; nothing is refitted.
     pub y_scale: DoseYScale,
@@ -56,7 +56,7 @@ impl Default for DoseShow {
             bins: true,
             unadjusted: true,
             marginal_density: true,
-            zero: true,
+            zero: false,
             y_scale: DoseYScale::default(),
         }
     }
@@ -539,9 +539,12 @@ mod tests {
     fn a_plot_shows_the_bins_the_unadjusted_curve_and_the_marginal_dose_density_unless_told_not_to()
     {
         let show = DoseShow::default();
-        assert!(show.bins && show.unadjusted && show.marginal_density && show.zero);
+        assert!(show.bins && show.unadjusted && show.marginal_density);
         let settings = crate::view::pair_plot::DoseSettings::default();
-        assert!(settings.unadjusted && settings.density && settings.zero);
+        assert!(settings.unadjusted && settings.density);
+        // the point at 0 only when asked for, so the dose axis zooms in on
+        // the doses; the dashed no-dose line is always drawn
+        assert!(!show.zero && !settings.zero);
         // drawn and smoothed along the square root of the dose
         assert_eq!(settings.scale, crate::view::args::DoseScaleShown::Sqrt);
     }
@@ -549,7 +552,11 @@ mod tests {
     #[test]
     fn a_bar_far_longer_than_the_rest_does_not_stretch_the_axis() {
         let range = |d: &DoseResponse| {
-            let v = panel_values(d, DoseShow::default());
+            let show = DoseShow {
+                zero: true,
+                ..DoseShow::default()
+            };
+            let v = panel_values(d, show);
             let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
             let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             (lo, hi)
@@ -706,7 +713,10 @@ mod tests {
             *v *= 2.0;
         }
         let mut p = plot();
-        p.show = curve_only();
+        p.show = DoseShow {
+            zero: true,
+            ..curve_only()
+        };
         p.panels = [near, far]
             .into_iter()
             .map(|d| DosePanel {

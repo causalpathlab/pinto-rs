@@ -571,9 +571,9 @@ pub struct ViewArgs {
         require_equals = true,
         default_missing_value = "true",
         help_heading = "Ligand-receptor pairs (pinto lra)",
-        help = "With --plot dose: leave out the point with no dose at dose 0, each panel's dose axis then starting at its smallest dose; the dashed no-dose line stays (=false keeps it)"
+        help = "With --plot dose: also draw the mean with no dose as a point at dose 0, each panel's dose axis then starting there; without it, the axis starts at the smallest dose and the mean is the dashed line alone (=false leaves it out)"
     )]
-    pub dose_hide_zero: Option<bool>,
+    pub dose_show_zero: Option<bool>,
 
     #[arg(
         long,

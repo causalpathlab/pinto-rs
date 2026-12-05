@@ -130,7 +130,7 @@ impl PairPlot {
                 args.dose_hide_unadjusted.is_some(),
             ),
             ("--dose-hide-density", args.dose_hide_density.is_some()),
-            ("--dose-hide-zero", args.dose_hide_zero.is_some()),
+            ("--dose-show-zero", args.dose_show_zero.is_some()),
             ("--dose-y-scale", args.dose_y_scale.is_some()),
             ("--dose-tsv", args.dose_tsv.is_some()),
         ]);
@@ -170,7 +170,7 @@ impl PairPlot {
                     communities: args.dose_communities.clone(),
                     unadjusted: args.dose_hide_unadjusted != Some(true),
                     density: args.dose_hide_density != Some(true),
-                    zero: args.dose_hide_zero != Some(true),
+                    zero: args.dose_show_zero.unwrap_or(plain.zero),
                     y_scale: args.dose_y_scale.unwrap_or(plain.y_scale),
                     bandwidth: args.bandwidth,
                     tsv: args.dose_tsv.clone(),
@@ -272,8 +272,8 @@ impl PairPlot {
                 if !d.density {
                     out.push(("--dose-hide-density", None));
                 }
-                if !d.zero {
-                    out.push(("--dose-hide-zero", None));
+                if d.zero {
+                    out.push(("--dose-show-zero", None));
                 }
                 if d.y_scale != plain.y_scale {
                     out.push(("--dose-y-scale", Some(value_name(&d.y_scale))));

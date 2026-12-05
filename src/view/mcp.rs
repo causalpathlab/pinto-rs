@@ -242,7 +242,7 @@ struct ExportArgs {
     dose_unadjusted: Option<bool>,
     /// Draw the marginal dose density (default true).
     dose_density: Option<bool>,
-    /// Draw the mean with no dose as a point at dose 0 (default true).
+    /// Draw the mean with no dose as a point at dose 0 (default false).
     dose_zero: Option<bool>,
     /// linear (default), sqrt or log1p: the response axis's scale.
     dose_y_scale: Option<String>,
@@ -306,11 +306,11 @@ impl ExportArgs {
     }
 
     /// The `pinto view` flags that ask for the plot these fields do, each
-    /// field its flag of the same name but `dose_unadjusted`,
-    /// `dose_density` and `dose_zero`, which say what is shown and are
-    /// given as the flags that hide it (`--dose-hide-unadjusted`,
-    /// `--dose-hide-density`, `--dose-hide-zero`); TSV
-    /// paths as the records show them.
+    /// field its flag of the same name but `dose_unadjusted` and
+    /// `dose_density`, which say what is shown and are given as the flags
+    /// that hide it (`--dose-hide-unadjusted`, `--dose-hide-density`), and
+    /// `dose_zero`, given as `--dose-show-zero`; TSV paths as the records
+    /// show them.
     fn plot_flags(&self) -> Vec<String> {
         let shown = |p: &String| shown_path(Path::new(p));
         let mut out: Vec<String> = Vec::new();
@@ -344,6 +344,7 @@ impl ExportArgs {
             ),
             ("--dose-communities", self.dose_communities.clone()),
             ("--dose-y-scale", self.dose_y_scale.clone()),
+            ("--dose-show-zero", self.dose_zero.map(|on| on.to_string())),
             ("--dose-tsv", self.dose_tsv.as_ref().map(shown)),
         ];
         // flag and value as one word, so a value starting with a dash is
@@ -352,7 +353,6 @@ impl ExportArgs {
         let values = values.into_iter().chain([
             ("--dose-hide-unadjusted", hidden(self.dose_unadjusted)),
             ("--dose-hide-density", hidden(self.dose_density)),
-            ("--dose-hide-zero", hidden(self.dose_zero)),
         ]);
         out.extend(
             values.filter_map(|(name, value)| value.map(|v| crate::tui::flag_value(name, v))),

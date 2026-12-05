@@ -601,30 +601,35 @@ fn c_cycles_the_charts_under_the_map_and_their_settings_have_their_own_keys() {
     assert_eq!(app.lra_propensity_groups, groups);
 }
 
-/// `h` by dose hides the unadjusted curve and `O` the point with no dose
-/// (its axis then starting at the smallest dose); each shows it again, with
-/// no refit. Neither is another chart's key, and the chart saved says so.
+/// `h` by dose toggles the unadjusted curve, shown at first, and `O` the
+/// point with no dose, hidden at first (the dose axis then starts at the
+/// smallest dose), with no refit. Neither is another chart's key, and the
+/// chart saved says what was toggled.
 #[test]
-fn h_and_capital_o_by_dose_hide_and_show_their_layer() {
+fn h_and_capital_o_by_dose_toggle_their_layer() {
     use super::super::dose_plot::DoseShow;
     use super::lra::Below;
-    let layers = [('h', "--dose-hide-unadjusted"), ('O', "--dose-hide-zero")];
-    for (c, flag) in layers {
+    let layers = [
+        ('h', true, "--dose-hide-unadjusted"),
+        ('O', false, "--dose-show-zero"),
+    ];
+    for (c, at_first, flag) in layers {
         let shown = |s: &DoseShow| if c == 'h' { s.unadjusted } else { s.zero };
+        let says = |on: bool| format!("{c} {}", if on { "hides" } else { "shows" });
         let fixture = ChartRun::new();
         let dir = &fixture.dir;
         let mut app = fixture.app();
         let k = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
-        assert!(shown(&app.lra_dose_show), "{c}: shown unless hidden");
+        assert_eq!(shown(&app.lra_dose_show), at_first, "{c}");
 
         app.lra_below = Below::Propensity;
         assert!(!app.lra_key(k, None).unwrap());
-        assert!(shown(&app.lra_dose_show), "{c}");
+        assert_eq!(shown(&app.lra_dose_show), at_first, "{c}");
 
         app.lra_below = Below::Dose;
         assert!(app.lra_key(k, None).unwrap());
-        assert!(!shown(&app.lra_dose_show), "{c}");
-        assert!(app.status.contains(&format!("{c} shows")), "{}", app.status);
+        assert_eq!(shown(&app.lra_dose_show), !at_first, "{c}");
+        assert!(app.status.contains(&says(!at_first)), "{}", app.status);
         // off screen, the chart is not saved: the answer gives its command
         let height = app.bars.height;
         app.bars.height = 0;
@@ -635,8 +640,8 @@ fn h_and_capital_o_by_dose_hide_and_show_their_layer() {
         app.bars.height = height;
 
         assert!(app.lra_key(k, None).unwrap());
-        assert!(shown(&app.lra_dose_show), "{c}");
-        assert!(app.status.contains(&format!("{c} hides")), "{}", app.status);
+        assert_eq!(shown(&app.lra_dose_show), at_first, "{c}");
+        assert!(app.status.contains(&says(at_first)), "{}", app.status);
     }
 }
 

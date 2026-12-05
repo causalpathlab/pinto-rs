@@ -1327,19 +1327,19 @@ and each setting below goes only with its own plot (another is refused).
   dose (`--dose-scale sqrt`, the default, `log` or `raw`) with a
   bandwidth chosen by leave-one-tile-out risk and a pointwise 95% band
   from a bootstrap over tiles; weights are capped at 20 and the panel
-  says how many were. No dose is its own point at 0, dashed in gray across
-  the panel; equal-count dose bins (`--dose-bins`, 20) are drawn as open
+  says how many were. No dose is a gray dashed line across the panel;
+  equal-count dose bins (`--dose-bins`, 20) are drawn as open
   circles with their standard errors, the unadjusted curve dashed and ticks
   at the doses (their marginal density). Each panel has its own dose and
   response axes, the latter spanning its bars of a typical size: one over
   three times the median runs past the panel to an arrowhead. The
   unadjusted curve and the ticks go with `--dose-hide-unadjusted` and
-  `--dose-hide-density`; `--dose-hide-zero` leaves out the point at 0, each
-  dose axis then starting at its smallest dose with the dashed no-dose line
-  kept; `--dose-y-scale sqrt` or `log1p` draws the response axis on that
-  scale, the sign kept (`linear` by default), nothing refitted. A scope
-  with fewer than `--dose-min-dosed` (200) dosed receivers draws no curve
-  and says why. `--dose-communities all` (or a list) adds a panel per
+  `--dose-hide-density`; each dose axis starts at its smallest dose, and
+  `--dose-show-zero` also draws no dose as a point at 0, the axis then
+  starting there; `--dose-y-scale sqrt` or `log1p` draws the response axis
+  on that scale, the sign kept (`linear` by default), nothing refitted. A
+  scope with fewer than `--dose-min-dosed` (200) dosed receivers draws no
+  curve and says why. `--dose-communities all` (or a list) adds a panel per
   link community, each fitted as `pinto lra --link-community` fits it;
   `--dose-tsv` writes the curves, points and bins.
 
