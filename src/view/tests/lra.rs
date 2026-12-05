@@ -12,7 +12,7 @@ use crate::test_support::boxed;
 use crate::util::feature_axis::FeatureAxis;
 use crate::util::metadata::{LraOptions, LraSubset};
 use crate::view::color::Theme;
-use crate::view::curve::{self, ticks, Curve};
+use crate::view::curve::{self, tick_labels, ticks, Curve};
 use crate::view::lra::{
     lra_command, lra_table, probability_text, visible, Filter, LraView, Receivers, Sort,
 };
@@ -524,6 +524,21 @@ fn ticks_are_round_and_cover_the_range() {
     assert!(t.len() >= 3 && t.len() <= 6, "{t:?}");
     assert_eq!(ticks(1.0, 1.0), [1.0]);
     assert_eq!(ticks(f64::NAN, 1.0), [0.0]);
+}
+
+#[test]
+fn tick_labels_carry_the_decimals_their_step_needs() {
+    // a quarter step keeps its third decimal: 0.225 is not 0.23
+    assert_eq!(
+        tick_labels(&(8..=11).map(|k| f64::from(k) * 0.025).collect::<Vec<_>>()),
+        ["0.200", "0.225", "0.250", "0.275"]
+    );
+    assert_eq!(
+        tick_labels(&ticks(0.0, 0.4)),
+        ["0.0", "0.1", "0.2", "0.3", "0.4"]
+    );
+    assert_eq!(tick_labels(&[0.0, 1.0, 2.0, 3.0]), ["0", "1", "2", "3"]);
+    assert_eq!(tick_labels(&[0.0, 0.5, 1.0]), ["0.0", "0.5", "1.0"]);
 }
 
 // * Commands

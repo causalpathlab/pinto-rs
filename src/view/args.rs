@@ -432,7 +432,8 @@ pub struct ViewArgs {
                      exposure, smoothed, with a 95% band from a bootstrap over tiles\n\
                      (the --propensity-* settings).\n\
                      dose: its doubly robust response by dose (Kennedy et al. 2017), with\n\
-                     the mean at no dose as its own point (the --dose-* settings).\n\
+                     the mean at no dose as its own point at 0, dashed across the panel\n\
+                     (the --dose-* settings).\n\
                      propensity and dose fit the pair again here: nothing of them is\n\
                      stored with the run."
     )]
@@ -507,7 +508,7 @@ pub struct ViewArgs {
         value_enum,
         ignore_case = true,
         help_heading = "Ligand-receptor pairs (pinto lra)",
-        help = "With --plot dose: the dose's scale, along which it is drawn and smoothed: log (log(1 + dose)), sqrt or raw [default: log]"
+        help = "With --plot dose: the dose's scale, along which it is drawn and smoothed: log (log(1 + dose)), sqrt or raw [default: sqrt]"
     )]
     pub dose_scale: Option<DoseScaleShown>,
 
@@ -562,6 +563,26 @@ pub struct ViewArgs {
         help = "With --plot dose: leave out the marginal dose density (ticks at the dosed receivers' doses) (=false keeps it)"
     )]
     pub dose_hide_density: Option<bool>,
+
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot dose: leave out the point with no dose at dose 0, each panel's dose axis then starting at its smallest dose; the dashed no-dose line stays (=false keeps it)"
+    )]
+    pub dose_hide_zero: Option<bool>,
+
+    #[arg(
+        long,
+        value_enum,
+        ignore_case = true,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot dose: the response axis's scale, sign kept: linear, sqrt or log1p (sign(y) log(1 + |y|)); drawn only, nothing refitted [default: linear]"
+    )]
+    pub dose_y_scale: Option<DoseYScale>,
 
     #[arg(
         long,
@@ -847,13 +868,55 @@ pub enum PairPlotShown {
     Dose,
 }
 
+/// `--dose-y-scale`: how the response axis is drawn, each scale keeping the
+/// sign so a negative response stays below zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum DoseYScale {
+    /// the response itself
+    #[default]
+    Linear,
+    /// sign(y) √|y|
+    Sqrt,
+    /// sign(y) log(1 + |y|)
+    Log1p,
+}
+
+impl DoseYScale {
+    /// `y` on this scale.
+    pub fn apply(self, y: f64) -> f64 {
+        match self {
+            Self::Linear => y,
+            Self::Sqrt => y.signum() * y.abs().sqrt(),
+            Self::Log1p => y.signum() * y.abs().ln_1p(),
+        }
+    }
+
+    /// The response a value on this scale stands for.
+    pub fn invert(self, v: f64) -> f64 {
+        match self {
+            Self::Linear => v,
+            Self::Sqrt => v.signum() * v * v,
+            Self::Log1p => v.signum() * v.abs().exp_m1(),
+        }
+    }
+
+    /// The response axis's title.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "response",
+            Self::Sqrt => "response, sqrt scale",
+            Self::Log1p => "response, log1p scale",
+        }
+    }
+}
+
 /// `--dose-scale`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum DoseScaleShown {
     /// log(1 + dose)
-    #[default]
     Log,
     /// √dose
+    #[default]
     Sqrt,
     /// the dose itself
     Raw,

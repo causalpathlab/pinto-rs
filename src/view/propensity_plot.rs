@@ -10,7 +10,7 @@
 //! text.
 
 use super::color::{to_linear, Rgb, Theme};
-use super::curve::{shade, ticks};
+use super::curve::{shade, tick_labels, ticks};
 use super::lra::chart_fits::{type_code, UnknownReceiverType};
 use super::pdf::{chart_fits, chart_page, CHART_PAGE};
 use super::render::Frame;
@@ -295,7 +295,7 @@ pub fn draw(frame: &mut Raster, plot: &PropensityPlot, theme: Theme, font: Font,
     let pad = (y_hi - y_lo) * 0.06;
     let (y_lo, y_hi) = (y_lo - pad, y_hi + pad);
     let yt = ticks(y_lo, y_hi);
-    let y_labels: Vec<String> = yt.iter().map(|y| format!("{y:.2}")).collect();
+    let y_labels = tick_labels(&yt);
     let left = y_labels
         .iter()
         .map(|s| font.width(s) as i32)
@@ -376,7 +376,8 @@ pub fn draw(frame: &mut Raster, plot: &PropensityPlot, theme: Theme, font: Font,
         let px = |v: f64| {
             x0 as f32 + (((v - x_lo) / (x_hi - x_lo)).clamp(0., 1.) as f32) * (x1 - x0) as f32
         };
-        for xv in ticks(x_lo, x_hi) {
+        let xt = ticks(x_lo, x_hi);
+        for (&xv, s) in xt.iter().zip(tick_labels(&xt)) {
             let at = px(xv) as i32;
             frame.fill(
                 [
@@ -387,7 +388,6 @@ pub fn draw(frame: &mut Raster, plot: &PropensityPlot, theme: Theme, font: Font,
                 ],
                 dim,
             );
-            let s = format!("{xv:.2}");
             let tw = font.width(&s) as i32;
             text::draw(frame, font, &s, at - tw / 2, y1 + lh / 2, text_ink, bg);
         }

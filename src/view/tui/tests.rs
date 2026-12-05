@@ -601,6 +601,80 @@ fn c_cycles_the_charts_under_the_map_and_their_settings_have_their_own_keys() {
     assert_eq!(app.lra_propensity_groups, groups);
 }
 
+/// `h` by dose hides the unadjusted curve and `O` the point with no dose
+/// (its axis then starting at the smallest dose); each shows it again, with
+/// no refit. Neither is another chart's key, and the chart saved says so.
+#[test]
+fn h_and_capital_o_by_dose_hide_and_show_their_layer() {
+    use super::super::dose_plot::DoseShow;
+    use super::lra::Below;
+    let layers = [('h', "--dose-hide-unadjusted"), ('O', "--dose-hide-zero")];
+    for (c, flag) in layers {
+        let shown = |s: &DoseShow| if c == 'h' { s.unadjusted } else { s.zero };
+        let fixture = ChartRun::new();
+        let dir = &fixture.dir;
+        let mut app = fixture.app();
+        let k = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        assert!(shown(&app.lra_dose_show), "{c}: shown unless hidden");
+
+        app.lra_below = Below::Propensity;
+        assert!(!app.lra_key(k, None).unwrap());
+        assert!(shown(&app.lra_dose_show), "{c}");
+
+        app.lra_below = Below::Dose;
+        assert!(app.lra_key(k, None).unwrap());
+        assert!(!shown(&app.lra_dose_show), "{c}");
+        assert!(app.status.contains(&format!("{c} shows")), "{}", app.status);
+        // off screen, the chart is not saved: the answer gives its command
+        let height = app.bars.height;
+        app.bars.height = 0;
+        let said = app
+            .export_lra_chart(&dir.path().join("fig").to_string_lossy())
+            .unwrap();
+        assert!(said.contains(flag), "{said}");
+        app.bars.height = height;
+
+        assert!(app.lra_key(k, None).unwrap());
+        assert!(shown(&app.lra_dose_show), "{c}");
+        assert!(app.status.contains(&format!("{c} hides")), "{}", app.status);
+    }
+}
+
+/// `Y` by dose steps the response axis through linear, sqrt and log1p,
+/// with no refit; the chart saved says which.
+#[test]
+fn capital_y_by_dose_steps_the_response_axis_scale() {
+    use super::super::args::DoseYScale;
+    use super::lra::Below;
+    let fixture = ChartRun::new();
+    let dir = &fixture.dir;
+    let mut app = fixture.app();
+    let y = KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::NONE);
+    assert_eq!(app.lra_dose_show.y_scale, DoseYScale::Linear);
+
+    app.lra_below = Below::Propensity;
+    assert!(!app.lra_key(y, None).unwrap());
+    assert_eq!(app.lra_dose_show.y_scale, DoseYScale::Linear);
+
+    app.lra_below = Below::Dose;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        assert!(app.lra_key(y, None).unwrap());
+        seen.push(app.lra_dose_show.y_scale);
+    }
+    assert_eq!(
+        seen,
+        [DoseYScale::Sqrt, DoseYScale::Log1p, DoseYScale::Linear]
+    );
+    app.lra_key(y, None).unwrap();
+    assert!(app.status.contains("sqrt"), "{}", app.status);
+    app.bars.height = 0;
+    let said = app
+        .export_lra_chart(&dir.path().join("fig").to_string_lossy())
+        .unwrap();
+    assert!(said.contains("--dose-y-scale=sqrt"), "{said}");
+}
+
 /// The app on the small lra run, the layer open and its first pair drawn.
 fn app_on_a_pair<'a>(
     base: &'a Base,
@@ -1388,11 +1462,11 @@ fn a_chart_off_screen_says_the_command_that_draws_it() {
         assert!(said.contains(&want), "{want} missing: {said}");
     }
     app.lra_below = super::lra::Below::Dose;
-    app.lra_dose_scale = super::super::args::DoseScaleShown::Sqrt;
+    app.lra_dose_scale = super::super::args::DoseScaleShown::Log;
     let said = app
         .export_lra_chart(&dir.path().join("fig").to_string_lossy())
         .unwrap();
-    assert!(said.contains("--dose-scale=sqrt"), "{said}");
+    assert!(said.contains("--dose-scale=log"), "{said}");
 }
 
 /// The rounds are read again only when the run's folder changed.

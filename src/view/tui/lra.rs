@@ -105,6 +105,15 @@ fn not_saved(why: &str) -> String {
     format!("; the chart is not saved: {why}")
 }
 
+/// What a key that toggles a layer of the response by dose does next.
+fn hides(shown: bool) -> &'static str {
+    if shown {
+        "hides"
+    } else {
+        "shows"
+    }
+}
+
 /// What the layer draws under the map: `c` steps from nothing through the
 /// curve, the links by type and the responses by propensity and by dose
 /// (fitted on demand, so last), then back to nothing; `C` steps back.
@@ -346,8 +355,15 @@ impl App<'_> {
                 self.status = self.below_status();
                 self.need_map = true;
             }
-            KeyCode::Char('S') if self.chart_keys(Below::Dose) => {
-                self.lra_dose_scale = next_value(&self.lra_dose_scale);
+            KeyCode::Char(c @ ('S' | 'h' | 'O' | 'Y')) if self.chart_keys(Below::Dose) => {
+                // S refits the pair; the others draw again from the fit kept
+                let show = &mut self.lra_dose_show;
+                match c {
+                    'S' => self.lra_dose_scale = next_value(&self.lra_dose_scale),
+                    'h' => show.unadjusted = !show.unadjusted,
+                    'O' => show.zero = !show.zero,
+                    _ => show.y_scale = next_value(&show.y_scale),
+                }
                 self.status = self.below_status();
                 self.need_map = true;
             }
@@ -410,19 +426,23 @@ impl App<'_> {
                 self.lra_propensity_groups
             ),
             Below::Dose => format!(
-                "response by dose on a {} scale{}, the pair fitted again: S scale, a {}, c \
-                 hides it, C back",
+                "response by dose on a {} scale{}, response axis {}, the pair fitted again: S \
+                 scale, a {}, h {} the unadjusted curve, O {} the point with no dose, Y the \
+                 response axis, c hides it, C back",
                 super::super::value_name(&self.lra_dose_scale),
                 if self.dose_communities_drawn() {
                     " in every link community"
                 } else {
                     ""
                 },
+                super::super::value_name(&self.lra_dose_show.y_scale),
                 if self.dose_communities_drawn() {
                     "the table's scope alone"
                 } else {
                     "every link community"
                 },
+                hides(self.lra_dose_show.unadjusted),
+                hides(self.lra_dose_show.zero),
             ),
             Below::Nothing => String::new(),
         }
@@ -915,7 +935,7 @@ impl App<'_> {
             &self.base.run.manifest,
             self.lra_dose_scale.scale(),
             &opts,
-            Default::default(),
+            self.lra_dose_show,
             communities,
         )
         .ok()
@@ -1014,6 +1034,9 @@ impl App<'_> {
             Below::Dose => Some(PairPlot::Dose(DoseSettings {
                 scale: self.lra_dose_scale,
                 communities: self.dose_communities_drawn().then(|| "all".into()),
+                unadjusted: self.lra_dose_show.unadjusted,
+                zero: self.lra_dose_show.zero,
+                y_scale: self.lra_dose_show.y_scale,
                 ..Default::default()
             })),
             _ => None,
