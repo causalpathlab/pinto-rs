@@ -234,7 +234,8 @@ fn community_shards_merged_write_the_community_runs_tables() {
             shard_path(&out, s, Some(1))
         })
         .collect();
-    let merged = at("merged");
+    // into a folder not made yet, as a cluster job's --out may be
+    let merged = at("new/merged");
     merge(&files, &merged).unwrap();
     let (merged_table, merged_curve) = table_and_thresholds_paths(&merged, &[], Some(1));
     for (a, b) in [(&whole_table, &merged_table), (&whole_curve, &merged_curve)] {

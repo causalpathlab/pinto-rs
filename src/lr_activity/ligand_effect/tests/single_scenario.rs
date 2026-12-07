@@ -1016,11 +1016,16 @@ fn simulate_shards_merged_give_the_whole_call() {
             sim_path(&out, s)
         })
         .collect();
-    merge(&files, &at("grid_merged")).unwrap();
+    // into a folder not made yet
+    merge(&files, &at("new/grid_merged")).unwrap();
     let (_, whole) =
         read_table_columns(&lra_simulate_path(&at("grid")), &["ligand"], &cols).unwrap();
-    let (_, merged) =
-        read_table_columns(&lra_simulate_path(&at("grid_merged")), &["ligand"], &cols).unwrap();
+    let (_, merged) = read_table_columns(
+        &lra_simulate_path(&at("new/grid_merged")),
+        &["ligand"],
+        &cols,
+    )
+    .unwrap();
     for ((col, a), b) in cols.iter().zip(&whole).zip(&merged) {
         assert_eq!(bits(a), bits(b), "grid {col}");
     }

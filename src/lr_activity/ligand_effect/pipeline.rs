@@ -737,6 +737,8 @@ fn own_manifest(shard_manifest: &Path, out: &str) -> anyhow::Result<std::path::P
 /// `out` as a run without `--shard` writes them, recorded in its manifest.
 pub fn merge(shards: &[String], out: &str) -> anyhow::Result<()> {
     let files = shard::read_set(shards)?;
+    // out's folder, as a run without --shard makes it
+    legume_numeric::matrix::common_io::mkdir_parent(out)?;
     if matches!(files[0], shard::Contents::Simulate(_)) {
         return merge_sim(files, out);
     }
