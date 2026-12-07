@@ -5,24 +5,22 @@
 //! receivers' propensities. Read on demand for one pair, never stored with
 //! the run.
 //!
-//! Drawn into legume-tui's raster frame as the threshold-response curve
-//! is: on screen and in a PNG as pixels, in a PDF with its text kept as
-//! text.
+//! Drawn on a [`Sheet`]: on screen and in a PNG as pixels, in a PDF as
+//! paths and text.
 
 use super::color::{to_linear, Rgb, Theme};
-use super::curve::{shade, tick_labels, ticks};
+use super::curve::{tick_labels, ticks};
 use super::lra::chart_fits::{type_code, UnknownReceiverType};
-use super::pdf::{chart_fits, chart_page, CHART_PAGE};
 use super::render::Frame;
+use super::sheet::{cut, fitting, x_labels, Anchor, Figure, Sheet, Vector};
 use crate::lr_activity::ligand_effect::potential_outcomes::{DoseGroupOutcomes, ReceiverOutcomes};
 use crate::lr_activity::ligand_effect::propensity_curves::{
     propensity_curves, PropensityCurve, PropensityCurveInputs, PropensityCurveMode,
     PropensityCurveOpts,
 };
-use legume_tui::export::Page;
 use legume_tui::map::colour::Lin;
-use legume_tui::map::raster::{self, Frame as Raster};
-use legume_tui::map::text::{self, Font};
+use legume_tui::map::raster::Frame as Raster;
+use legume_tui::map::text::Font;
 use std::io::Write as _;
 
 /// Most rug ticks drawn per panel.
@@ -259,18 +257,39 @@ fn group_ink(theme: Theme, g: usize) -> Rgb {
     }
 }
 
-/// Draw `plot` over the whole of `frame` in `font` (titles in `bold`).
-pub fn draw(frame: &mut Raster, plot: &PropensityPlot, theme: Theme, font: Font, bold: Font) {
+/// The key under the panels.
+fn key(plot: &PropensityPlot, groups: usize) -> String {
+    let groups_key = if groups > 2 {
+        "groups by dose, lowest first: blue, red, green, purple, brown, teal"
+    } else {
+        "blue: at or below the threshold, red: above"
+    };
+    format!(
+        "{groups_key}; solid: {}, 95% band; dashed: outcome model",
+        match plot.mode {
+            PropensityCurveMode::Aipw => "doubly robust",
+            PropensityCurveMode::Observed => "observed",
+            PropensityCurveMode::Model => "outcome model",
+        }
+    )
+}
+
+/// Draw `plot` over the whole of `s` in `font` (titles in `bold`). Room is
+/// kept for the title and the key only when they are drawn.
+pub fn draw<S: Sheet>(s: &mut S, plot: &PropensityPlot, theme: Theme, font: Font, bold: Font) {
     let page = theme.page();
-    let bg = frame.background();
     let (text_ink, dim, hint) = (
         to_linear(page.text),
         to_linear(page.muted),
         to_linear(page.hint),
     );
-    let (w, h) = (frame.w as i32, frame.h as i32);
+    let (w, h) = s.size();
     let lh = font.line_height() as i32;
-    text::draw(frame, bold, &plot.title, lh / 2, lh / 4, text_ink, bg);
+    let titled = !plot.title.is_empty();
+    if titled {
+        let title = cut(s, bold, &plot.title, w - lh);
+        s.text(bold, &title, (lh / 2, lh / 4), Anchor::Left, text_ink);
+    }
     let n = plot.panels.len().max(1) as i32;
     // the y range over every panel's curves and bands
     let ys = plot
@@ -289,81 +308,73 @@ pub fn draw(frame: &mut Raster, plot: &PropensityPlot, theme: Theme, font: Font,
             .iter()
             .find_map(|p| p.error.as_deref())
             .unwrap_or("no curves: too few receivers at every threshold");
-        text::draw(frame, font, why, lh / 2, 2 * lh, text_ink, bg);
+        s.text(font, why, (lh / 2, 2 * lh), Anchor::Left, text_ink);
         return;
     }
+    let groups = plot
+        .panels
+        .iter()
+        .map(|p| p.curves.len())
+        .max()
+        .unwrap_or(2);
+    let key = key(plot, groups);
+    let keyed = s.width(font, &key) <= w - lh;
     let pad = (y_hi - y_lo) * 0.06;
     let (y_lo, y_hi) = (y_lo - pad, y_hi + pad);
     let yt = ticks(y_lo, y_hi);
     let y_labels = tick_labels(&yt);
-    let left = y_labels
-        .iter()
-        .map(|s| font.width(s) as i32)
-        .max()
-        .unwrap_or(0)
-        + lh * 2;
-    let (top, bottom, right, gap) = (lh * 3, lh * 5, lh, lh * 2);
+    let left = y_labels.iter().map(|l| s.width(font, l)).max().unwrap_or(0) + lh * 2;
+    // the title's line, then each panel's heading line
+    let top = if titled { lh * 3 } else { lh * 2 };
+    let bottom = if keyed { lh * 5 } else { lh * 3 };
+    let (right, gap) = (lh, lh * 2);
     let pw = ((w - left - right - gap * (n - 1)) / n).max(4);
     let (y0, y1) = (top, (h - bottom).max(top + 2));
     let py = |v: f64| {
         let t = ((v - y_lo) / (y_hi - y_lo)).clamp(0., 1.) as f32;
         y1 as f32 - t * (y1 - y0) as f32
     };
-    text::draw_vertical(
-        frame,
-        font,
-        "response",
-        (lh / 4, (y0 + y1) / 2 + 2 * lh),
-        text_ink,
-        bg,
-    );
+    s.text_up(font, "response", (lh / 4, (y0 + y1) / 2 + 2 * lh), text_ink);
     for (j, p) in plot.panels.iter().enumerate() {
         let x0 = left + j as i32 * (pw + gap);
         let x1 = x0 + pw;
-        let head = match (&p.error, p.cutoffs.as_slice()) {
-            (Some(_), _) => "no estimate".to_string(),
-            (None, [t]) => format!("threshold {t:.3}  (q{:.0})", 100. * p.quantiles[0]),
+        // the heading, else its short form, as wide as the panel and its gap
+        let (head, short) = match (&p.error, p.cutoffs.as_slice()) {
+            (Some(_), _) => ("no estimate".to_string(), "no estimate".to_string()),
+            (None, [t]) => {
+                let q = format!("q{:.0}", 100. * p.quantiles[0]);
+                (format!("threshold {t:.3}  ({q})"), q)
+            }
             (None, cuts) => {
                 let at: Vec<String> = cuts
                     .iter()
                     .zip(&p.quantiles)
                     .map(|(t, q)| format!("{t:.3} (q{:.0})", 100. * q))
                     .collect();
+                let qs: Vec<String> = p
+                    .quantiles
+                    .iter()
+                    .map(|q| format!("q{:.0}", 100. * q))
+                    .collect();
                 let how = if p.searched { ", searched" } else { "" };
-                format!("cutoffs {}{how}", at.join(", "))
+                (format!("cutoffs {}{how}", at.join(", ")), qs.join(","))
             }
         };
-        text::draw(frame, font, &head, x0, top - lh * 3 / 2, text_ink, bg);
-        frame.fill(
-            [x0 as usize, y1 as usize, x1 as usize, y1 as usize + 1],
-            dim,
-        );
-        frame.fill(
-            [x0 as usize, y0 as usize, x0 as usize + 1, y1 as usize + 1],
-            dim,
-        );
+        if let Some(head) = fitting(s, font, (pw + gap - lh / 2).min(w - x0), &[&head, &short]) {
+            s.text(font, head, (x0, top - lh * 3 / 2), Anchor::Left, text_ink);
+        }
+        s.fill([x0, y1, x1, y1 + 1], dim);
+        s.fill([x0, y0, x0 + 1, y1 + 1], dim);
         if j == 0 {
-            for (&y, s) in yt.iter().zip(&y_labels) {
+            for (&y, l) in yt.iter().zip(&y_labels) {
                 let at = py(y) as i32;
-                frame.fill(
-                    [
-                        (x0 - lh / 3) as usize,
-                        at as usize,
-                        x0 as usize,
-                        at as usize + 1,
-                    ],
-                    dim,
-                );
-                let tw = font.width(s) as i32;
-                text::draw(frame, font, s, x0 - lh / 2 - tw, at - lh / 2, text_ink, bg);
+                s.fill([x0 - lh / 3, at, x0, at + 1], dim);
+                s.text(font, l, (x0 - lh / 2, at - lh / 2), Anchor::Right, text_ink);
             }
         }
         if let Some(why) = &p.error {
-            let short: String = why
-                .chars()
-                .take(((pw / lh.max(1)) * 2).max(8) as usize)
-                .collect();
-            text::draw(frame, font, &short, x0 + lh / 2, y0 + lh, hint, bg);
+            let short = cut(s, font, why, pw - lh / 2);
+            s.text(font, &short, (x0 + lh / 2, y0 + lh), Anchor::Left, hint);
             continue;
         }
         let xs = p.curves.iter().flat_map(|c| c.x.iter()).copied();
@@ -377,25 +388,20 @@ pub fn draw(frame: &mut Raster, plot: &PropensityPlot, theme: Theme, font: Font,
             x0 as f32 + (((v - x_lo) / (x_hi - x_lo)).clamp(0., 1.) as f32) * (x1 - x0) as f32
         };
         let xt = ticks(x_lo, x_hi);
-        for (&xv, s) in xt.iter().zip(tick_labels(&xt)) {
-            let at = px(xv) as i32;
-            frame.fill(
-                [
-                    at as usize,
-                    y1 as usize,
-                    at as usize + 1,
-                    (y1 + lh / 3) as usize,
-                ],
-                dim,
-            );
-            let tw = font.width(&s) as i32;
-            text::draw(frame, font, &s, at - tw / 2, y1 + lh / 2, text_ink, bg);
+        let placed: Vec<(i32, String)> = xt
+            .iter()
+            .map(|&v| px(v) as i32)
+            .zip(tick_labels(&xt))
+            .collect();
+        for &(at, _) in &placed {
+            s.fill([at, y1, at + 1, y1 + lh / 3], dim);
         }
+        x_labels(s, font, placed, y1 + lh / 2, text_ink);
         // rug under the axis
         for &v in &p.rug {
             if (x_lo..=x_hi).contains(&v) {
-                let at = px(v) as usize;
-                frame.fill([at, (y1 - lh / 4) as usize, at + 1, y1 as usize], dim);
+                let at = px(v) as i32;
+                s.rug(at, (y1 - lh / 4, y1), dim);
             }
         }
         for c in &p.curves {
@@ -404,12 +410,12 @@ pub fn draw(frame: &mut Raster, plot: &PropensityPlot, theme: Theme, font: Font,
                 .filter(|&k| c.lo[k].is_finite() && c.hi[k].is_finite())
                 .map(|k| (px(c.x[k]), py(c.hi[k]), py(c.lo[k])))
                 .collect();
-            shade(frame, &band, ink, 0.16);
-            line(frame, (&c.x, &c.fit), &px, &py, ink, false, 1.0);
+            s.band(&band, ink, 0.16);
+            line(s, (&c.x, &c.fit), &px, &py, ink, false, 1.0);
         }
         for c in &p.model {
             line(
-                frame,
+                s,
                 (&c.x, &c.fit),
                 &px,
                 &py,
@@ -419,49 +425,32 @@ pub fn draw(frame: &mut Raster, plot: &PropensityPlot, theme: Theme, font: Font,
             );
         }
     }
-    let groups = plot
-        .panels
-        .iter()
-        .map(|p| p.curves.len())
-        .max()
-        .unwrap_or(2);
     let xt = if groups > 2 {
         "score: mean propensity of a dose above each cutoff"
     } else {
         "propensity of exposure"
     };
-    let tw = font.width(xt) as i32;
-    text::draw(
-        frame,
-        font,
-        xt,
-        (left + w - right - tw) / 2,
-        y1 + lh * 3 / 2,
-        text_ink,
-        bg,
-    );
-    let groups_key = if groups > 2 {
-        "groups by dose, lowest first: blue, red, green, purple, brown, teal"
-    } else {
-        "blue: at or below the threshold, red: above"
-    };
-    let key = format!(
-        "{groups_key}; solid: {}, 95% band; dashed: outcome model",
-        match plot.mode {
-            PropensityCurveMode::Aipw => "doubly robust",
-            PropensityCurveMode::Observed => "observed",
-            PropensityCurveMode::Model => "outcome model",
-        }
-    );
-    if font.width(&key) as i32 <= w - lh {
-        text::draw(frame, font, &key, lh / 2, h - lh - lh / 4, hint, bg);
+    if s.width(font, xt) <= w - lh {
+        s.text(
+            font,
+            xt,
+            (
+                ((left + w - right) / 2).min(w - lh / 2 - s.width(font, xt) / 2),
+                y1 + lh * 3 / 2,
+            ),
+            Anchor::Centre,
+            text_ink,
+        );
+    }
+    if keyed {
+        s.text(font, &key, (lh / 2, h - lh - lh / 4), Anchor::Left, hint);
     }
 }
 
 /// `y` against `x` as a line through its finite points; dashed every
-/// other segment; `width` pixels wide.
-pub(super) fn line(
-    frame: &mut Raster,
+/// other segment; `width` wide.
+pub(super) fn line<S: Sheet>(
+    s: &mut S,
     (x, y): (&[f64], &[f64]),
     px: &dyn Fn(f64) -> f32,
     py: &dyn Fn(f64) -> f32,
@@ -469,8 +458,6 @@ pub(super) fn line(
     dashed: bool,
     width: f32,
 ) {
-    // a wider line is hairlines side by side, a pixel apart
-    let strands = width.round().max(1.0) as i32;
     for k in 1..x.len() {
         if dashed && k % 2 == 0 {
             continue;
@@ -480,25 +467,15 @@ pub(super) fn line(
             continue;
         }
         let (p, q) = ((px(x[k - 1]), py(a)), (px(x[k]), py(b)));
-        let len = (q.0 - p.0).hypot(q.1 - p.1).max(f32::EPSILON);
-        let normal = ((p.1 - q.1) / len, (q.0 - p.0) / len);
-        for s in 0..strands {
-            let o = s as f32 - (strands - 1) as f32 / 2.0;
-            let shift = |(u, v): (f32, f32)| (u + o * normal.0, v + o * normal.1);
-            raster::edge(
-                frame,
-                shift(p),
-                shift(q),
-                (0., 0.),
-                ink,
-                if dashed { 0.7 } else { 1.0 },
-            );
-        }
+        s.segment(p, q, width, ink, if dashed { 0.7 } else { 1.0 });
     }
 }
 
 /// Width of a still at export scale 1.
 pub const STILL_WIDTH: usize = 1600;
+
+/// The plot's height over its width.
+const ASPECT: f32 = 0.45;
 
 /// A still's height `w` wide.
 pub fn still_height(w: usize) -> usize {
@@ -512,6 +489,14 @@ pub fn still(plot: &PropensityPlot, (w, h): (usize, usize), theme: Theme) -> Fra
     render(plot, (w, h), theme, cell)
 }
 
+/// The plot as `figure` asks for it in a PNG: its page at
+/// [`super::sheet::PNG_DPI`] (less for big text), its text in points.
+pub fn figure_still(plot: &PropensityPlot, figure: &Figure, theme: Theme) -> anyhow::Result<Frame> {
+    figure.png(ASPECT, theme.background(), |s, font, bold| {
+        draw(s, plot, theme, font, bold)
+    })
+}
+
 /// The plot as pixels, `w × h`, its text drawn for lines `cell_px` tall.
 pub fn render(plot: &PropensityPlot, (w, h): (usize, usize), theme: Theme, cell_px: f32) -> Frame {
     let bg = theme.background();
@@ -521,13 +506,10 @@ pub fn render(plot: &PropensityPlot, (w, h): (usize, usize), theme: Theme, cell_
     Frame::from_raster(&frame, bg)
 }
 
-/// The plot as a PDF page, its text kept as text.
-pub fn page(plot: &PropensityPlot, theme: Theme) -> Result<Page, &'static str> {
-    let (w, h) = CHART_PAGE.px(0.45);
-    chart_fits(w, h)?;
-    let (font, bold) = CHART_PAGE.fonts();
-    let (page, ()) = chart_page((w, h), theme, |frame| draw(frame, plot, theme, font, bold));
-    Ok(page)
+/// The plot as a vector PDF page, as `figure` asks.
+pub fn page(plot: &PropensityPlot, figure: &Figure, theme: Theme) -> Vector {
+    let bg = to_linear(theme.background());
+    figure.pdf(ASPECT, bg, |s, font, bold| draw(s, plot, theme, font, bold))
 }
 
 #[cfg(test)]
@@ -571,7 +553,8 @@ mod tests {
         for theme in [Theme::Dark, Theme::Light] {
             let f = still(&p, (1200, still_height(1200)), theme);
             assert_eq!((f.w, f.h), (1200, still_height(1200)));
-            assert!(page(&p, theme).is_ok());
+            let pdf = page(&p, &Figure::default(), theme).finish();
+            crate::view::sheet::testing::vector_page(&pdf);
         }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("c.tsv");

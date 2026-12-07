@@ -7,17 +7,16 @@
 //! thresholds, weighted by their evidence: it is drawn dashed across the
 //! plot, and the threshold it leans on most is ringed.
 //!
-//! Drawn into legume-tui's raster frame as the structure plot is: on screen
-//! and in a PNG as pixels, in a PDF with its text kept as text.
+//! Drawn on a [`Sheet`]: on screen and in a PNG as pixels, in a PDF as
+//! paths and text.
 
 use super::color::{to_linear, Rgb, Theme};
-use super::pdf::{chart_fits, chart_page, CHART_PAGE};
 use super::render::Frame;
+use super::sheet::{cut, fitting, x_labels, Anchor, Figure, Sheet, Vector};
 use crate::lr_activity::ligand_effect::output::CurveRow;
-use legume_tui::export::Page;
 use legume_tui::map::colour::Lin;
-use legume_tui::map::raster::{self, Canvas, Frame as Raster, Shape};
-use legume_tui::map::text::{self, Font};
+use legume_tui::map::raster::Frame as Raster;
+use legume_tui::map::text::Font;
 
 /// What the plot shows.
 pub struct Curve {
@@ -46,13 +45,20 @@ fn ink(theme: Theme) -> Rgb {
     }
 }
 
-/// `x` at about three significant digits, signed: `+12%`, `-0.5%`.
-fn label(x: f64) -> String {
-    if x.abs() >= 10. || x == 0. {
-        format!("{x:+.0}%")
-    } else {
-        format!("{x:+.1}%")
-    }
+/// Percent ticks as their labels, signed, with the decimals that say each
+/// exactly (`-0.25%`, not `-0.2%`).
+pub(crate) fn percent_labels(ticks: &[f64]) -> Vec<String> {
+    tick_labels(ticks)
+        .into_iter()
+        .zip(ticks)
+        .map(|(l, &t)| {
+            if t > 0. {
+                format!("+{l}%")
+            } else {
+                format!("{l}%")
+            }
+        })
+        .collect()
 }
 
 /// Three to six round ticks covering `lo..=hi`.
@@ -126,29 +132,53 @@ fn layout(c: &Curve) -> (Vec<CurveRow>, Option<(f64, f64)>) {
     (pts, Some((lo - pad, hi + pad)))
 }
 
-/// Draw `c` over the whole of `frame` in `font` (titles in `bold`).
-pub fn draw(frame: &mut Raster, c: &Curve, theme: Theme, font: Font, bold: Font) {
+/// The key's two lines: both drawn, or neither (the dashes and the ring
+/// need the second).
+fn key(simultaneous: bool) -> [&'static str; 2] {
+    [
+        if simultaneous {
+            "line: effect at each threshold; whiskers: pointwise 95%; shade: simultaneous 95% band"
+        } else {
+            "line: effect at each threshold; whiskers and shade: pointwise 95%"
+        },
+        if simultaneous {
+            "dashed: the table's effect, averaged over thresholds; ring: the threshold it weighs most"
+        } else {
+            "dashed: the table's effect, averaged over thresholds; ring: the doubly robust average's top"
+        },
+    ]
+}
+
+/// Draw `c` over the whole of `s` in `font` (titles in `bold`). Room is
+/// kept for the title and the key only when they are drawn.
+pub fn draw<S: Sheet>(s: &mut S, c: &Curve, theme: Theme, font: Font, bold: Font) {
     let page = theme.page();
-    let bg = frame.background();
     let (text_ink, dim) = (to_linear(page.text), to_linear(page.muted));
-    let (w, h) = (frame.w as i32, frame.h as i32);
+    let (w, h) = s.size();
     let lh = font.line_height() as i32;
-    text::draw(frame, bold, &c.title, lh / 2, lh / 4, text_ink, bg);
+    let top = if c.title.is_empty() {
+        lh / 2
+    } else {
+        let title = cut(s, bold, &c.title, w - lh);
+        s.text(bold, &title, (lh / 2, lh / 4), Anchor::Left, text_ink);
+        lh * 2
+    };
     let (pts, range) = layout(c);
     let Some((y_lo, y_hi)) = range else {
         let msg = "no threshold-response curve: not estimable at any threshold";
-        text::draw(frame, font, msg, lh / 2, 2 * lh, text_ink, bg);
+        s.text(font, msg, (lh / 2, 2 * lh), Anchor::Left, text_ink);
         return;
     };
-    let ys = ticks(y_lo, y_hi);
-    let y_labels: Vec<String> = ys.iter().map(|&y| label(y)).collect();
-    let left = y_labels
+    let simultaneous = pts
         .iter()
-        .map(|s| font.width(s) as i32)
-        .max()
-        .unwrap_or(0)
-        + lh * 2;
-    let (top, bottom, right) = (lh * 2, lh * 5, lh);
+        .any(|p| p.band_lo.is_finite() && p.band_hi.is_finite());
+    let key = key(simultaneous);
+    let keyed = key.iter().all(|line| s.width(font, line) <= w - lh);
+    let ys = ticks(y_lo, y_hi);
+    let y_labels = percent_labels(&ys);
+    let left = y_labels.iter().map(|l| s.width(font, l)).max().unwrap_or(0) + lh * 2;
+    let bottom = if keyed { lh * 5 } else { lh * 3 };
+    let right = lh;
     let (x0, x1, y0, y1) = (
         left,
         (w - right).max(left + 2),
@@ -161,71 +191,36 @@ pub fn draw(frame: &mut Raster, c: &Curve, theme: Theme, font: Font, bold: Font)
         y1 as f32 - t * (y1 - y0) as f32
     };
     // Axes and the zero line.
-    frame.fill(
-        [x0 as usize, y1 as usize, x1 as usize, y1 as usize + 1],
-        dim,
-    );
-    frame.fill(
-        [x0 as usize, y0 as usize, x0 as usize + 1, y1 as usize + 1],
-        dim,
-    );
-    dashed(frame, (x0, x1), py(0.) as usize, 2, 1, dim);
-    for (&y, s) in ys.iter().zip(&y_labels) {
+    s.fill([x0, y1, x1, y1 + 1], dim);
+    s.fill([x0, y0, x0 + 1, y1 + 1], dim);
+    dashed(s, (x0, x1), py(0.) as i32, 2, 1, dim);
+    for (&y, l) in ys.iter().zip(&y_labels) {
         let at = py(y) as i32;
-        frame.fill(
-            [
-                (x0 - lh / 3) as usize,
-                at as usize,
-                x0 as usize,
-                at as usize + 1,
-            ],
-            dim,
-        );
-        let tw = font.width(s) as i32;
-        text::draw(frame, font, s, x0 - lh / 2 - tw, at - lh / 2, text_ink, bg);
+        s.fill([x0 - lh / 3, at, x0, at + 1], dim);
+        s.text(font, l, (x0 - lh / 2, at - lh / 2), Anchor::Right, text_ink);
     }
-    for k in 0..=4 {
-        let q = k as f64 / 4.;
-        let at = px(q) as i32;
-        frame.fill(
-            [
-                at as usize,
-                y1 as usize,
-                at as usize + 1,
-                (y1 + lh / 3) as usize,
-            ],
-            dim,
-        );
-        let s = format!("{}", k * 25);
-        let tw = font.width(&s) as i32;
-        text::draw(frame, font, &s, at - tw / 2, y1 + lh / 2, text_ink, bg);
+    let quarters = (0..=4).map(|k| (px(k as f64 / 4.) as i32, format!("{}", k * 25)));
+    for (at, _) in quarters.clone() {
+        s.fill([at, y1, at + 1, y1 + lh / 3], dim);
     }
-    let xt = "exposure threshold: percentile of the positive exposures";
-    let tw = font.width(xt) as i32;
-    text::draw(
-        frame,
-        font,
-        xt,
-        (x0 + x1 - tw) / 2,
-        y1 + lh * 3 / 2,
-        text_ink,
-        bg,
-    );
-    text::draw_vertical(
-        frame,
-        font,
-        "% change",
-        (lh / 4, (y0 + y1) / 2 + 2 * lh),
-        text_ink,
-        bg,
-    );
+    x_labels(s, font, quarters, y1 + lh / 2, text_ink);
+    let titles = [
+        "exposure threshold: percentile of the positive exposures",
+        "threshold: exposure percentile",
+        "threshold percentile",
+    ];
+    if let Some(xt) = fitting(s, font, w - lh, &titles) {
+        let at = ((x0 + x1) / 2).clamp(
+            lh / 2 + s.width(font, xt) / 2,
+            w - lh / 2 - s.width(font, xt) / 2,
+        );
+        s.text(font, xt, (at, y1 + lh * 3 / 2), Anchor::Centre, text_ink);
+    }
+    s.text_up(font, "% change", (lh / 4, (y0 + y1) / 2 + 2 * lh), text_ink);
 
     let line = to_linear(ink(theme));
     // The simultaneous band, else the pointwise interval, column by column
     // between its points.
-    let simultaneous = pts
-        .iter()
-        .any(|p| p.band_lo.is_finite() && p.band_hi.is_finite());
     let band: Vec<(f32, f32, f32)> = pts
         .iter()
         .map(|p| match simultaneous {
@@ -235,22 +230,13 @@ pub fn draw(frame: &mut Raster, c: &Curve, theme: Theme, font: Font, bold: Font)
         .filter(|(_, hi, lo)| hi.is_finite() && lo.is_finite())
         .map(|(q, hi, lo)| (px(q), py(hi), py(lo)))
         .collect();
-    shade(frame, &band, line, 0.16);
+    s.band(&band, line, 0.16);
     // Pointwise intervals, the curve and its points.
     let r = (lh as f32 / 5.).max(1.5);
     for p in &pts {
         if p.lo.is_finite() && p.hi.is_finite() {
             let x = px(p.quantile);
-            for dx in [-0.5, 0.5] {
-                raster::edge(
-                    frame,
-                    (x + dx, py(p.hi)),
-                    (x + dx, py(p.lo)),
-                    (0., 0.),
-                    line,
-                    0.9,
-                );
-            }
+            s.segment((x, py(p.hi)), (x, py(p.lo)), 2., line, 0.9);
         }
     }
     for w in pts.windows(2) {
@@ -259,100 +245,52 @@ pub fn draw(frame: &mut Raster, c: &Curve, theme: Theme, font: Font, bold: Font)
             (px(a.quantile), py(a.effect)),
             (px(b.quantile), py(b.effect)),
         );
-        raster::edge(frame, pa, pb, (0., 0.), line, 1.);
+        s.segment(pa, pb, 1., line, 1.);
     }
     // The table's average, dashed across the plot.
     if let Some(avg) = c.average.map(pct).filter(|v| v.is_finite()) {
-        dashed(
-            frame,
-            (x0, x1),
-            py(avg) as usize,
-            (lh / 2).max(4),
-            2,
-            text_ink,
-        );
+        dashed(s, (x0, x1), py(avg) as i32, (lh / 2).max(4), 2, text_ink);
     }
     for p in &pts {
-        let (x, y) = (px(p.quantile), py(p.effect));
-        raster::stamp(frame, x, y, r, Shape::Circle, line, 1.);
+        let at = (px(p.quantile), py(p.effect));
+        s.disc(at, r, line);
         let ringed = c
             .top
             .is_some_and(|t| (t - p.tau).abs() <= 1e-6 * t.abs().max(1.));
         if ringed {
-            raster::ring(frame, x, y, r + 1.5, text_ink);
+            s.ring(at, r + 1.5, text_ink);
         }
     }
-    let key = [
-        if simultaneous {
-            "line: effect at each threshold; whiskers: pointwise 95%; shade: simultaneous 95% band"
-        } else {
-            "line: effect at each threshold; whiskers and shade: pointwise 95%"
-        },
-        if simultaneous {
-            "dashed: the table's effect, averaged over thresholds; ring: the threshold it weighs most"
-        } else {
-            "dashed: the table's effect, averaged over thresholds; ring: the doubly robust average's top"
-        },
-    ];
-    // Both lines or neither: the dashes and the ring need the second.
-    if key.iter().all(|line| font.width(line) as i32 <= w - lh) {
-        for (k, line) in key.iter().enumerate() {
+    if keyed {
+        let hint = to_linear(page.hint);
+        for (k, l) in key.iter().enumerate() {
             let y = h - (2 - k as i32) * lh - lh / 4;
-            text::draw(frame, font, line, lh / 2, y, to_linear(page.hint), bg);
+            s.text(font, l, (lh / 2, y), Anchor::Left, hint);
         }
     }
 }
 
 /// A dashed line from column `x0` to `x1` at row `y`: dashes `dash` long,
-/// gaps as long, `thick` pixels.
-pub(super) fn dashed(
-    frame: &mut Raster,
+/// gaps as long, `thick` thick.
+pub(super) fn dashed<S: Sheet>(
+    s: &mut S,
     (x0, x1): (i32, i32),
-    y: usize,
+    y: i32,
     dash: i32,
-    thick: usize,
+    thick: i32,
     ink: Lin,
 ) {
     for x in (x0..x1).step_by(2 * dash.max(1) as usize) {
         let end = (x + dash).min(x1);
-        frame.fill([x as usize, y, end as usize, y + thick], ink);
-    }
-}
-
-/// Shade between `(x, top, bottom)` points, each pixel column once,
-/// interpolated along x.
-pub(super) fn shade(frame: &mut Raster, pts: &[(f32, f32, f32)], c: Lin, alpha: f32) {
-    let (w, h) = frame.size();
-    let (Some(first), Some(last)) = (pts.first(), pts.last()) else {
-        return;
-    };
-    let from = first.0.round().max(0.) as usize;
-    let to = (last.0.round().max(0.) as usize).min(w);
-    let mut seg = 0;
-    for x in from..to {
-        let xf = x as f32 + 0.5;
-        while seg + 2 < pts.len() && pts[seg + 1].0 < xf {
-            seg += 1;
-        }
-        let ((xa, ta, ba), (xb, tb, bb)) = match pts.get(seg + 1) {
-            Some(&b) => (pts[seg], b),
-            None => (pts[seg], pts[seg]),
-        };
-        let t = if xb > xa {
-            ((xf - xa) / (xb - xa)).clamp(0., 1.)
-        } else {
-            0.
-        };
-        let (top, bot) = (ta + t * (tb - ta), ba + t * (bb - ba));
-        let (y0, y1) = (top.max(0.) as usize, (bot.max(0.) as usize).min(h));
-        for y in y0..y1 {
-            frame.blend(x, y, c, alpha);
-        }
+        s.fill([x, y, end, y + thick], ink);
     }
 }
 
 /// Width of a curve the viewer saves (`s`) at export scale 1.
 pub const STILL_WIDTH: usize = 1200;
+
+/// The plot's height over its width.
+const ASPECT: f32 = 0.6;
 
 /// A curve's height `w` wide, as every still draws it.
 pub fn still_height(w: usize) -> usize {
@@ -367,6 +305,14 @@ pub fn still(c: &Curve, (w, h): (usize, usize), theme: Theme) -> Frame {
     render(c, (w, h), theme, cell)
 }
 
+/// The plot as `figure` asks for it in a PNG: its page at
+/// [`super::sheet::PNG_DPI`] (less for big text), its text in points.
+pub fn figure_still(c: &Curve, figure: &Figure, theme: Theme) -> anyhow::Result<Frame> {
+    figure.png(ASPECT, theme.background(), |s, font, bold| {
+        draw(s, c, theme, font, bold)
+    })
+}
+
 /// The plot as pixels, `w × h`, its text drawn for lines `cell_px` tall.
 pub fn render(c: &Curve, (w, h): (usize, usize), theme: Theme, cell_px: f32) -> Frame {
     let bg = theme.background();
@@ -376,11 +322,8 @@ pub fn render(c: &Curve, (w, h): (usize, usize), theme: Theme, cell_px: f32) -> 
     Frame::from_raster(&frame, bg)
 }
 
-/// The plot as a PDF page, its text kept as text.
-pub fn page(c: &Curve, theme: Theme) -> Result<Page, &'static str> {
-    let (w, h) = CHART_PAGE.px(0.6);
-    chart_fits(w, h)?;
-    let (font, bold) = CHART_PAGE.fonts();
-    let (page, ()) = chart_page((w, h), theme, |frame| draw(frame, c, theme, font, bold));
-    Ok(page)
+/// The plot as a vector PDF page, as `figure` asks.
+pub fn page(c: &Curve, figure: &Figure, theme: Theme) -> Vector {
+    let bg = to_linear(theme.background());
+    figure.pdf(ASPECT, bg, |s, font, bold| draw(s, c, theme, font, bold))
 }

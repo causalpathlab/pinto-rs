@@ -147,6 +147,14 @@ impl PairPlot {
         if args.bandwidth.is_some() && !smoothed {
             return refuse(&["--bandwidth"], "propensity or dose");
         }
+        let figure_given = given(&[
+            ("--figure-size", args.figure_size.is_some()),
+            ("--font-size", args.font_size.is_some()),
+            ("--title", args.title.is_some()),
+        ]);
+        if shown.is_none() && !figure_given.is_empty() {
+            return refuse(&figure_given, "curve, propensity or dose");
+        }
         Ok(match shown {
             None => Self::Map,
             Some(PairPlotShown::Curve) => Self::Curve,

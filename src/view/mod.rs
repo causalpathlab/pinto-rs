@@ -29,6 +29,7 @@ mod render;
 mod round;
 mod saved;
 mod scalebar;
+mod sheet;
 mod still;
 mod structure;
 mod tui;

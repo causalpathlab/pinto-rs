@@ -417,6 +417,43 @@ pub struct ViewArgs {
 
     #[arg(
         long,
+        value_name = "WxH",
+        value_parser = super::sheet::parse_size,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot: the figure's page, e.g. 86x86pt or 3x3cm",
+        long_help = "With --plot (curve, propensity, dose): the figure's page, width by\n\
+                     height with a unit (pt, cm, mm or in; points when none), e.g.\n\
+                     86x86pt or 3x3cm. The plot is laid out for that page, a square\n\
+                     one too. The PDF is that size; the PNG is it at 600 dpi, and\n\
+                     --width is not read. [default: 7 in wide, the plot's own shape]"
+    )]
+    pub figure_size: Option<(f32, f32)>,
+
+    #[arg(
+        long,
+        value_name = "PT",
+        value_parser = super::sheet::parse_font_size,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot: the text's size in points [default: 8.1]",
+        long_help = "With --plot (curve, propensity, dose): the text's size in\n\
+                     points, in the PDF and the PNG alike; with it, the PNG is the\n\
+                     figure's page at 600 dpi. [default: 8.1]"
+    )]
+    pub font_size: Option<f32>,
+
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot: the figure's title; '' for none",
+        long_help = "With --plot (curve, propensity, dose): the title in place of\n\
+                     the plot's own (which names the run and the pair); '' for none,\n\
+                     its room given to the plot."
+    )]
+    pub title: Option<String>,
+
+    #[arg(
+        long,
         help_heading = "Ligand-receptor pairs (pinto lra)",
         help = "With --pair: draw its threshold-response curve, not the map (as --plot curve)"
     )]
@@ -736,6 +773,15 @@ pub enum Show {
 }
 
 impl ViewArgs {
+    /// The figure `--figure-size`, `--font-size` and `--title` ask for.
+    pub fn figure(&self) -> super::sheet::Figure {
+        super::sheet::Figure {
+            size_pt: self.figure_size,
+            font_pt: self.font_size,
+            title: self.title.clone(),
+        }
+    }
+
     /// The figure's look its flags ask for.
     pub fn look(&self) -> FigureLook {
         FigureLook {
@@ -808,7 +854,11 @@ fn parse_point_alpha(s: &str) -> Result<f32, String> {
 }
 
 /// `s` as a number `range` holds; else what it should be.
-fn parse_in(s: &str, range: &std::ops::RangeInclusive<f32>, what: &str) -> Result<f32, String> {
+pub(super) fn parse_in(
+    s: &str,
+    range: &std::ops::RangeInclusive<f32>,
+    what: &str,
+) -> Result<f32, String> {
     s.parse::<f32>()
         .ok()
         .and_then(|x| in_range(x, range, what).ok())
