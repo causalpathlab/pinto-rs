@@ -39,8 +39,9 @@ impl TableRef {
 
     /// A table named by its path (`--lra-table`): a subset when its name
     /// says `--only`, its link community when it names one, its curve
-    /// beside it.
+    /// beside it, and the options its merge recorded beside it, if any.
     pub fn at(path: &Path, run: &Run) -> Self {
+        use crate::lr_activity::ligand_effect::link_community_scope;
         let recorded = run.tables().into_iter().find(|t| same_file(&t.path, path));
         if let Some(t) = recorded {
             return t;
@@ -50,8 +51,7 @@ impl TableRef {
         let thresholds = existing_thresholds_beside(&name).map(PathBuf::from);
         // a --link-community table names its community, which its exposure
         // runs through, so it is never read as the marginal run's
-        let link_community =
-            crate::lr_activity::ligand_effect::link_community_scope::link_community_in_name(&name);
+        let link_community = link_community_scope::link_community_in_name(&name);
         TableRef {
             path: path.to_path_buf(),
             thresholds,
@@ -59,7 +59,8 @@ impl TableRef {
                 table: name.to_string(),
                 ..Default::default()
             }),
-            options: Self::options_of_unrecorded(run, link_community),
+            options: link_community_scope::merged_options(path)
+                .unwrap_or_else(|| Self::options_of_unrecorded(run, link_community)),
         }
     }
 

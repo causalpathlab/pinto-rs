@@ -711,6 +711,67 @@ fn view_lra_finds_a_table_written_after_the_run_was_opened() {
     assert_eq!(v.tables[v.at].label(), "only L1:R1");
 }
 
+/// A table merged elsewhere (`pinto lra merge` on a cluster) is opened by
+/// its path though the run's manifest records no lra table, its thresholds
+/// and the merge's options read from beside it.
+#[test]
+fn view_lra_opens_a_table_by_path_the_manifest_does_not_record() {
+    use crate::view::mcp::{LraArgs, Open};
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let (prefix, _) = lra_run(dir.path());
+    let manifest = format!("{prefix}.pinto.json");
+    let mut held: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+    held["outputs"]
+        .as_object_mut()
+        .unwrap()
+        .remove("lra")
+        .unwrap();
+    std::fs::write(&manifest, held.to_string()).unwrap();
+    let merged = dir.path().join("merged");
+    std::fs::create_dir(&merged).unwrap();
+    let table = merged.join("out.lra.link-community-2.parquet");
+    std::fs::copy(format!("{prefix}.lra.parquet"), &table).unwrap();
+    let thresholds = merged.join("out.lra.link-community-2.thresholds.parquet");
+    std::fs::copy(format!("{prefix}.lra.curve.parquet"), &thresholds).unwrap();
+    // the merge's record beside it, with the options it was made with
+    let made_with = LraOptions {
+        seed: 7,
+        link_community: Some(2),
+        ..LraOptions::default()
+    };
+    let record = json!({"run_key": "k", "shards": 2, "options": made_with});
+    std::fs::write(
+        merged.join("out.lra.link-community-2.merge.json"),
+        record.to_string(),
+    )
+    .unwrap();
+
+    let mut open = Open::new(&prefix, None).unwrap();
+    let call = |open: &mut Open, a: serde_json::Value| {
+        let a: LraArgs = serde_json::from_value(a).unwrap();
+        open.lra_with(a, &|_| {})
+    };
+    let e = call(&mut open, json!({})).unwrap_err().to_string();
+    assert!(e.contains("no lra table"), "{e}");
+    // a mistyped path is said to be missing
+    let typo = merged.join("out.lra.link-comunity-2.parquet");
+    let e = call(&mut open, json!({"table": typo.to_string_lossy()}))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("no such table file"), "{e}");
+
+    let r = call(&mut open, json!({"table": table.to_string_lossy()})).unwrap();
+    assert_eq!(r["table"], "link community 2");
+    assert_eq!(r["pairs"], 3);
+    let v = open.lra.as_ref().unwrap();
+    assert_eq!(v.tables.len(), 1);
+    let t = &v.tables[v.at];
+    assert_eq!(t.thresholds.as_deref(), Some(thresholds.as_path()));
+    assert_eq!(t.options, made_with, "the merge's options, not the run's");
+}
+
 #[test]
 fn view_lra_lists_selects_and_view_map_draws_the_pair() {
     use crate::view::mcp::{LraArgs, MapArgs, Open};

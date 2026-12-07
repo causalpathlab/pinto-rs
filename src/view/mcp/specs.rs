@@ -119,7 +119,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             json!({
                 "type": "object",
                 "properties": {
-                    "table": {"type": "string", "description": "full, a subset by its --only list (L1,L2), a table by its label (link community 3), or a table's path [default: the full table]"},
+                    "table": {"type": "string", "description": "full, a subset by its --only list (L1,L2), a table by its label (link community 3), or a table's path, read even when the run records none (one merged elsewhere: its options from the merge record beside it, else the run's) [default: the full table]"},
                     "search": {"type": "string", "description": "Genes: each word must be in the ligand's or receptor's name; \"\" for all"},
                     "sort": {"enum": ["p", "effect", "name"], "description": "Order of the list [default: p]"},
                     "estimate": {"enum": ["dr", "outcome", "ipw"], "description": "Which estimate of the competent effect the list shows and sorts by, and the pair's change: outcome (the outcome regression alone), dr (doubly robust) or ipw (overlap weights alone: the Hajek overlap-weighted contrast, not inverse-probability weighting) [default: outcome; none above another, the reader chooses]; selected.curve follows it (no ipw curve); selected.estimates holds all three"},

@@ -10,7 +10,7 @@ use crate::lr_activity::ligand_effect::contacts::Contacts;
 use crate::lr_activity::ligand_effect::crossfit::{CrossFit, LEFT_OUT, MIN_TILES_PER_FOLD};
 use crate::lr_activity::ligand_effect::dose::contact_dose;
 use crate::lr_activity::ligand_effect::link_community_scope::{
-    community_scope, link_community_sizes, pairs_of_link_community, q_scope,
+    community_scope, link_community_sizes, merge_record_path, pairs_of_link_community, q_scope,
     restrict_folds_to_community, shard_path, table_and_thresholds_paths, CommunityNotFitted,
     CommunityScope, LinkCommunityInputs, StratumKind,
 };
@@ -22,7 +22,7 @@ use crate::lr_activity::ligand_effect::receivers::receiver_rows;
 use crate::lr_activity::ligand_effect::shard::Shard;
 use crate::lr_activity::ligand_effect::tissue::{Tissue, TissueInputs, TissueOpts};
 use crate::util::common::Mat;
-use crate::util::metadata::PintoMetadata;
+use crate::util::metadata::{LraOptions, PintoMetadata};
 use legume_numeric::matrix::parquet::{read_table_columns, write_named_table, Column};
 use std::path::Path;
 
@@ -234,7 +234,8 @@ fn community_shards_merged_write_the_community_runs_tables() {
             shard_path(&out, s, Some(1))
         })
         .collect();
-    let merged = at("merged");
+    // into a folder not made yet, as a cluster job's --out may be
+    let merged = at("new/merged");
     merge(&files, &merged).unwrap();
     let (merged_table, merged_curve) = table_and_thresholds_paths(&merged, &[], Some(1));
     for (a, b) in [(&whole_table, &merged_table), (&whole_curve, &merged_curve)] {
@@ -248,6 +249,13 @@ fn community_shards_merged_write_the_community_runs_tables() {
         .iter()
         .all(|s| s.options.as_ref().and_then(|o| o.link_community) == Some(1)));
     assert!(!lra.subsets.is_empty());
+    // the merge's record keeps the options, for a viewer the manifest
+    // never reaches
+    let record = merge_record_path(&merged, Some(1));
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(record).unwrap()).unwrap();
+    let options: LraOptions = serde_json::from_value(record["options"].clone()).unwrap();
+    assert_eq!(Some(&options), lra.subsets[0].options.as_ref());
 }
 
 #[test]

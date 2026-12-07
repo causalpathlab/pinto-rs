@@ -737,6 +737,8 @@ fn own_manifest(shard_manifest: &Path, out: &str) -> anyhow::Result<std::path::P
 /// `out` as a run without `--shard` writes them, recorded in its manifest.
 pub fn merge(shards: &[String], out: &str) -> anyhow::Result<()> {
     let files = shard::read_set(shards)?;
+    // out's folder, as a run without --shard makes it
+    legume_numeric::matrix::common_io::mkdir_parent(out)?;
     if matches!(files[0], shard::Contents::Simulate(_)) {
         return merge_sim(files, out);
     }
@@ -758,10 +760,12 @@ pub fn merge(shards: &[String], out: &str) -> anyhow::Result<()> {
         rows.len()
     );
     finish(out, &[], &record, record.n_all, rows, null)?;
-    // which shards made these tables, for a later call to check
+    // which shards made these tables, for a later call to check, and their
+    // options, for a viewer the manifest's record never reaches
     let text = serde_json::to_string_pretty(&serde_json::json!({
         "run_key": run_key,
         "shards": count,
+        "options": record.options,
     }))?;
     let merge_record =
         super::link_community_scope::merge_record_path(out, record.options.link_community);
