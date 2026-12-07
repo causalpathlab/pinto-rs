@@ -408,6 +408,8 @@ pub struct ViewArgs {
         help = "With --pair: the lra table [default: the run's full table]",
         long_help = "With --pair: the contact-effect table the pair is read from, such\n\
                      as a subset of pinto lra --only ({prefix}.lra.only-<tag>.parquet).\n\
+                     One the manifest does not record (merged elsewhere) is read with\n\
+                     the options its pinto lra merge kept beside it, else the run's.\n\
                      Defaults to the full table the run's manifest records, else its\n\
                      first subset."
     )]
