@@ -398,3 +398,44 @@ fn a_still_says_its_figure_and_the_command_line_reads_it_back() {
     let args = Args::try_parse_from(argv).unwrap();
     assert_eq!(args.view.figure(), figure);
 }
+
+/// `--lra-estimate` not given is no estimate asked, so the dose plot draws
+/// its doubly robust curve and the other views their default; given, it
+/// is read as asked.
+#[test]
+fn the_estimate_is_asked_for_or_left_to_each_plot() {
+    use crate::lr_activity::ligand_effect::output::Estimator;
+    use clap::Parser;
+    #[derive(clap::Parser)]
+    struct Args {
+        #[command(flatten)]
+        view: crate::view::ViewArgs,
+    }
+    let read = |extra: &[&str]| {
+        let argv = ["view", "run", "--pair", "L1:R1", "--plot", "dose"];
+        Args::try_parse_from(argv.iter().chain(extra))
+            .unwrap()
+            .view
+            .lra_estimate
+    };
+    assert_eq!(read(&[]), None);
+    assert_eq!(read(&["--lra-estimate", "ipw"]), Some(Estimator::Ipw));
+    assert_eq!(
+        read(&["--lra-estimate", "outcome"]),
+        Some(Estimator::Outcome)
+    );
+}
+
+/// The TUI's and the MCP's dose plot draw what its command draws: the
+/// list's estimate when the reader chose one, doubly robust at the
+/// default, which the command leaves out.
+#[test]
+fn the_dose_plot_draws_the_estimate_its_command_names() {
+    use crate::lr_activity::ligand_effect::output::Estimator;
+    use crate::view::lra::chart_fits::{dose_estimate, list_asked};
+    let drawn = |list| dose_estimate(list_asked(list));
+    assert_eq!(Estimator::default(), Estimator::Outcome);
+    assert_eq!(drawn(Estimator::Outcome), Estimator::Dr);
+    assert_eq!(drawn(Estimator::Dr), Estimator::Dr);
+    assert_eq!(drawn(Estimator::Ipw), Estimator::Ipw);
+}

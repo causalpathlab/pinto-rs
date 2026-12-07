@@ -1,4 +1,5 @@
-//! A pair's doubly robust response by dose
+//! A pair's response by dose, doubly robust unless another estimate is
+//! asked for
 //! ([`crate::lr_activity::ligand_effect::dose_response`]), one panel per
 //! scope: the whole tissue, or one link community. Each panel draws the
 //! curve with its 95% band, the dose bins' means as open circles with
@@ -17,6 +18,7 @@ use super::propensity_plot::line;
 use super::render::Frame;
 use super::sheet::{cut, x_labels, Anchor, Figure, Sheet, Vector};
 use crate::lr_activity::ligand_effect::dose_response::{DoseResponse, DoseScale};
+use crate::lr_activity::ligand_effect::output::Estimator;
 use crate::util::common::upper_median;
 use legume_tui::map::colour::Lin;
 use legume_tui::map::raster::Frame as Raster;
@@ -100,6 +102,8 @@ impl Default for DoseShow {
 #[derive(Clone, Debug)]
 pub struct DosePlot {
     pub title: String,
+    /// What the curve, its bins and no dose estimate.
+    pub estimator: Estimator,
     pub scale: DoseScale,
     pub show: DoseShow,
     pub panels: Vec<DosePanel>,
@@ -111,11 +115,17 @@ pub fn write_tsv(plot: &DosePlot, path: &std::path::Path) -> anyhow::Result<()> 
     let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
     writeln!(
         f,
-        "scope\tpart\tdose\tvalue\tlo\thi\tn\tdosed\tcapped\tbandwidth"
+        "scope\tpart\tdose\tvalue\tlo\thi\tn\tdosed\tcapped\tbandwidth\testimate"
     )?;
     for p in &plot.panels {
         let Ok(d) = &p.curve else { continue };
-        let tail = format!("{}\t{}\t{}", d.n_dosed, d.capped, d.bandwidth);
+        let tail = format!(
+            "{}\t{}\t{}\t{}",
+            d.n_dosed,
+            d.capped,
+            d.bandwidth,
+            crate::util::cli::value_name(&plot.estimator)
+        );
         let s = &p.scope.full;
         for k in 0..d.x.len() {
             writeln!(
@@ -311,14 +321,19 @@ fn headings<S: Sheet>(
 }
 
 /// The key under the panels: what each mark is.
-fn key(show: DoseShow) -> String {
-    let mut key = String::from(if show.zero {
-        "solid: doubly robust, 95% band; gray circle at 0 and dashed across: no dose"
+fn key(show: DoseShow, estimator: Estimator) -> String {
+    let name = estimator.name();
+    let mut key = format!("solid: {name}, 95% band; ");
+    key.push_str(if show.zero {
+        "gray circle at 0 and dashed across: no dose"
     } else {
-        "solid: doubly robust, 95% band; gray dashed: no dose"
+        "gray dashed: no dose"
     });
     if show.bins {
-        key.push_str("; circles: dose-bin means, +/- 1 SE");
+        key.push_str(match estimator {
+            Estimator::Outcome => "; circles: the model at dose bins' means, +/- 1 SE",
+            Estimator::Dr | Estimator::Ipw => "; circles: dose-bin means, +/- 1 SE",
+        });
     }
     if show.unadjusted {
         key.push_str("; dashed: unadjusted");
@@ -352,7 +367,7 @@ pub fn draw<S: Sheet>(s: &mut S, plot: &DosePlot, theme: Theme, font: Font, bold
         s.text(bold, &title, (lh / 2, lh / 4), Anchor::Left, text_ink);
         lh * 3 / 2
     };
-    let key = key(plot.show);
+    let key = key(plot.show, plot.estimator);
     let keyed = s.width(font, &key) <= w - lh;
 
     let n = plot.panels.len().max(1);
@@ -597,6 +612,7 @@ mod tests {
     fn plot() -> DosePlot {
         DosePlot {
             title: "L1:R1  response by dose".into(),
+            estimator: Estimator::Dr,
             scale: DoseScale::Log,
             show: DoseShow {
                 marginal_density: true,
@@ -974,6 +990,15 @@ mod tests {
         // counts fit no panel in any form: no panel shows them
         let heads = headings(&s, font, &panels, |_| s.width(font, "LC 10"));
         assert!(heads.iter().all(|h| h.len() == 1), "{heads:?}");
+    }
+
+    /// The key names the estimate the curve draws.
+    #[test]
+    fn the_key_names_the_estimate() {
+        let show = DoseShow::default();
+        assert!(key(show, Estimator::Dr).starts_with("solid: doubly robust,"));
+        assert!(key(show, Estimator::Outcome).starts_with("solid: outcome model,"));
+        assert!(key(show, Estimator::Ipw).starts_with("solid: weighted (IPW),"));
     }
 
     /// With no size asked, a page keeps the plot's own shape: one row of

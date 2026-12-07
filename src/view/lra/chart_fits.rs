@@ -6,6 +6,7 @@
 
 use crate::lr_activity::input::Contacts as RunContacts;
 use crate::lr_activity::ligand_effect::dose_response::{DoseOpts, DoseScale};
+use crate::lr_activity::ligand_effect::output::Estimator;
 use crate::lr_activity::ligand_effect::potential_outcomes::{
     dose_group_outcomes_of_run, dose_response_of_run, load_run_contacts,
     receiver_outcomes_of_run_at, DoseCutoffs, ReceiverOutcomes, ThresholdAt,
@@ -139,12 +140,30 @@ impl DoseRequest {
     /// The plot of `panels`, fitted for this request.
     pub fn plot(&self, panels: Vec<DosePanel>) -> DosePlot {
         DosePlot {
-            title: format!("{}  response by dose, doubly robust", self.pair),
+            title: format!(
+                "{}  response by dose, {}",
+                self.pair,
+                self.opts.estimator.name()
+            ),
+            estimator: self.opts.estimator,
             scale: self.scale,
             show: self.show,
             panels,
         }
     }
+}
+
+/// The estimate a dose plot draws: the one asked for, doubly robust when
+/// none is.
+pub fn dose_estimate(asked: Option<Estimator>) -> Estimator {
+    asked.unwrap_or(Estimator::Dr)
+}
+
+/// The estimate the list shows as asked: none when it is its default,
+/// which `--lra-estimate` leaves out, so a plot drawn from it draws what
+/// its command draws.
+pub fn list_asked(list: Estimator) -> Option<Estimator> {
+    Some(list).filter(|e| *e != Estimator::default())
 }
 
 /// `fit` of each of `items`, in their order, at most `at_once` at a time,

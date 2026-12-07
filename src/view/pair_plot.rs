@@ -22,7 +22,7 @@ pub enum PairPlot {
     Curve,
     /// Each dose group's response against the propensity of exposure.
     Propensity(PropensitySettings),
-    /// Its doubly robust response by dose.
+    /// Its response by dose, doubly robust unless another estimate is asked.
     Dose(DoseSettings),
 }
 

@@ -235,7 +235,7 @@ fn write_pair_still(
             let mut view = pair_layer(&run, args, pair)?;
             // the curve by the estimate asked for, as the list shows it
             let mut filter = view.filter().clone();
-            filter.estimator = args.lra_estimate;
+            filter.estimator = args.lra_estimate.unwrap_or_default();
             view.set_filter(filter);
             let mut curve = view.curve().expect("a pair is selected");
             let figure = args.figure();
@@ -259,7 +259,7 @@ fn write_pair_still(
             }
             view.show = args.pair_show;
             let mut filter = view.filter().clone();
-            filter.estimator = args.lra_estimate;
+            filter.estimator = args.lra_estimate.unwrap_or_default();
             view.set_filter(filter);
             view.on_map(&base, level)?;
             // a potential outcome drawn or written: lra's fits for the pair made
@@ -278,7 +278,7 @@ fn write_pair_still(
             let vp = still_viewport(args, &base)?;
             let (level, style, gene) = on.drawn(
                 &base,
-                (args.pair_show, args.lra_estimate),
+                (args.pair_show, args.lra_estimate.unwrap_or_default()),
                 args.edges,
                 args.point_size,
                 args.look(),
@@ -320,6 +320,7 @@ fn write_dose_still(
         seed: view.seed(),
         bins: d.bins,
         min_dosed: d.min_dosed,
+        estimator: super::lra::chart_fits::dose_estimate(args.lra_estimate),
         ..Default::default()
     };
     let show = dose_plot::DoseShow {

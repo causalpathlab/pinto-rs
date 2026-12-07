@@ -495,6 +495,9 @@ pub fn cut<S: Sheet>(s: &S, font: Font, text: &str, room: i32) -> String {
     if s.width(font, text) <= room {
         return text.to_string();
     }
+    if text.is_empty() || room <= 0 {
+        return String::new();
+    }
     let chars: Vec<char> = text.chars().collect();
     let shown = |n: usize| format!("{}…", chars[..n].iter().collect::<String>().trim_end());
     // the longest prefix that fits, by halves: a prefix only grows
@@ -952,6 +955,9 @@ mod tests {
             );
         }
         assert_eq!(cut(&s, font, text, 1), "");
+        // nothing to cut, or no room at all: nothing, never a panic
+        assert_eq!(cut(&s, font, "", -5), "");
+        assert_eq!(cut(&s, font, text, -5), "");
     }
 
     /// Signs a font lacks are spelled in what it has, the same on a page

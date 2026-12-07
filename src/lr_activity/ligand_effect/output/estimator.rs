@@ -37,6 +37,16 @@ pub enum Estimator {
 }
 
 impl Estimator {
+    /// How a plot names this estimate.
+    #[cfg(feature = "view")]
+    pub fn name(self) -> &'static str {
+        match self {
+            Estimator::Dr => "doubly robust",
+            Estimator::Outcome => "outcome model",
+            Estimator::Ipw => "weighted (IPW)",
+        }
+    }
+
     /// The table's column of this estimate (`effect_dr`, ...).
     pub fn column(self) -> &'static str {
         match self {

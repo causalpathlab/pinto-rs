@@ -387,11 +387,10 @@ pub struct ViewArgs {
     #[arg(
         long,
         value_enum,
-        default_value = "outcome",
         help_heading = "Ligand-receptor pairs (pinto lra)",
-        help = "With --pair: the estimate the potential outcomes and the curve are read by: outcome (default), dr or ipw (the inverse-probability terms; no ipw curve, dr's drawn)"
+        help = "With --pair: the estimate the potential outcomes and the curve are read by: outcome (default), dr or ipw (the inverse-probability terms; no ipw curve, dr's drawn). With --plot dose: the curve's, dr when not given"
     )]
-    pub lra_estimate: crate::lr_activity::ligand_effect::output::Estimator,
+    pub lra_estimate: Option<crate::lr_activity::ligand_effect::output::Estimator>,
 
     #[arg(
         long,
@@ -470,7 +469,8 @@ pub struct ViewArgs {
                      propensity: each dose group's response against the propensity of\n\
                      exposure, smoothed, with a 95% band from a bootstrap over tiles\n\
                      (the --propensity-* settings).\n\
-                     dose: its doubly robust response by dose (Kennedy et al. 2017), with\n\
+                     dose: its response by dose (Kennedy et al. 2017), doubly robust unless\n\
+                     --lra-estimate asks for the outcome model or the weighted mean, with\n\
                      the mean at no dose as its own point at 0, dashed across the panel\n\
                      (the --dose-* settings).\n\
                      propensity and dose fit the pair again here: nothing of them is\n\
@@ -916,7 +916,7 @@ pub enum PairPlotShown {
     Curve,
     /// Each dose group's response against the propensity of exposure.
     Propensity,
-    /// Its doubly robust response by dose.
+    /// Its response by dose, doubly robust unless another estimate is asked.
     Dose,
 }
 

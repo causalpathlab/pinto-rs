@@ -37,6 +37,7 @@
 //! to separate the curves, it is not a test.
 
 use rand::{RngExt as _, SeedableRng};
+use rayon::prelude::*;
 
 /// What each group's curve smooths: see the module's table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +193,20 @@ pub(super) fn fit_and_band(
     draws: &[Vec<f64>],
     n_tiles: usize,
 ) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let (fit, boot) = fit_and_draws(parts, mid, at, h, draws, n_tiles);
+    let (lo, hi) = band_of(&fit, &boot);
+    (fit, lo, hi)
+}
+
+/// The curve of `parts` at `at`, and its curve in each of `draws`.
+pub(super) fn fit_and_draws(
+    parts: &[Cells],
+    mid: &[f64],
+    at: &[f64],
+    h: f64,
+    draws: &[Vec<f64>],
+    n_tiles: usize,
+) -> (Vec<f64>, Vec<Vec<f64>>) {
     let kernel = kernel_matrix(at, mid, h);
     let curve = |w: &[f64]| -> Vec<f64> {
         parts
@@ -201,8 +216,14 @@ pub(super) fn fit_and_band(
             .expect("a part per curve")
     };
     let fit = curve(&vec![1.0; n_tiles]);
-    let boot: Vec<Vec<f64>> = draws.iter().map(|w| curve(w)).collect();
-    let (lo, hi) = (0..at.len())
+    let boot = draws.par_iter().map(|w| curve(w)).collect();
+    (fit, boot)
+}
+
+/// A curve's 95% band at each point from its draws' curves; NaN where the
+/// curve has no value.
+pub(super) fn band_of(fit: &[f64], boot: &[Vec<f64>]) -> (Vec<f64>, Vec<f64>) {
+    (0..fit.len())
         .map(|j| {
             let v: Vec<f64> = boot.iter().map(|b| b[j]).collect();
             if !fit[j].is_finite() {
@@ -210,8 +231,7 @@ pub(super) fn fit_and_band(
             }
             percentile_band(v)
         })
-        .unzip();
-    (fit, lo, hi)
+        .unzip()
 }
 
 /// The 2.5% and 97.5% points of the finite `v`; NaN with fewer than 10.

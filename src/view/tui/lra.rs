@@ -90,6 +90,7 @@ pub(super) enum ChartAsked {
 pub(super) struct DoseScopeKey {
     pair: String,
     scale: super::super::args::DoseScaleShown,
+    estimator: crate::lr_activity::ligand_effect::output::Estimator,
     scope: DoseScope,
 }
 
@@ -129,7 +130,8 @@ pub enum Below {
     /// Its response by dose group against the propensity, fitted again on
     /// demand; `+` and `-` its dose groups.
     Propensity,
-    /// Its doubly robust response by dose, fitted again on demand; `S` its
+    /// Its response by dose (the list's estimate, doubly robust at its
+    /// default), fitted again on demand; `S` its
     /// scale, `a` a panel per link community.
     Dose,
 }
@@ -926,6 +928,10 @@ impl App<'_> {
         v.selected_row()?;
         let opts = DoseOpts {
             seed: v.seed(),
+            estimator: {
+                use super::super::lra::chart_fits::{dose_estimate, list_asked};
+                dose_estimate(list_asked(v.filter().estimator))
+            },
             ..Default::default()
         };
         let communities = match self.dose_communities_drawn() {
@@ -950,6 +956,7 @@ impl App<'_> {
             .map(|scope| DoseScopeKey {
                 pair: request.pair.clone(),
                 scale: self.lra_dose_scale,
+                estimator: request.opts.estimator,
                 scope: scope.clone(),
             })
             .collect()

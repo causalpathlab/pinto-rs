@@ -604,17 +604,9 @@ impl PairContext<'_> {
             .map(|&i| base[i] + dot(&rows_basis[i], coef_of(i)))
             .collect();
         let mu_zero: Vec<f64> = rows.iter().map(|&i| base[i]).collect();
-        // the model at dose a averaged over the receivers: their mean
-        // prediction, plus their folds' coefficients averaged times the basis
-        let m = rows.len() as f64;
-        let mean_base = mu_zero.iter().sum::<f64>() / m;
-        let mut mean_coef = vec![0.0; knots.len() + 2];
-        for &i in &rows {
-            for (a, c) in mean_coef.iter_mut().zip(coef_of(i)) {
-                *a += c / m;
-            }
-        }
-        let mean_mu = |a: f64| mean_base + dot(&basis_at(a), &mean_coef);
+        // the model at any dose: each receiver's fold's coefficients
+        let fold: Vec<usize> = rows.iter().map(|&i| tissue.cf.fold[i] as usize).collect();
+        let coefs: Vec<Vec<f64>> = coef.iter().map(|c| c.clone().unwrap_or_default()).collect();
         let pick = |v: &[f64]| rows.iter().map(|&i| v[i]).collect::<Vec<f64>>();
         let (xs, ys) = (pick(&x), pick(&self.r.y));
         let (ps, means, sds) = (pick(&p_dosed), pick(&dose_mean), pick(&dose_sd));
@@ -625,7 +617,11 @@ impl PairContext<'_> {
                 y: &ys,
                 mu_own: &mu_own,
                 mu_zero: &mu_zero,
-                mean_mu: &mean_mu,
+                model: super::dose_response::OutcomeTerms {
+                    fold: &fold,
+                    coef: &coefs,
+                    basis: &basis_at,
+                },
                 p_dosed: &ps,
                 dose_mean: &means,
                 dose_sd: &sds,
