@@ -83,14 +83,24 @@ impl Open {
     ) -> anyhow::Result<Value> {
         // As the manifest says now: a run_lra may have ended since it was opened.
         let run = &self.base.run;
-        let tables = super::super::data::Run::open(&run.prefix)
+        let mut tables = super::super::data::Run::open(&run.prefix)
             .map_or_else(|_| run.tables(), |now| now.tables());
+        // a table the manifest does not record (merged elsewhere), by its
+        // path, as `--lra-table` gives it: a path ends in .parquet, as no
+        // label or --only list does (a label may hold a `/`, in a cell type)
+        let path = a.table.as_deref().filter(|t| t.ends_with(".parquet"));
+        if let Some(t) = path {
+            anyhow::ensure!(Path::new(t).is_file(), "{t}: no such table file");
+        }
+        if let Some(t) = path.filter(|_| self.lra.is_none() && tables.is_empty()) {
+            tables.push(lra_layer::TableRef::at(Path::new(t), run));
+        }
         match self.lra.as_mut() {
             Some(v) => v.add_tables(tables),
             None => {
                 let view = LraView::new(tables)?.ok_or_else(|| {
                     anyhow::anyhow!(
-                        "{} has no lra table: run_lra on {} first",
+                        "{} has no lra table: run_lra on {} first, or give table, a table's path",
                         run.name(),
                         shown_path(&run.manifest)
                     )

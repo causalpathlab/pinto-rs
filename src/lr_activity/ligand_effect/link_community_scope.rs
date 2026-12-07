@@ -319,7 +319,19 @@ pub fn shard_path_named(
 /// `pinto lra merge`'s record of the shards it put together, beside the
 /// tables it wrote: `{out}.lra[.link-community-K].merge.json`.
 pub fn merge_record_path(out: &str, link_community: Option<i64>) -> String {
-    format!("{}.merge.json", table_base(out, link_community))
+    format!("{}.{MERGE_RECORD}", table_base(out, link_community))
+}
+
+/// What a merge record's name ends in, after its table's base.
+const MERGE_RECORD: &str = "merge.json";
+
+/// The options `pinto lra merge` recorded beside the table it wrote at
+/// `table` (`{base}.parquet`, its record `{base}.merge.json`); `None` when
+/// there is no record, or one from before merges kept their options.
+#[cfg(feature = "view")]
+pub fn merged_options(table: &std::path::Path) -> Option<crate::util::metadata::LraOptions> {
+    let mut record = crate::util::lupin_rounds::read_json(&table.with_extension(MERGE_RECORD))?;
+    serde_json::from_value(record.get_mut("options")?.take()).ok()
 }
 
 /// The link community a lra file's name says it is of: `Some(K)` for
