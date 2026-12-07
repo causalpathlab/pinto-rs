@@ -29,7 +29,7 @@ const SCOPES_AT_ONCE: usize = 4;
 /// with (the table's, or a link community's).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DoseScope {
-    pub name: String,
+    pub name: crate::view::dose_plot::Scope,
     pub options: LraOptions,
 }
 

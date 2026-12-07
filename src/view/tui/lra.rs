@@ -1167,7 +1167,9 @@ impl App<'_> {
                     let h = dose_plot::still_height(w, plot.panels.len());
                     Some((
                         dose_plot::still(&plot, (w, h), theme),
-                        Ok(dose_plot::page(&plot, &Figure::default(), theme).finish()),
+                        Some(Ok(
+                            dose_plot::page(&plot, &Figure::default(), theme).finish()
+                        )),
                         format!("response by dose · {}", plot.title),
                     ))
                 }
@@ -1182,7 +1184,9 @@ impl App<'_> {
                     let w = propensity_plot::STILL_WIDTH * scale;
                     Some((
                         propensity_plot::still(plot, (w, propensity_plot::still_height(w)), theme),
-                        Ok(propensity_plot::page(plot, &Figure::default(), theme).finish()),
+                        Some(Ok(
+                            propensity_plot::page(plot, &Figure::default(), theme).finish()
+                        )),
                         format!("response by propensity · {}", plot.title),
                     ))
                 }
@@ -1196,7 +1200,7 @@ impl App<'_> {
                 let w = curve::STILL_WIDTH * scale;
                 (
                     curve::still(&c, (w, curve::still_height(w)), theme),
-                    Ok(curve::page(&c, &Figure::default(), theme).finish()),
+                    Some(Ok(curve::page(&c, &Figure::default(), theme).finish())),
                     format!("curve · {}", c.title),
                 )
             }),
@@ -1205,7 +1209,9 @@ impl App<'_> {
                 let label = format!("links by cell type · {}:{}", on.ligand, on.receptor);
                 Some((
                     type_heat::still(on, w, theme)?,
-                    type_heat::page(on, theme)?.and_then(super::super::pdf::chart_bytes),
+                    type_heat::page(on, theme)?
+                        .ok()
+                        .map(super::super::pdf::chart_bytes),
                     label,
                 ))
             }),
@@ -1217,11 +1223,12 @@ impl App<'_> {
         let png = format!("{stem}.png");
         frame.write_png(Path::new(&png))?;
         let pdf = match page {
-            Ok(bytes) => {
-                std::fs::write(format!("{stem}.pdf"), bytes)?;
+            // a chart with a page: its PDF, a failure to encode it reported
+            Some(bytes) => {
+                std::fs::write(format!("{stem}.pdf"), bytes?)?;
                 " .pdf"
             }
-            Err(_) => "",
+            None => "",
         };
         let listed = self.remember(&png, &label, &frame);
         Ok(format!(", {png}{pdf}{listed}"))

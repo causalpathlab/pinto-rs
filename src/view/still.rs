@@ -532,7 +532,7 @@ impl StillPair<'_> {
             out.push(("--pair-outcomes", Some(path.display().to_string())));
         }
         if let Some(t) = self.table {
-            out.push(("--lra-table", Some(t.display().to_string())));
+            out.push(("--lra-table", Some(crate::util::paths::shown_path(t))));
         }
         out.extend(self.plot.flags());
         out.extend(self.figure.flags());
@@ -682,7 +682,6 @@ pub(super) fn write_outputs(
     Ok(())
 }
 
-/// Write `path` by `write`, its folder made first; a failure names it.
 /// A plot's `--png` and `--pdf`: the PNG its figure's page when a size or
 /// text size is asked (`figure_still`), else `--width` pixels wide and
 /// `--height` (or `still_height` of the width) tall; the PDF its vector
@@ -710,6 +709,7 @@ fn write_plot(
     Ok(())
 }
 
+/// Write `path` by `write`, its folder made first; a failure names it.
 fn writing(path: &Path, write: impl FnOnce(&Path) -> anyhow::Result<()>) -> anyhow::Result<()> {
     mkdir_parent(&path.to_string_lossy())
         .and_then(|()| write(path))

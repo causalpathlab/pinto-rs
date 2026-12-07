@@ -72,6 +72,15 @@ impl DoseScale {
             DoseScale::Raw => "dose, contact exposure",
         }
     }
+
+    /// The axis's label where the full one does not fit.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            DoseScale::Log => "log(1 + dose)",
+            DoseScale::Sqrt => "sqrt(dose)",
+            DoseScale::Raw => "dose",
+        }
+    }
 }
 
 /// Per receiver, on the drawn scale: its dose `x` (0 for none), response,

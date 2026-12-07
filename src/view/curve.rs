@@ -193,7 +193,7 @@ pub fn draw<S: Sheet>(s: &mut S, c: &Curve, theme: Theme, font: Font, bold: Font
     // Axes and the zero line.
     s.fill([x0, y1, x1, y1 + 1], dim);
     s.fill([x0, y0, x0 + 1, y1 + 1], dim);
-    dashed(s, (x0, x1), py(0.) as i32, 2, 1, dim);
+    dashed(s, (x0, x1), py(0.) as i32, (lh / 8).max(2), 1, dim);
     for (&y, l) in ys.iter().zip(&y_labels) {
         let at = py(y) as i32;
         s.fill([x0 - lh / 3, at, x0, at + 1], dim);
@@ -258,7 +258,7 @@ pub fn draw<S: Sheet>(s: &mut S, c: &Curve, theme: Theme, font: Font, bold: Font
             .top
             .is_some_and(|t| (t - p.tau).abs() <= 1e-6 * t.abs().max(1.));
         if ringed {
-            s.ring(at, r + 1.5, text_ink);
+            s.ring(at, r + 1.5, 1.0, text_ink);
         }
     }
     if keyed {

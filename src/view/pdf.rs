@@ -49,8 +49,9 @@ pub fn write_chart(page: Page, path: &std::path::Path) -> std::io::Result<()> {
 }
 
 /// A chart's `page` as the bytes of a PDF.
-pub fn chart_bytes(page: Page) -> Result<Vec<u8>, &'static str> {
-    legume_tui::export::pdf_bytes(&[page], CHART_PAGE.dpi as f32).map_err(|_| "not a page")
+pub fn chart_bytes(page: Page) -> anyhow::Result<Vec<u8>> {
+    legume_tui::export::pdf_bytes(&[page], CHART_PAGE.dpi as f32)
+        .map_err(|e| anyhow::anyhow!("writing the chart's PDF: {e}"))
 }
 
 pub struct Figure<'a> {
@@ -330,8 +331,9 @@ fn width(s: &str, size: f32) -> f32 {
     helvetica_width(&win_ansi(&standard_font_text(s)), false) * size
 }
 
-/// `s` with the signs the standard fonts lack written as they have them: a
-/// minus as an en dash, τ as `tau`.
+/// `s` with the signs the standard fonts lack written as they have them
+/// ([`super::sheet::spelled`]): a minus as an en dash, an arrow as `->`, a
+/// Greek letter by its name.
 pub(super) fn standard_font_text(s: &str) -> String {
-    s.replace('−', "–").replace('τ', "tau")
+    super::sheet::spelled(s, super::sheet::Glyphs::WinAnsi).into_owned()
 }

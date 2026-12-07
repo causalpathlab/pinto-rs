@@ -29,8 +29,44 @@ const COLUMNS: usize = 5;
 /// One scope's panel: its name, and its curve or why there is none.
 #[derive(Clone, Debug)]
 pub struct DosePanel {
-    pub scope: String,
+    pub scope: Scope,
     pub curve: Result<DoseResponse, String>,
+}
+
+/// What a panel's receivers are, said in full and short: `link community
+/// 3`, `LC 3`. Text names itself both ways.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scope {
+    pub full: String,
+    pub short: String,
+}
+
+impl Scope {
+    pub fn whole_tissue() -> Self {
+        "whole tissue".into()
+    }
+
+    pub fn community(k: i64) -> Self {
+        Self {
+            full: format!("link community {k}"),
+            short: format!("LC {k}"),
+        }
+    }
+}
+
+impl From<&str> for Scope {
+    fn from(s: &str) -> Self {
+        Self {
+            full: s.to_string(),
+            short: s.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.full)
+    }
 }
 
 /// What a panel shows beside the curve, its band and the no-dose point.
@@ -80,7 +116,7 @@ pub fn write_tsv(plot: &DosePlot, path: &std::path::Path) -> anyhow::Result<()> 
     for p in &plot.panels {
         let Ok(d) = &p.curve else { continue };
         let tail = format!("{}\t{}\t{}", d.n_dosed, d.capped, d.bandwidth);
-        let s = &p.scope;
+        let s = &p.scope.full;
         for k in 0..d.x.len() {
             writeln!(
                 f,
@@ -171,7 +207,7 @@ fn whisker<S: Sheet>(
 fn open_circle<S: Sheet>(s: &mut S, at: (f32, f32), r: f32, ink: Lin) {
     let bg = s.background();
     s.disc(at, r, bg);
-    s.ring(at, r, ink);
+    s.ring(at, r, 1.0, ink);
 }
 
 /// A panel's axes: its dose axis from no dose (or, with no point there,
@@ -208,24 +244,69 @@ fn y_ticks(show: DoseShow, (y_lo, y_hi): (f64, f64)) -> (Vec<f64>, Vec<String>) 
     (yt, labels)
 }
 
-/// A panel's heading, as it fits `room` on `s`: its scope, cut to fit,
-/// then its counts if they fit, or why it has no curve, cut to fit.
+/// A panel's counts, longest first: the capped receivers left out first,
+/// then the dosed.
+fn count_forms(d: &DoseResponse) -> [String; 3] {
+    let n = format!("n {}, dosed {}", d.n, d.n_dosed);
+    let full = match d.capped {
+        0 => n.clone(),
+        c => format!("{n}, {c} capped"),
+    };
+    [full, n, format!("n {}", d.n)]
+}
+
+/// Each panel's heading lines (and whether a line is its scope), as they
+/// fit the panel's `room`: its scope, then its counts or why it has no
+/// curve. The scope and the counts take the longest form that fits every
+/// panel, so panels side by side say the same things; counts that fit no
+/// panel in any form are left out of all.
 fn headings<S: Sheet>(
     s: &S,
     font: Font,
-    scope: &str,
-    curve: &Result<DoseResponse, String>,
-    room: i32,
-) -> Vec<(String, bool)> {
-    let counts = match curve {
-        Ok(d) if d.capped > 0 => format!("n {}, dosed {}, {} capped", d.n, d.n_dosed, d.capped),
-        Ok(d) => format!("n {}, dosed {}", d.n, d.n_dosed),
-        Err(why) => cut(s, font, why, room),
-    };
-    let scope = cut(s, font, scope, room);
-    [(scope, true), (counts, false)]
-        .into_iter()
-        .filter(|(l, _)| !l.is_empty() && s.width(font, l) <= room)
+    panels: &[DosePanel],
+    room: impl Fn(usize) -> i32,
+) -> Vec<Vec<(String, bool)>> {
+    // each panel's room and its forms, longest first
+    struct Forms<'a> {
+        room: i32,
+        scope: [&'a str; 2],
+        counts: Option<[String; 3]>,
+    }
+    let forms: Vec<Forms> = panels
+        .iter()
+        .enumerate()
+        .map(|(j, p)| Forms {
+            room: room(j),
+            scope: [p.scope.full.as_str(), p.scope.short.as_str()],
+            counts: p.curve.as_ref().ok().map(count_forms),
+        })
+        .collect();
+    let fits = |room: i32, t: &str| s.width(font, t) <= room;
+    let scope_k = (0..2)
+        .find(|&k| forms.iter().all(|f| fits(f.room, f.scope[k])))
+        .unwrap_or(1);
+    let count_k = (0..3).find(|&k| {
+        forms
+            .iter()
+            .all(|f| f.counts.as_ref().is_none_or(|c| fits(f.room, &c[k])))
+    });
+    panels
+        .iter()
+        .zip(forms)
+        .map(|(p, f)| {
+            let second = match (&p.curve, f.counts, count_k) {
+                (Ok(_), Some(c), Some(k)) => c.into_iter().nth(k).unwrap_or_default(),
+                (Err(why), _, _) => cut(s, font, why, f.room),
+                _ => String::new(),
+            };
+            [
+                (cut(s, font, f.scope[scope_k], f.room), true),
+                (second, false),
+            ]
+            .into_iter()
+            .filter(|(l, _)| !l.is_empty())
+            .collect()
+        })
         .collect()
 }
 
@@ -297,31 +378,24 @@ pub fn draw<S: Sheet>(s: &mut S, plot: &DosePlot, theme: Theme, font: Font, bold
     let pw = ((w - left_pad - lh - gap_x * (cols - 1)) / cols).max(4);
     // a heading's room: to the next panel's labels, or the page's edge
     let room = |x0: i32| (x0 + pw + gap_x - labels).min(w) - x0;
-    let head_lines = plot
-        .panels
-        .iter()
-        .enumerate()
-        .map(|(j, p)| {
-            let x0 = left_pad + (j % COLUMNS) as i32 * (pw + gap_x);
-            headings(s, font, &p.scope, &p.curve, room(x0)).len() as i32
-        })
-        .max()
-        .unwrap_or(0);
+    let x0_of = |j: usize| left_pad + (j % COLUMNS) as i32 * (pw + gap_x);
+    let heads = headings(s, font, &plot.panels, |j| room(x0_of(j)));
+    let head_lines = heads.iter().map(Vec::len).max().unwrap_or(0) as i32;
     let head = head_lines * lh * 5 / 4 + lh / 4;
     let ph = ((h - top - bottom - head * rows - ticked * (rows - 1)) / rows).max(4);
     let mut last_y1 = top + head + ph;
     for (j, p) in plot.panels.iter().enumerate() {
-        let (c, r) = ((j % COLUMNS) as i32, (j / COLUMNS) as i32);
-        let x0 = left_pad + c * (pw + gap_x);
+        let r = (j / COLUMNS) as i32;
+        let x0 = x0_of(j);
         let y0 = top + head + r * (ph + ticked + head);
         let (x1, y1) = (x0 + pw, y0 + ph);
         last_y1 = last_y1.max(y1);
-        // the heading's lines that fit, bottom up from the panel
-        let mut at = y0 - lh - lh / 4;
-        for (line, first) in headings(s, font, &p.scope, &p.curve, room(x0)).iter().rev() {
+        // the heading's lines, top down from the same row in every panel:
+        // each panel's scope on the first
+        for (k, (line, first)) in heads[j].iter().enumerate() {
             let ink = if *first { text_ink } else { hint };
+            let at = y0 - head + lh / 4 + k as i32 * (lh * 5 / 4);
             s.text(font, line, (x0, at), Anchor::Left, ink);
-            at -= lh * 5 / 4;
         }
         s.fill([x0, y1, x1, y1 + 1], dim);
         s.fill([x0, y0, x0 + 1, y1 + 1], dim);
@@ -388,7 +462,9 @@ pub fn draw<S: Sheet>(s: &mut S, plot: &DosePlot, theme: Theme, font: Font, bold
         // where it runs past the panel
         let head = (lh / 3).max(3);
         // each point an open circle
-        let r = (lh as f32 / 4.0).max(2.5);
+        // as big as the text, but no bigger than a panel's 45th, so a
+        // small panel's points do not cover its curve
+        let r = (lh as f32 / 4.0).min(pw as f32 / 45.0).max(2.5);
         let point = |s: &mut S, x: f64, (y, lo, hi): (f64, f64, f64), ink: Lin| {
             if !(y.is_finite() && lo.is_finite() && hi.is_finite()) {
                 return;
@@ -413,19 +489,22 @@ pub fn draw<S: Sheet>(s: &mut S, plot: &DosePlot, theme: Theme, font: Font, bold
             point(s, 0.0, d.zero, zero_ink);
         }
     }
+    // the axes' titles, short or cut when the page is narrow
+    let x_title = match s.width(font, plot.scale.label()) <= w - lh {
+        true => plot.scale.label(),
+        false => plot.scale.short_label(),
+    };
+    let x_title = cut(s, font, x_title, w - lh);
     s.text(
         font,
-        plot.scale.label(),
+        &x_title,
         (w / 2, last_y1 + ticked),
         Anchor::Centre,
         text_ink,
     );
-    s.text_up(
-        font,
-        plot.show.y_scale.label(),
-        (lh / 4, h / 2 + 2 * lh),
-        text_ink,
-    );
+    let y_title = cut(s, font, plot.show.y_scale.label(), h - lh);
+    let y_at = (h / 2 + s.width(font, &y_title) / 2).min(h - lh / 2);
+    s.text_up(font, &y_title, (lh / 4, y_at), text_ink);
     if keyed {
         s.text(font, &key, (lh / 2, h - lh - lh / 4), Anchor::Left, hint);
     }
@@ -852,6 +931,49 @@ mod tests {
             wide as f64 > 1.8 * thin as f64,
             "{thin} pixels at 1, {wide} at 3"
         );
+    }
+
+    /// Panels side by side say the same things: when one's counts fit only
+    /// without its capped receivers, every panel leaves them out, and a
+    /// scope too long anywhere is short everywhere.
+    #[test]
+    fn panels_share_their_headings_form() {
+        use crate::view::sheet::testing::Fills;
+        let panel = |k: i64, (n, n_dosed, capped)| {
+            let mut d = curve();
+            (d.n, d.n_dosed, d.capped) = (n, n_dosed, capped);
+            DosePanel {
+                scope: Scope::community(k),
+                curve: Ok(d),
+            }
+        };
+        let panels = [panel(10, (12396, 10761, 20)), panel(2, (6198, 174, 3))];
+        let s = Fills {
+            size: (1000, 1000),
+            fills: Vec::new(),
+            texts: Vec::new(),
+        };
+        let (font, _) = Vector::fonts();
+        let room = s.width(font, "n 6198, dosed 174, 3 capped");
+        let heads = headings(&s, font, &panels, |_| room);
+        let lines: Vec<Vec<&str>> = heads
+            .iter()
+            .map(|h| h.iter().map(|(l, _)| l.as_str()).collect())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ["link community 10", "n 12396, dosed 10761"],
+                ["link community 2", "n 6198, dosed 174"]
+            ]
+        );
+        let narrow = s.width(font, "n 6198");
+        let heads = headings(&s, font, &panels, |_| narrow);
+        let scopes: Vec<&str> = heads.iter().map(|h| h[0].0.as_str()).collect();
+        assert_eq!(scopes, ["LC 10", "LC 2"]);
+        // counts fit no panel in any form: no panel shows them
+        let heads = headings(&s, font, &panels, |_| s.width(font, "LC 10"));
+        assert!(heads.iter().all(|h| h.len() == 1), "{heads:?}");
     }
 
     /// With no size asked, a page keeps the plot's own shape: one row of

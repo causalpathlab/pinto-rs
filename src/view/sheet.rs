@@ -42,8 +42,8 @@ pub trait Sheet {
     fn band(&mut self, pts: &[(f32, f32, f32)], ink: Lin, alpha: f32);
     /// A filled disc.
     fn disc(&mut self, at: (f32, f32), r: f32, ink: Lin);
-    /// A circle's outline, a hairline.
-    fn ring(&mut self, at: (f32, f32), r: f32, ink: Lin);
+    /// A circle's outline, `width` thick.
+    fn ring(&mut self, at: (f32, f32), r: f32, width: f32, ink: Lin);
     /// An arrowhead on a vertical bar at `x`: its tip at row `tip`, `head`
     /// long, pointing up when `up`.
     fn arrowhead(&mut self, x: i32, tip: i32, head: i32, up: bool, ink: Lin);
@@ -67,7 +67,7 @@ impl Sheet for Raster {
         Raster::background(self)
     }
     fn width(&self, font: Font, s: &str) -> i32 {
-        font.width(s) as i32
+        font.width(&spelled(s, Glyphs::Latin1)) as i32
     }
     fn fill(&mut self, [x0, y0, x1, y1]: [i32; 4], ink: Lin) {
         let at = |v: i32| v.max(0) as usize;
@@ -117,8 +117,11 @@ impl Sheet for Raster {
     fn disc(&mut self, (x, y): (f32, f32), r: f32, ink: Lin) {
         raster::stamp(self, x, y, r, Shape::Circle, ink, 1.0);
     }
-    fn ring(&mut self, (x, y): (f32, f32), r: f32, ink: Lin) {
-        raster::ring(self, x, y, r, ink);
+    fn ring(&mut self, (x, y): (f32, f32), r: f32, width: f32, ink: Lin) {
+        // a wider outline is rings a pixel apart, inward
+        for k in 0..width.round().max(1.0) as i32 {
+            raster::ring(self, x, y, r - k as f32, ink);
+        }
     }
     fn arrowhead(&mut self, x: i32, tip: i32, head: i32, up: bool, ink: Lin) {
         // a filled triangle, row by row
@@ -128,18 +131,82 @@ impl Sheet for Raster {
         }
     }
     fn text(&mut self, font: Font, s: &str, (x, y): (i32, i32), anchor: Anchor, ink: Lin) {
+        let s = spelled(s, Glyphs::Latin1);
         let left = match anchor {
             Anchor::Left => x,
-            Anchor::Centre => x - font.width(s) as i32 / 2,
-            Anchor::Right => x - font.width(s) as i32,
+            Anchor::Centre => x - font.width(&s) as i32 / 2,
+            Anchor::Right => x - font.width(&s) as i32,
         };
         let bg = Raster::background(self);
-        text::draw(self, font, s, left, y, ink, bg);
+        text::draw(self, font, &s, left, y, ink, bg);
     }
     fn text_up(&mut self, font: Font, s: &str, at: (i32, i32), ink: Lin) {
         let bg = Raster::background(self);
-        text::draw_vertical(self, font, s, at, ink, bg);
+        text::draw_vertical(self, font, &spelled(s, Glyphs::Latin1), at, ink, bg);
     }
+}
+
+/// The characters a sheet's font has: the raster font's Latin-1, or the
+/// PDF standard fonts' WinAnsi (Latin-1 and a few signs more: dashes,
+/// curly quotes, an ellipsis).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glyphs {
+    Latin1,
+    WinAnsi,
+}
+
+/// `s` in the characters `glyphs` has: a sign it lacks written as it has
+/// it (an arrow as `->`, `≥` as `>=`, a minus as a dash, a Greek letter by
+/// its name), so a label such as `GENE1-α → R1` reads the same on a page and
+/// in a PNG rather than as `?`. What has no such spelling is kept, and
+/// drawn as the font draws a sign it lacks.
+pub fn spelled(s: &str, glyphs: Glyphs) -> std::borrow::Cow<'_, str> {
+    const GREEK: [&str; 24] = [
+        "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
+        "lambda", "mu", "nu", "xi", "omicron", "pi", "rho", "sigma", "tau", "upsilon", "phi",
+        "chi", "psi", "omega",
+    ];
+    const LOWER: &str = "αβγδεζηθικλμνξοπρστυφχψω";
+    if s.is_ascii() {
+        return s.into();
+    }
+    let latin1 = glyphs == Glyphs::Latin1;
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        let sign = match c {
+            '→' | '⟶' => Some("->"),
+            '←' | '⟵' => Some("<-"),
+            '↔' => Some("<->"),
+            '≥' => Some(">="),
+            '≤' => Some("<="),
+            '≠' => Some("!="),
+            '≈' => Some("~"),
+            '−' => Some(if latin1 { "-" } else { "–" }),
+            '–' | '—' if latin1 => Some("-"),
+            '…' if latin1 => Some("..."),
+            '‘' | '’' if latin1 => Some("'"),
+            '“' | '”' if latin1 => Some("\""),
+            '•' if latin1 => Some("·"),
+            _ => None,
+        };
+        // a Greek letter by its name, capitalised for a capital; ς is σ
+        let lower = match c.to_lowercase().next() {
+            Some('ς') => 'σ',
+            Some(l) => l,
+            None => c,
+        };
+        let greek = LOWER.chars().position(|g| g == lower).map(|k| GREEK[k]);
+        match (sign, greek) {
+            (Some(sign), _) => out.push_str(sign),
+            (None, Some(name)) if c.is_uppercase() => {
+                out.push_str(&name[..1].to_uppercase());
+                out.push_str(&name[1..]);
+            }
+            (None, Some(name)) => out.push_str(name),
+            (None, None) => out.push(c),
+        }
+    }
+    out.into()
 }
 
 /// A figure's text line, in its sheet's units: the raster font at twice
@@ -350,9 +417,9 @@ impl Sheet for Vector {
         circle(&mut self.content, (x, y), r);
         self.content.fill_nonzero();
     }
-    fn ring(&mut self, (x, y): (f32, f32), r: f32, ink: Lin) {
+    fn ring(&mut self, (x, y): (f32, f32), r: f32, width: f32, ink: Lin) {
         self.colour(ink, false);
-        self.content.set_line_width(self.k * 0.5);
+        self.content.set_line_width(width.max(1.));
         circle(&mut self.content, (x, y), r);
         self.content.stroke();
     }
@@ -471,20 +538,22 @@ impl<S: Sheet> Sheet for Ruled<'_, S> {
     fn width(&self, font: Font, s: &str) -> i32 {
         self.sheet.width(font, s)
     }
-    fn fill(&mut self, [x0, y0, x1, y1]: [i32; 4], ink: Lin) {
+    fn fill(&mut self, [mut x0, mut y0, mut x1, mut y1]: [i32; 4], ink: Lin) {
         if x1 <= x0 || y1 <= y0 {
             return;
         }
+        // only a rule's thickness, its short side, grows to a hairline: a
+        // dash keeps its length
         let hair = self.hair.ceil() as i32;
-        let wide = |a: i32, b: i32| {
-            if b - a >= hair {
-                (a, b)
-            } else {
-                let a = (a + b - hair) / 2;
-                (a, a + hair)
-            }
+        let (a, b) = if x1 - x0 <= y1 - y0 {
+            (&mut x0, &mut x1)
+        } else {
+            (&mut y0, &mut y1)
         };
-        let ((x0, x1), (y0, y1)) = (wide(x0, x1), wide(y0, y1));
+        if *b - *a < hair {
+            *a = (*a + *b - hair) / 2;
+            *b = *a + hair;
+        }
         self.sheet.fill([x0, y0, x1, y1], ink);
     }
     fn segment(&mut self, a: (f32, f32), b: (f32, f32), width: f32, ink: Lin, alpha: f32) {
@@ -496,8 +565,8 @@ impl<S: Sheet> Sheet for Ruled<'_, S> {
     fn disc(&mut self, at: (f32, f32), r: f32, ink: Lin) {
         self.sheet.disc(at, r, ink);
     }
-    fn ring(&mut self, at: (f32, f32), r: f32, ink: Lin) {
-        self.sheet.ring(at, r, ink);
+    fn ring(&mut self, at: (f32, f32), r: f32, width: f32, ink: Lin) {
+        self.sheet.ring(at, r, width.max(self.hair), ink);
     }
     fn arrowhead(&mut self, x: i32, tip: i32, head: i32, up: bool, ink: Lin) {
         self.sheet.arrowhead(x, tip, head, up, ink);
@@ -708,7 +777,7 @@ pub(crate) mod testing {
         fn segment(&mut self, _: (f32, f32), _: (f32, f32), _: f32, _: super::Lin, _: f32) {}
         fn band(&mut self, _: &[(f32, f32, f32)], _: super::Lin, _: f32) {}
         fn disc(&mut self, _: (f32, f32), _: f32, _: super::Lin) {}
-        fn ring(&mut self, _: (f32, f32), _: f32, _: super::Lin) {}
+        fn ring(&mut self, _: (f32, f32), _: f32, _: f32, _: super::Lin) {}
         fn arrowhead(&mut self, _: i32, _: i32, _: i32, _: bool, _: super::Lin) {}
         fn text(
             &mut self,
@@ -752,7 +821,7 @@ mod tests {
         page.band(&[(0., 0., 50.), (100., 10., 40.)], [0., 0., 1.], 0.2);
         page.segment((0., 0.), (50., 50.), 3., [0.; 3], 0.7);
         page.disc((40., 40.), 5., [1., 0., 0.]);
-        page.ring((40., 40.), 5., [0.; 3]);
+        page.ring((40., 40.), 5., 2., [0.; 3]);
         page.arrowhead(20, 20, 6, true, [0.; 3]);
         page.text(bold, "title", (10, 10), Anchor::Left, [0.; 3]);
         page.text_up(font, "up", (0, 500), [0.; 3]);
@@ -836,6 +905,8 @@ mod tests {
         };
         ruled.fill([10, 0, 11, 50], [0.; 3]);
         ruled.fill([0, 20, 30, 21], [0.; 3]);
+        // a dash, short both ways, is made thicker but no longer
+        ruled.fill([50, 60, 52, 61], [0.; 3]);
         ruled.fill([0, 0, 30, 30], [0.; 3]);
         ruled.rug(40, (0, 5), [0.; 3]);
         assert_eq!(
@@ -843,6 +914,7 @@ mod tests {
             [
                 [8, 0, 12, 50],
                 [0, 18, 30, 22],
+                [50, 58, 52, 62],
                 [0, 0, 30, 30],
                 [40, 0, 41, 5]
             ]
@@ -880,6 +952,31 @@ mod tests {
             );
         }
         assert_eq!(cut(&s, font, text, 1), "");
+    }
+
+    /// Signs a font lacks are spelled in what it has, the same on a page
+    /// and in pixels; what it has is kept.
+    #[test]
+    fn a_label_is_spelled_in_the_fonts_characters() {
+        let label = "L1 → R1 (GENE1-α, Ω ≥ 2, x − 1…)";
+        assert_eq!(
+            spelled(label, Glyphs::WinAnsi),
+            "L1 -> R1 (GENE1-alpha, Omega >= 2, x – 1…)"
+        );
+        assert_eq!(
+            spelled(label, Glyphs::Latin1),
+            "L1 -> R1 (GENE1-alpha, Omega >= 2, x - 1...)"
+        );
+        assert_eq!(spelled("σς τ", Glyphs::WinAnsi), "sigmasigma tau");
+        // a code point in the Greek block that names no letter is kept
+        assert_eq!(spelled("\u{3a2}", Glyphs::WinAnsi), "\u{3a2}");
+        let kept = "µ 5° ±2 é";
+        assert_eq!(spelled(kept, Glyphs::Latin1), kept);
+        // every character left is one the font draws
+        assert!(spelled(label, Glyphs::Latin1)
+            .chars()
+            .all(|c| (c as u32) < 0x100));
+        assert!(!win_ansi(&spelled(label, Glyphs::WinAnsi)).contains(&b'?'));
     }
 
     #[test]
