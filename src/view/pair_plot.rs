@@ -22,7 +22,7 @@ pub enum PairPlot {
     Curve,
     /// Each dose group's response against the propensity of exposure.
     Propensity(PropensitySettings),
-    /// Its doubly robust response by dose.
+    /// Its response by dose, doubly robust unless another estimate is asked.
     Dose(DoseSettings),
 }
 
@@ -146,6 +146,14 @@ impl PairPlot {
         let smoothed = matches!(shown, Some(PairPlotShown::Propensity | PairPlotShown::Dose));
         if args.bandwidth.is_some() && !smoothed {
             return refuse(&["--bandwidth"], "propensity or dose");
+        }
+        let figure_given = given(&[
+            ("--figure-size", args.figure_size.is_some()),
+            ("--font-size", args.font_size.is_some()),
+            ("--title", args.title.is_some()),
+        ]);
+        if shown.is_none() && !figure_given.is_empty() {
+            return refuse(&figure_given, "curve, propensity or dose");
         }
         Ok(match shown {
             None => Self::Map,

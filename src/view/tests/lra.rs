@@ -457,7 +457,8 @@ fn the_curve_draws_whatever_its_points() {
         }
         let f = curve::render(&c, (300, 200), Theme::Light, 12.);
         assert_eq!(f.rgba.len(), 300 * 200 * 4);
-        assert!(curve::page(&c, Theme::Dark).is_ok());
+        let pdf = curve::page(&c, &Default::default(), Theme::Dark).finish();
+        crate::view::sheet::testing::vector_page(&pdf);
     }
     // Something is drawn in the curve's colour where it has points.
     let pts = [p(0.0, 0.1), p(0.5, 0.3)];
@@ -770,6 +771,14 @@ fn view_lra_opens_a_table_by_path_the_manifest_does_not_record() {
     let t = &v.tables[v.at];
     assert_eq!(t.thresholds.as_deref(), Some(thresholds.as_path()));
     assert_eq!(t.options, made_with, "the merge's options, not the run's");
+    // a still of it (view_export) names it, the run having no table of
+    // its own to fall back on
+    let v = open.lra.as_mut().unwrap();
+    v.selected = Some(0);
+    let still = v
+        .still_pair(crate::view::pair_plot::PairPlot::Curve)
+        .unwrap();
+    assert_eq!(still.table, Some(table.as_path()));
 }
 
 #[test]
@@ -1106,5 +1115,15 @@ fn the_list_shows_and_sorts_by_the_estimate_asked_for() {
     assert_eq!(
         crate::view::lra::change(&r[0], Estimator::Ipw),
         "not estimable"
+    );
+}
+
+/// A percent tick is labelled with the decimals that say it exactly.
+#[test]
+fn the_curve_labels_its_percent_ticks_exactly() {
+    let labels = crate::view::curve::percent_labels(&[-1.0, -0.75, -0.5, -0.25, 0.0, 0.25]);
+    assert_eq!(
+        labels,
+        ["-1.00%", "-0.75%", "-0.50%", "-0.25%", "0.00%", "+0.25%"]
     );
 }

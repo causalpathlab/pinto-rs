@@ -235,20 +235,19 @@ fn write_pair_still(
             let mut view = pair_layer(&run, args, pair)?;
             // the curve by the estimate asked for, as the list shows it
             let mut filter = view.filter().clone();
-            filter.estimator = args.lra_estimate;
+            filter.estimator = args.lra_estimate.unwrap_or_default();
             view.set_filter(filter);
-            let curve = view.curve().expect("a pair is selected");
-            let w = args.width.max(1);
-            let h = args.height.unwrap_or(curve::still_height(w));
-            if let Some(path) = args.png.as_deref() {
-                writing(Path::new(path), |p| {
-                    curve::still(&curve, (w, h), theme).write_png(p)
-                })?;
-            }
-            if let Some(path) = args.pdf.as_deref() {
-                let page = curve::page(&curve, theme).map_err(anyhow::Error::msg)?;
-                writing(Path::new(path), |p| Ok(pdf::write_chart(page, p)?))?;
-            }
+            let mut curve = view.curve().expect("a pair is selected");
+            let figure = args.figure();
+            figure.titled(&mut curve.title);
+            write_plot(
+                args,
+                &figure,
+                curve::still_height,
+                |size| curve::still(&curve, size, theme),
+                || curve::figure_still(&curve, &figure, theme),
+                || curve::page(&curve, &figure, theme),
+            )?;
         }
         PairPlot::Map => {
             let base = Base::load(args.prefix(), &args.units, theme)?;
@@ -260,7 +259,7 @@ fn write_pair_still(
             }
             view.show = args.pair_show;
             let mut filter = view.filter().clone();
-            filter.estimator = args.lra_estimate;
+            filter.estimator = args.lra_estimate.unwrap_or_default();
             view.set_filter(filter);
             view.on_map(&base, level)?;
             // a potential outcome drawn or written: lra's fits for the pair made
@@ -279,7 +278,7 @@ fn write_pair_still(
             let vp = still_viewport(args, &base)?;
             let (level, style, gene) = on.drawn(
                 &base,
-                (args.pair_show, args.lra_estimate),
+                (args.pair_show, args.lra_estimate.unwrap_or_default()),
                 args.edges,
                 args.point_size,
                 args.look(),
@@ -321,6 +320,7 @@ fn write_dose_still(
         seed: view.seed(),
         bins: d.bins,
         min_dosed: d.min_dosed,
+        estimator: super::lra::chart_fits::dose_estimate(args.lra_estimate),
         ..Default::default()
     };
     let show = dose_plot::DoseShow {
@@ -330,22 +330,19 @@ fn write_dose_still(
         zero: d.zero,
         y_scale: d.y_scale,
     };
-    let plot = view
+    let mut plot = view
         .dose_request(&run.manifest, d.scale.scale(), &opts, show, &communities)?
         .fit();
-    let w = args.width.max(1);
-    let h = args
-        .height
-        .unwrap_or(dose_plot::still_height(w, plot.panels.len()));
-    if let Some(path) = args.png.as_deref() {
-        writing(Path::new(path), |p| {
-            dose_plot::still(&plot, (w, h), theme).write_png(p)
-        })?;
-    }
-    if let Some(path) = args.pdf.as_deref() {
-        let page = dose_plot::page(&plot, theme).map_err(anyhow::Error::msg)?;
-        writing(Path::new(path), |p| Ok(pdf::write_chart(page, p)?))?;
-    }
+    let figure = args.figure();
+    figure.titled(&mut plot.title);
+    write_plot(
+        args,
+        &figure,
+        |w| dose_plot::still_height(w, plot.panels.len()),
+        |size| dose_plot::still(&plot, size, theme),
+        || dose_plot::figure_still(&plot, &figure, theme),
+        || dose_plot::page(&plot, &figure, theme),
+    )?;
     if let Some(path) = d.tsv.as_deref() {
         writing(Path::new(path), |p| dose_plot::write_tsv(&plot, p))?;
     }
@@ -373,7 +370,7 @@ fn write_propensity_still(
         seed: view.seed(),
         ..Default::default()
     };
-    let plot = view
+    let mut plot = view
         .propensity_request(
             &run.manifest,
             p.cutoffs.as_deref(),
@@ -387,17 +384,16 @@ fn write_propensity_still(
             Some(unknown) => anyhow::anyhow!("--propensity-receiver-type: {unknown}"),
             None => e,
         })?;
-    let w = args.width.max(1);
-    let h = args.height.unwrap_or(propensity_plot::still_height(w));
-    if let Some(path) = args.png.as_deref() {
-        writing(Path::new(path), |f| {
-            propensity_plot::still(&plot, (w, h), theme).write_png(f)
-        })?;
-    }
-    if let Some(path) = args.pdf.as_deref() {
-        let page = propensity_plot::page(&plot, theme).map_err(anyhow::Error::msg)?;
-        writing(Path::new(path), |f| Ok(pdf::write_chart(page, f)?))?;
-    }
+    let figure = args.figure();
+    figure.titled(&mut plot.title);
+    write_plot(
+        args,
+        &figure,
+        propensity_plot::still_height,
+        |size| propensity_plot::still(&plot, size, theme),
+        || propensity_plot::figure_still(&plot, &figure, theme),
+        || propensity_plot::page(&plot, &figure, theme),
+    )?;
     if let Some(path) = p.tsv.as_deref() {
         writing(Path::new(path), |f| propensity_plot::write_tsv(&plot, f))?;
     }
@@ -506,7 +502,7 @@ fn write_type_heatmap(
 pub(super) struct StillPair<'a> {
     pub name: String,
     pub show: lra::PairShow,
-    /// The table, when it is not the run's first.
+    /// The table the pair is read from, as `--lra-table` names it.
     pub table: Option<&'a Path>,
     /// What is drawn of it: the map, or a plot in its place.
     pub plot: PairPlot,
@@ -518,6 +514,8 @@ pub(super) struct StillPair<'a> {
     pub estimator: crate::lr_activity::ligand_effect::output::Estimator,
     /// Where its receivers' potential outcomes are written, when asked.
     pub outcomes: Option<&'a Path>,
+    /// A plot's page, text and title, as asked.
+    pub figure: super::sheet::Figure,
 }
 
 impl StillPair<'_> {
@@ -535,9 +533,10 @@ impl StillPair<'_> {
             out.push(("--pair-outcomes", Some(path.display().to_string())));
         }
         if let Some(t) = self.table {
-            out.push(("--lra-table", Some(t.display().to_string())));
+            out.push(("--lra-table", Some(crate::util::paths::shown_path(t))));
         }
         out.extend(self.plot.flags());
+        out.extend(self.figure.flags());
         if let Some(f) = self.cell_types {
             out.push(("--lra-cell-types", Some(f.to_string())));
         }
@@ -680,6 +679,33 @@ pub(super) fn write_outputs(
             scalebar::draw(&mut frame, vp, units, true);
         }
         writing(path, |p| frame.write_png(p))?;
+    }
+    Ok(())
+}
+
+/// A plot's `--png` and `--pdf`: the PNG its figure's page when a size or
+/// text size is asked (`figure_still`), else `--width` pixels wide and
+/// `--height` (or `still_height` of the width) tall; the PDF its vector
+/// page.
+fn write_plot(
+    args: &ViewArgs,
+    figure: &super::sheet::Figure,
+    still_height: impl FnOnce(usize) -> usize,
+    still: impl FnOnce((usize, usize)) -> Frame,
+    figure_still: impl FnOnce() -> anyhow::Result<Frame>,
+    page: impl FnOnce() -> super::sheet::Vector,
+) -> anyhow::Result<()> {
+    if let Some(path) = args.png.as_deref() {
+        let frame = if figure.sized() {
+            figure_still()?
+        } else {
+            let w = args.width.max(1);
+            still((w, args.height.unwrap_or_else(|| still_height(w))))
+        };
+        writing(Path::new(path), |p| frame.write_png(p))?;
+    }
+    if let Some(path) = args.pdf.as_deref() {
+        writing(Path::new(path), |p| Ok(page().write(p)?))?;
     }
     Ok(())
 }

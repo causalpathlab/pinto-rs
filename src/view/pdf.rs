@@ -48,6 +48,12 @@ pub fn write_chart(page: Page, path: &std::path::Path) -> std::io::Result<()> {
     legume_tui::export::write_pdf(&[page], CHART_PAGE.dpi as f32, path)
 }
 
+/// A chart's `page` as the bytes of a PDF.
+pub fn chart_bytes(page: Page) -> anyhow::Result<Vec<u8>> {
+    legume_tui::export::pdf_bytes(&[page], CHART_PAGE.dpi as f32)
+        .map_err(|e| anyhow::anyhow!("writing the chart's PDF: {e}"))
+}
+
 pub struct Figure<'a> {
     /// The map, without a burnt-in scale bar.
     pub frame: &'a Frame,
@@ -252,14 +258,20 @@ pub fn write(fig: &Figure, path: &std::path::Path) -> anyhow::Result<()> {
     img.bits_per_component(8);
     img.finish();
 
+    standard_fonts(&mut pdf, regular, bold);
+    pdf.stream(content, &c.finish());
+    std::fs::write(path, pdf.finish())?;
+    Ok(())
+}
+
+/// Helvetica and Helvetica-Bold as `regular` and `bold`, in WinAnsi: the
+/// standard fonts every viewer has, so a page embeds none.
+pub(super) fn standard_fonts(pdf: &mut Pdf, regular: Ref, bold: Ref) {
     for (id, name) in [(regular, &b"Helvetica"[..]), (bold, b"Helvetica-Bold")] {
         pdf.type1_font(id)
             .base_font(Name(name))
             .encoding_predefined(Name(b"WinAnsiEncoding"));
     }
-    pdf.stream(content, &c.finish());
-    std::fs::write(path, pdf.finish())?;
-    Ok(())
 }
 
 fn column_height(fig: &Figure) -> f32 {
@@ -319,8 +331,9 @@ fn width(s: &str, size: f32) -> f32 {
     helvetica_width(&win_ansi(&standard_font_text(s)), false) * size
 }
 
-/// `s` with the signs the standard fonts lack written as they have them: a
-/// minus as an en dash, τ as `tau`.
-fn standard_font_text(s: &str) -> String {
-    s.replace('−', "–").replace('τ', "tau")
+/// `s` with the signs the standard fonts lack written as they have them
+/// ([`super::sheet::spelled`]): a minus as an en dash, an arrow as `->`, a
+/// Greek letter by its name.
+pub(super) fn standard_font_text(s: &str) -> String {
+    super::sheet::spelled(s, super::sheet::Glyphs::WinAnsi).into_owned()
 }

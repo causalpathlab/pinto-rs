@@ -12,6 +12,7 @@
 
 use super::color::{Rgb, Theme};
 use super::curve::Curve;
+use super::dose_plot::Scope;
 use super::pair_plot::PairPlot;
 use chart_fits::{DoseRequest, DoseScope, PropensityCut, PropensityRequest};
 
@@ -857,11 +858,12 @@ impl LraView {
         Some(self.shown()?.drawn(base, shown, edges, point, look))
     }
 
-    /// The selected pair as a still's redraw command names it: its table
-    /// when that is not the run's first, and `plot` of it.
+    /// The selected pair as a still's redraw command names it: its table,
+    /// and `plot` of it.
     pub fn still_pair(&self, plot: PairPlot) -> Option<StillPair<'_>> {
-        let first = self.tables.first().map(|t| t.path.as_path());
-        let at = self.tables.get(self.at).map(|t| t.path.as_path());
+        // the table shown, named even when it is the run's own default: the
+        // view may hold one the run's manifest does not record
+        let table = self.tables.get(self.at).map(|t| t.path.as_path());
         // the marked pairs together, as the map draws them, else the selected
         // pair; nothing while they are to be drawn together but are not
         let replaces_map = plot.replaces_map();
@@ -876,7 +878,7 @@ impl LraView {
         Some(StillPair {
             name,
             show: self.show,
-            table: at.filter(|&t| Some(t) != first),
+            table,
             plot,
             cell_types: self.look.cell_types.as_deref(),
             // a type pair leaves one pair's links on the map: not on the
@@ -887,6 +889,7 @@ impl LraView {
                 .filter(|_| together.is_none() && !replaces_map),
             estimator: self.filter.estimator,
             outcomes: None,
+            figure: Default::default(),
         })
     }
 
@@ -948,8 +951,8 @@ impl LraView {
             .name();
         let own = self.drawn_options();
         let own_name = match own.link_community {
-            Some(k) => format!("link community {k}"),
-            None => "whole tissue".to_string(),
+            Some(k) => Scope::community(k),
+            None => Scope::whole_tissue(),
         };
         let mut scopes = vec![DoseScope {
             name: own_name,
@@ -963,7 +966,7 @@ impl LraView {
             options.link_community = Some(k);
             options.region = None;
             scopes.push(DoseScope {
-                name: format!("link community {k}"),
+                name: Scope::community(k),
                 options,
             });
         }

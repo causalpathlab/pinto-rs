@@ -16,6 +16,7 @@ use super::super::lra::{
 };
 use super::super::propensity_plot::{self, PropensityPlot};
 use super::super::render::Style;
+use super::super::sheet::Figure;
 use super::super::{curve, Level, StillPair};
 use super::{rgb, App, Pick};
 use crate::lr_activity::ligand_effect::dose_response::DoseOpts;
@@ -89,6 +90,7 @@ pub(super) enum ChartAsked {
 pub(super) struct DoseScopeKey {
     pair: String,
     scale: super::super::args::DoseScaleShown,
+    estimator: crate::lr_activity::ligand_effect::output::Estimator,
     scope: DoseScope,
 }
 
@@ -128,7 +130,8 @@ pub enum Below {
     /// Its response by dose group against the propensity, fitted again on
     /// demand; `+` and `-` its dose groups.
     Propensity,
-    /// Its doubly robust response by dose, fitted again on demand; `S` its
+    /// Its response by dose (the list's estimate, doubly robust at its
+    /// default), fitted again on demand; `S` its
     /// scale, `a` a panel per link community.
     Dose,
 }
@@ -925,6 +928,10 @@ impl App<'_> {
         v.selected_row()?;
         let opts = DoseOpts {
             seed: v.seed(),
+            estimator: {
+                use super::super::lra::chart_fits::{dose_estimate, list_asked};
+                dose_estimate(list_asked(v.filter().estimator))
+            },
             ..Default::default()
         };
         let communities = match self.dose_communities_drawn() {
@@ -949,6 +956,7 @@ impl App<'_> {
             .map(|scope| DoseScopeKey {
                 pair: request.pair.clone(),
                 scale: self.lra_dose_scale,
+                estimator: request.opts.estimator,
                 scope: scope.clone(),
             })
             .collect()
@@ -1166,7 +1174,9 @@ impl App<'_> {
                     let h = dose_plot::still_height(w, plot.panels.len());
                     Some((
                         dose_plot::still(&plot, (w, h), theme),
-                        dose_plot::page(&plot, theme),
+                        Some(Ok(
+                            dose_plot::page(&plot, &Figure::default(), theme).finish()
+                        )),
                         format!("response by dose · {}", plot.title),
                     ))
                 }
@@ -1181,7 +1191,9 @@ impl App<'_> {
                     let w = propensity_plot::STILL_WIDTH * scale;
                     Some((
                         propensity_plot::still(plot, (w, propensity_plot::still_height(w)), theme),
-                        propensity_plot::page(plot, theme),
+                        Some(Ok(
+                            propensity_plot::page(plot, &Figure::default(), theme).finish()
+                        )),
                         format!("response by propensity · {}", plot.title),
                     ))
                 }
@@ -1195,7 +1207,7 @@ impl App<'_> {
                 let w = curve::STILL_WIDTH * scale;
                 (
                     curve::still(&c, (w, curve::still_height(w)), theme),
-                    curve::page(&c, theme),
+                    Some(Ok(curve::page(&c, &Figure::default(), theme).finish())),
                     format!("curve · {}", c.title),
                 )
             }),
@@ -1204,7 +1216,9 @@ impl App<'_> {
                 let label = format!("links by cell type · {}:{}", on.ligand, on.receptor);
                 Some((
                     type_heat::still(on, w, theme)?,
-                    type_heat::page(on, theme)?,
+                    type_heat::page(on, theme)?
+                        .ok()
+                        .map(super::super::pdf::chart_bytes),
                     label,
                 ))
             }),
@@ -1216,11 +1230,12 @@ impl App<'_> {
         let png = format!("{stem}.png");
         frame.write_png(Path::new(&png))?;
         let pdf = match page {
-            Ok(page) => {
-                super::super::pdf::write_chart(page, Path::new(&format!("{stem}.pdf")))?;
+            // a chart with a page: its PDF, a failure to encode it reported
+            Some(bytes) => {
+                std::fs::write(format!("{stem}.pdf"), bytes?)?;
                 " .pdf"
             }
-            Err(_) => "",
+            None => "",
         };
         let listed = self.remember(&png, &label, &frame);
         Ok(format!(", {png}{pdf}{listed}"))

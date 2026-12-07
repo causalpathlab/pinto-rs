@@ -155,6 +155,18 @@ fn the_export_refuses_a_setting_without_its_plot_as_the_command_line_does() {
         "--curve is --plot curve",
     );
     refused(json!({"png": "f.png", "plot": "violin"}), "violin");
+    refused(
+        json!({"png": "f.png", "figure_size": "3x3cm", "title": ""}),
+        "--figure-size, --title go with --plot curve, propensity or dose",
+    );
+    refused(
+        json!({"png": "f.png", "plot": "dose", "figure_size": "3cm"}),
+        "give WxH with a unit",
+    );
+    refused(
+        json!({"png": "f.png", "plot": "dose", "font_size": 0.5}),
+        "a text size in points",
+    );
     // the same fields read as the plot the command line draws
     let read = export_plot(json!({
         "png": "f.png",
@@ -338,4 +350,92 @@ fn a_plot_on_screen_is_refused_and_says_to_draw_a_still() {
         .to_string();
     assert!(e.contains("--dose-bins go with --plot dose"), "{e}");
     check(&[]).unwrap();
+}
+
+/// A plot's page, text and title go into the command that draws it again,
+/// and are read back as asked.
+#[test]
+fn a_still_says_its_figure_and_the_command_line_reads_it_back() {
+    use crate::view::sheet::Figure;
+    use crate::view::still::StillPair;
+    let figure = Figure {
+        size_pt: Some((86., 86.)),
+        font_pt: Some(5.5),
+        title: Some(String::new()),
+    };
+    let pair = StillPair {
+        name: "L1:R1".into(),
+        show: Default::default(),
+        table: None,
+        plot: PairPlot::Dose(Default::default()),
+        cell_types: None,
+        type_pair: None,
+        estimator: Default::default(),
+        outcomes: None,
+        figure: figure.clone(),
+    };
+    let flags: Vec<String> = pair
+        .flags()
+        .into_iter()
+        .flat_map(|(f, v)| std::iter::once(f.to_string()).chain(v))
+        .collect();
+    let at = |f: &str| {
+        flags
+            .iter()
+            .position(|x| x == f)
+            .map(|k| flags[k + 1].as_str())
+    };
+    assert_eq!(at("--figure-size"), Some("86x86pt"));
+    assert_eq!(at("--font-size"), Some("5.5"));
+    assert_eq!(at("--title"), Some(""));
+    #[derive(clap::Parser)]
+    struct Args {
+        #[command(flatten)]
+        view: crate::view::ViewArgs,
+    }
+    use clap::Parser;
+    let argv = ["view", "run"].into_iter().map(String::from).chain(flags);
+    let args = Args::try_parse_from(argv).unwrap();
+    assert_eq!(args.view.figure(), figure);
+}
+
+/// `--lra-estimate` not given is no estimate asked, so the dose plot draws
+/// its doubly robust curve and the other views their default; given, it
+/// is read as asked.
+#[test]
+fn the_estimate_is_asked_for_or_left_to_each_plot() {
+    use crate::lr_activity::ligand_effect::output::Estimator;
+    use clap::Parser;
+    #[derive(clap::Parser)]
+    struct Args {
+        #[command(flatten)]
+        view: crate::view::ViewArgs,
+    }
+    let read = |extra: &[&str]| {
+        let argv = ["view", "run", "--pair", "L1:R1", "--plot", "dose"];
+        Args::try_parse_from(argv.iter().chain(extra))
+            .unwrap()
+            .view
+            .lra_estimate
+    };
+    assert_eq!(read(&[]), None);
+    assert_eq!(read(&["--lra-estimate", "ipw"]), Some(Estimator::Ipw));
+    assert_eq!(
+        read(&["--lra-estimate", "outcome"]),
+        Some(Estimator::Outcome)
+    );
+}
+
+/// The TUI's and the MCP's dose plot draw what its command draws: the
+/// list's estimate when the reader chose one, doubly robust at the
+/// default, which the command leaves out.
+#[test]
+fn the_dose_plot_draws_the_estimate_its_command_names() {
+    use crate::lr_activity::ligand_effect::output::Estimator;
+    use crate::view::lra::chart_fits::{dose_estimate, list_asked};
+    let drawn = |list| dose_estimate(list_asked(list));
+    assert_eq!(Estimator::default(), Estimator::Outcome);
+    assert_eq!(drawn(Estimator::Outcome), Estimator::Dr);
+    assert_eq!(drawn(Estimator::Dr), Estimator::Dr);
+    assert_eq!(drawn(Estimator::Ipw), Estimator::Ipw);
 }

@@ -1,4 +1,5 @@
-//! A pair's doubly robust response by dose
+//! A pair's response by dose, doubly robust unless another estimate is
+//! asked for
 //! ([`crate::lr_activity::ligand_effect::dose_response`]), one panel per
 //! scope: the whole tissue, or one link community. Each panel draws the
 //! curve with its 95% band, the dose bins' means as open circles with
@@ -12,16 +13,16 @@
 
 use super::args::DoseYScale;
 use super::color::{to_linear, Theme};
-use super::curve::{dashed, shade, tick_labels, ticks};
-use super::pdf::{chart_fits, chart_page, CHART_PAGE};
+use super::curve::{dashed, tick_labels, ticks};
 use super::propensity_plot::line;
 use super::render::Frame;
+use super::sheet::{cut, x_labels, Anchor, Figure, Sheet, Vector};
 use crate::lr_activity::ligand_effect::dose_response::{DoseResponse, DoseScale};
+use crate::lr_activity::ligand_effect::output::Estimator;
 use crate::util::common::upper_median;
-use legume_tui::export::Page;
 use legume_tui::map::colour::Lin;
-use legume_tui::map::raster::{self, Frame as Raster};
-use legume_tui::map::text::{self, Font};
+use legume_tui::map::raster::Frame as Raster;
+use legume_tui::map::text::Font;
 use std::io::Write as _;
 
 /// Panels per row.
@@ -30,8 +31,44 @@ const COLUMNS: usize = 5;
 /// One scope's panel: its name, and its curve or why there is none.
 #[derive(Clone, Debug)]
 pub struct DosePanel {
-    pub scope: String,
+    pub scope: Scope,
     pub curve: Result<DoseResponse, String>,
+}
+
+/// What a panel's receivers are, said in full and short: `link community
+/// 3`, `LC 3`. Text names itself both ways.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scope {
+    pub full: String,
+    pub short: String,
+}
+
+impl Scope {
+    pub fn whole_tissue() -> Self {
+        "whole tissue".into()
+    }
+
+    pub fn community(k: i64) -> Self {
+        Self {
+            full: format!("link community {k}"),
+            short: format!("LC {k}"),
+        }
+    }
+}
+
+impl From<&str> for Scope {
+    fn from(s: &str) -> Self {
+        Self {
+            full: s.to_string(),
+            short: s.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.full)
+    }
 }
 
 /// What a panel shows beside the curve, its band and the no-dose point.
@@ -65,6 +102,8 @@ impl Default for DoseShow {
 #[derive(Clone, Debug)]
 pub struct DosePlot {
     pub title: String,
+    /// What the curve, its bins and no dose estimate.
+    pub estimator: Estimator,
     pub scale: DoseScale,
     pub show: DoseShow,
     pub panels: Vec<DosePanel>,
@@ -76,12 +115,18 @@ pub fn write_tsv(plot: &DosePlot, path: &std::path::Path) -> anyhow::Result<()> 
     let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
     writeln!(
         f,
-        "scope\tpart\tdose\tvalue\tlo\thi\tn\tdosed\tcapped\tbandwidth"
+        "scope\tpart\tdose\tvalue\tlo\thi\tn\tdosed\tcapped\tbandwidth\testimate"
     )?;
     for p in &plot.panels {
         let Ok(d) = &p.curve else { continue };
-        let tail = format!("{}\t{}\t{}", d.n_dosed, d.capped, d.bandwidth);
-        let s = &p.scope;
+        let tail = format!(
+            "{}\t{}\t{}\t{}",
+            d.n_dosed,
+            d.capped,
+            d.bandwidth,
+            crate::util::cli::value_name(&plot.estimator)
+        );
+        let s = &p.scope.full;
         for k in 0..d.x.len() {
             writeln!(
                 f,
@@ -150,45 +195,160 @@ fn panel_values(d: &DoseResponse, show: DoseShow) -> Vec<f64> {
 /// A bar at `x` from row `top` to `bottom`, ending in an arrowhead `head`
 /// rows long at each end that `past` (above, below) says the bar runs on
 /// beyond.
-fn whisker(
-    frame: &mut Raster,
+fn whisker<S: Sheet>(
+    s: &mut S,
     x: i32,
     (top, bottom): (i32, i32),
     past: (bool, bool),
     ink: Lin,
     head: i32,
 ) {
-    let at = |v: i32| v.max(0) as usize;
-    frame.fill([at(x), at(top), at(x + 1), at(bottom + 1)], ink);
-    // a filled triangle, its tip at the bar's end
-    for i in 0..head {
-        if past.0 {
-            frame.fill(
-                [at(x - i), at(top + i), at(x + i + 1), at(top + i + 1)],
-                ink,
-            );
-        }
-        if past.1 {
-            frame.fill(
-                [at(x - i), at(bottom - i), at(x + i + 1), at(bottom - i + 1)],
-                ink,
-            );
-        }
+    s.fill([x, top.max(0), x + 1, bottom.max(0) + 1], ink);
+    if past.0 {
+        s.arrowhead(x, top, head, true, ink);
+    }
+    if past.1 {
+        s.arrowhead(x, bottom, head, false, ink);
     }
 }
 
 /// A point as an open circle of radius `r` around `(x, y)`: filled with
 /// the background, so a bar through it stops at its rim.
-fn open_circle(frame: &mut Raster, (x, y): (f32, f32), r: f32, ink: Lin) {
-    let bg = frame.background();
-    raster::stamp(frame, x, y, r, raster::Shape::Circle, bg, 1.0);
-    raster::ring(frame, x, y, r, ink);
+fn open_circle<S: Sheet>(s: &mut S, at: (f32, f32), r: f32, ink: Lin) {
+    let bg = s.background();
+    s.disc(at, r, bg);
+    s.ring(at, r, 1.0, ink);
 }
 
-/// Draw `plot` over the whole of `frame` in `font` (titles in `bold`).
-pub fn draw(frame: &mut Raster, plot: &DosePlot, theme: Theme, font: Font, bold: Font) {
+/// A panel's axes: its dose axis from no dose (or, with no point there,
+/// its smallest dose) to its curve's end, and its response axis on its
+/// scale, padded; `None` when either is empty.
+fn axes(d: &DoseResponse, show: DoseShow) -> Option<(f64, f64, f64, f64)> {
+    let x_hi = d.x.last().copied().unwrap_or(f64::NAN);
+    let x_lo = if show.zero {
+        0.0
+    } else {
+        d.x.iter()
+            .chain(&d.doses)
+            .chain(d.bins.iter().map(|b| &b.x))
+            .copied()
+            .fold(f64::INFINITY, f64::min)
+    };
+    let (y_lo, y_hi) = panel_values(d, show)
+        .into_iter()
+        .map(|v| show.y_scale.apply(v))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+            (a.min(v), b.max(v))
+        });
+    if !(y_lo.is_finite() && y_hi > y_lo && x_hi > x_lo) {
+        return None;
+    }
+    let pad = (y_hi - y_lo) * 0.06;
+    Some((x_lo, x_hi, y_lo - pad, y_hi + pad))
+}
+
+/// A panel's response ticks and their labels, round on the axis's scale.
+fn y_ticks(show: DoseShow, (y_lo, y_hi): (f64, f64)) -> (Vec<f64>, Vec<String>) {
+    let yt = ticks(show.y_scale.invert(y_lo), show.y_scale.invert(y_hi));
+    let labels = tick_labels(&yt);
+    (yt, labels)
+}
+
+/// A panel's counts, longest first: the capped receivers left out first,
+/// then the dosed.
+fn count_forms(d: &DoseResponse) -> [String; 3] {
+    let n = format!("n {}, dosed {}", d.n, d.n_dosed);
+    let full = match d.capped {
+        0 => n.clone(),
+        c => format!("{n}, {c} capped"),
+    };
+    [full, n, format!("n {}", d.n)]
+}
+
+/// Each panel's heading lines (and whether a line is its scope), as they
+/// fit the panel's `room`: its scope, then its counts or why it has no
+/// curve. The scope and the counts take the longest form that fits every
+/// panel, so panels side by side say the same things; counts that fit no
+/// panel in any form are left out of all.
+fn headings<S: Sheet>(
+    s: &S,
+    font: Font,
+    panels: &[DosePanel],
+    room: impl Fn(usize) -> i32,
+) -> Vec<Vec<(String, bool)>> {
+    // each panel's room and its forms, longest first
+    struct Forms<'a> {
+        room: i32,
+        scope: [&'a str; 2],
+        counts: Option<[String; 3]>,
+    }
+    let forms: Vec<Forms> = panels
+        .iter()
+        .enumerate()
+        .map(|(j, p)| Forms {
+            room: room(j),
+            scope: [p.scope.full.as_str(), p.scope.short.as_str()],
+            counts: p.curve.as_ref().ok().map(count_forms),
+        })
+        .collect();
+    let fits = |room: i32, t: &str| s.width(font, t) <= room;
+    let scope_k = (0..2)
+        .find(|&k| forms.iter().all(|f| fits(f.room, f.scope[k])))
+        .unwrap_or(1);
+    let count_k = (0..3).find(|&k| {
+        forms
+            .iter()
+            .all(|f| f.counts.as_ref().is_none_or(|c| fits(f.room, &c[k])))
+    });
+    panels
+        .iter()
+        .zip(forms)
+        .map(|(p, f)| {
+            let second = match (&p.curve, f.counts, count_k) {
+                (Ok(_), Some(c), Some(k)) => c.into_iter().nth(k).unwrap_or_default(),
+                (Err(why), _, _) => cut(s, font, why, f.room),
+                _ => String::new(),
+            };
+            [
+                (cut(s, font, f.scope[scope_k], f.room), true),
+                (second, false),
+            ]
+            .into_iter()
+            .filter(|(l, _)| !l.is_empty())
+            .collect()
+        })
+        .collect()
+}
+
+/// The key under the panels: what each mark is.
+fn key(show: DoseShow, estimator: Estimator) -> String {
+    let name = estimator.name();
+    let mut key = format!("solid: {name}, 95% band; ");
+    key.push_str(if show.zero {
+        "gray circle at 0 and dashed across: no dose"
+    } else {
+        "gray dashed: no dose"
+    });
+    if show.bins {
+        key.push_str(match estimator {
+            Estimator::Outcome => "; circles: the model at dose bins' means, +/- 1 SE",
+            Estimator::Dr | Estimator::Ipw => "; circles: dose-bin means, +/- 1 SE",
+        });
+    }
+    if show.unadjusted {
+        key.push_str("; dashed: unadjusted");
+    }
+    if show.marginal_density {
+        key.push_str("; ticks: marginal dose density");
+    }
+    key
+}
+
+/// Draw `plot` over the whole of `s` in `font` (titles in `bold`). Room is
+/// kept for the title and the key only when they are drawn, so a small
+/// figure is all panels.
+pub fn draw<S: Sheet>(s: &mut S, plot: &DosePlot, theme: Theme, font: Font, bold: Font) {
     let page = theme.page();
-    let bg = frame.background();
     let (text_ink, dim, hint) = (
         to_linear(page.text),
         to_linear(page.muted),
@@ -198,73 +358,67 @@ pub fn draw(frame: &mut Raster, plot: &DosePlot, theme: Theme, font: Font, bold:
         Theme::Light => (to_linear([45, 120, 205]), to_linear([140, 140, 140])),
         Theme::Dark => (to_linear([120, 185, 255]), to_linear([150, 150, 150])),
     };
-    let (w, h) = (frame.w as i32, frame.h as i32);
+    let (w, h) = s.size();
     let lh = font.line_height() as i32;
-    text::draw(frame, bold, &plot.title, lh / 2, lh / 4, text_ink, bg);
+    let top = if plot.title.is_empty() {
+        lh / 4
+    } else {
+        let title = cut(s, bold, &plot.title, w - lh);
+        s.text(bold, &title, (lh / 2, lh / 4), Anchor::Left, text_ink);
+        lh * 3 / 2
+    };
+    let key = key(plot.show, plot.estimator);
+    let keyed = s.width(font, &key) <= w - lh;
 
     let n = plot.panels.len().max(1);
     let cols = n.min(COLUMNS) as i32;
     let rows = n.div_ceil(COLUMNS) as i32;
-    // below the last row: the axis's title and the key; between rows, a
-    // panel's dose tick labels and the next one's two heading lines
-    let (top, bottom, left_pad, gap_x, gap_y) = (lh * 2, lh * 5, lh * 5, lh * 2, lh * 5);
+    // above a panel its heading's lines that fit; below it its dose ticks
+    // and their labels; under the last row the axis's title and the key
+    let ticked = lh * 7 / 4;
+    let bottom = ticked + lh * 5 / 4 + if keyed { lh * 5 / 4 } else { 0 };
+    // left of each panel its response labels, the widest any panel has;
+    // left of the first the axis's title too
+    let label_w = plot
+        .panels
+        .iter()
+        .filter_map(|p| p.curve.as_ref().ok())
+        .filter_map(|d| axes(d, plot.show))
+        .flat_map(|(_, _, lo, hi)| y_ticks(plot.show, (lo, hi)).1)
+        .map(|l| s.width(font, &l))
+        .max()
+        .unwrap_or(0);
+    let labels = label_w + lh / 2 + lh / 4;
+    let (left_pad, gap_x) = (lh * 3 / 2 + labels, (lh + labels).max(lh * 2));
     let pw = ((w - left_pad - lh - gap_x * (cols - 1)) / cols).max(4);
-    let ph = ((h - top - bottom - gap_y * rows) / rows).max(4);
+    // a heading's room: to the next panel's labels, or the page's edge
+    let room = |x0: i32| (x0 + pw + gap_x - labels).min(w) - x0;
+    let x0_of = |j: usize| left_pad + (j % COLUMNS) as i32 * (pw + gap_x);
+    let heads = headings(s, font, &plot.panels, |j| room(x0_of(j)));
+    let head_lines = heads.iter().map(Vec::len).max().unwrap_or(0) as i32;
+    let head = head_lines * lh * 5 / 4 + lh / 4;
+    let ph = ((h - top - bottom - head * rows - ticked * (rows - 1)) / rows).max(4);
+    let mut last_y1 = top + head + ph;
     for (j, p) in plot.panels.iter().enumerate() {
-        let (c, r) = ((j % COLUMNS) as i32, (j / COLUMNS) as i32);
-        let x0 = left_pad + c * (pw + gap_x);
-        let y0 = top + gap_y + r * (ph + gap_y);
+        let r = (j / COLUMNS) as i32;
+        let x0 = x0_of(j);
+        let y0 = top + head + r * (ph + ticked + head);
         let (x1, y1) = (x0 + pw, y0 + ph);
-        let head2 = match &p.curve {
-            Ok(d) if d.capped > 0 => format!("n {}, dosed {}, {} capped", d.n, d.n_dosed, d.capped),
-            Ok(d) => format!("n {}, dosed {}", d.n, d.n_dosed),
-            Err(why) => why.chars().take((pw / (lh / 2).max(1)) as usize).collect(),
-        };
-        text::draw(
-            frame,
-            font,
-            &p.scope,
-            x0,
-            y0 - lh * 2 - lh / 2,
-            text_ink,
-            bg,
-        );
-        text::draw(frame, font, &head2, x0, y0 - lh - lh / 4, hint, bg);
-        frame.fill(
-            [x0 as usize, y1 as usize, x1 as usize, y1 as usize + 1],
-            dim,
-        );
-        frame.fill(
-            [x0 as usize, y0 as usize, x0 as usize + 1, y1 as usize + 1],
-            dim,
-        );
-        let Ok(d) = &p.curve else { continue };
-        // the panel's own dose axis: from no dose (or, with no point
-        // there, its smallest dose) to its curve's end
-        let x_hi = d.x.last().copied().unwrap_or(f64::NAN);
-        let x_lo = if plot.show.zero {
-            0.0
-        } else {
-            d.x.iter()
-                .chain(&d.doses)
-                .chain(d.bins.iter().map(|b| &b.x))
-                .copied()
-                .fold(f64::INFINITY, f64::min)
-        };
-        // the response axis on its scale: its range, padding and every
-        // position taken there
-        let sy = |v: f64| plot.show.y_scale.apply(v);
-        let (y_lo, y_hi) = panel_values(d, plot.show)
-            .into_iter()
-            .map(sy)
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
-                (a.min(v), b.max(v))
-            });
-        if !(y_lo.is_finite() && y_hi > y_lo && x_hi > x_lo) {
-            continue;
+        last_y1 = last_y1.max(y1);
+        // the heading's lines, top down from the same row in every panel:
+        // each panel's scope on the first
+        for (k, (line, first)) in heads[j].iter().enumerate() {
+            let ink = if *first { text_ink } else { hint };
+            let at = y0 - head + lh / 4 + k as i32 * (lh * 5 / 4);
+            s.text(font, line, (x0, at), Anchor::Left, ink);
         }
-        let pad = (y_hi - y_lo) * 0.06;
-        let (y_lo, y_hi) = (y_lo - pad, y_hi + pad);
+        s.fill([x0, y1, x1, y1 + 1], dim);
+        s.fill([x0, y0, x0 + 1, y1 + 1], dim);
+        let Ok(d) = &p.curve else { continue };
+        let Some((x_lo, x_hi, y_lo, y_hi)) = axes(d, plot.show) else {
+            continue;
+        };
+        let sy = |v: f64| plot.show.y_scale.apply(v);
         let px = |v: f64| {
             let t = ((v - x_lo) / (x_hi - x_lo)).clamp(0., 1.) as f32;
             x0 as f32 + t * (x1 - x0 - lh) as f32 + lh as f32 / 2.
@@ -274,146 +428,111 @@ pub fn draw(frame: &mut Raster, plot: &DosePlot, theme: Theme, font: Font, bold:
             y1 as f32 - t * (y1 - y0) as f32
         };
         // round responses, placed on the scale
-        let yt = ticks(
-            plot.show.y_scale.invert(y_lo),
-            plot.show.y_scale.invert(y_hi),
-        );
-        for (&yv, s) in yt.iter().zip(tick_labels(&yt)) {
+        let (yt, y_labels) = y_ticks(plot.show, (y_lo, y_hi));
+        for (&yv, label) in yt.iter().zip(y_labels) {
             let at = py(yv) as i32;
-            frame.fill(
-                [
-                    (x0 - lh / 3) as usize,
-                    at as usize,
-                    x0 as usize,
-                    at as usize + 1,
-                ],
-                dim,
+            s.fill([x0 - lh / 3, at, x0, at + 1], dim);
+            s.text(
+                font,
+                &label,
+                (x0 - lh / 2, at - lh / 2),
+                Anchor::Right,
+                text_ink,
             );
-            let tw = font.width(&s) as i32;
-            text::draw(frame, font, &s, x0 - lh / 2 - tw, at - lh / 2, text_ink, bg);
         }
         let xt = ticks(x_lo, x_hi);
-        for (&xv, s) in xt.iter().zip(tick_labels(&xt)) {
-            let at = px(xv) as i32;
-            frame.fill(
-                [
-                    at as usize,
-                    y1 as usize,
-                    at as usize + 1,
-                    (y1 + lh / 3) as usize,
-                ],
-                dim,
-            );
-            let tw = font.width(&s) as i32;
-            text::draw(frame, font, &s, at - tw / 2, y1 + lh / 2, text_ink, bg);
+        let placed: Vec<(i32, String)> = xt
+            .iter()
+            .map(|&v| px(v) as i32)
+            .zip(tick_labels(&xt))
+            .collect();
+        for &(at, _) in &placed {
+            s.fill([at, y1, at + 1, y1 + lh / 3], dim);
         }
+        x_labels(s, font, placed, y1 + lh / 2, text_ink);
         if plot.show.marginal_density {
             for &v in &d.doses {
-                let at = px(v) as usize;
-                frame.fill([at, (y1 - lh / 2) as usize, at + 1, y1 as usize], hint);
+                let at = px(v) as i32;
+                s.rug(at, (y1 - lh / 2, y1), hint);
             }
         }
         let band: Vec<(f32, f32, f32)> = (0..d.x.len())
             .filter(|&k| d.lo[k].is_finite() && d.hi[k].is_finite())
             .map(|k| (px(d.x[k]), py(d.hi[k]), py(d.lo[k])))
             .collect();
-        shade(frame, &band, curve_ink, 0.22);
+        s.band(&band, curve_ink, 0.22);
         // the mean with no dose, dashed across the panel
         if d.zero.0.is_finite() {
             let thick = (lh / 10).max(2);
             let y = py(d.zero.0) as i32 - thick / 2;
             let span = (px(x_lo) as i32, px(x_hi) as i32);
-            dashed(
-                frame,
-                span,
-                y.max(0) as usize,
-                (lh / 4).max(2),
-                thick as usize,
-                zero_ink,
-            );
+            dashed(s, span, y.max(0), (lh / 4).max(2), thick, zero_ink);
         }
         if plot.show.unadjusted {
             let stroke = (lh as f32 / 8.0).max(2.0);
-            line(
-                frame,
-                (&d.x, &d.unadjusted),
-                &px,
-                &py,
-                text_ink,
-                true,
-                stroke,
-            );
+            line(s, (&d.x, &d.unadjusted), &px, &py, text_ink, true, stroke);
         }
-        line(frame, (&d.x, &d.fit), &px, &py, curve_ink, false, 1.0);
+        line(s, (&d.x, &d.fit), &px, &py, curve_ink, false, 1.0);
         // a point with its interval as a short vertical bar, an arrowhead
         // where it runs past the panel
         let head = (lh / 3).max(3);
         // each point an open circle
-        let r = (lh as f32 / 4.0).max(2.5);
-        let point = |frame: &mut Raster, x: f64, (y, lo, hi): (f64, f64, f64), ink: Lin| {
+        // as big as the text, but no bigger than a panel's 45th, so a
+        // small panel's points do not cover its curve
+        let r = (lh as f32 / 4.0).min(pw as f32 / 45.0).max(2.5);
+        let point = |s: &mut S, x: f64, (y, lo, hi): (f64, f64, f64), ink: Lin| {
             if !(y.is_finite() && lo.is_finite() && hi.is_finite()) {
                 return;
             }
             let cx = px(x) as i32;
             whisker(
-                frame,
+                s,
                 cx,
                 (py(hi) as i32, py(lo) as i32),
                 (sy(hi) > y_hi, sy(lo) < y_lo),
                 ink,
                 head,
             );
-            open_circle(frame, (cx as f32 + 0.5, py(y)), r, ink);
+            open_circle(s, (cx as f32 + 0.5, py(y)), r, ink);
         };
         if plot.show.bins {
             for b in &d.bins {
-                point(frame, b.x, (b.y, b.y - b.se, b.y + b.se), text_ink);
+                point(s, b.x, (b.y, b.y - b.se, b.y + b.se), text_ink);
             }
         }
         if plot.show.zero {
-            point(frame, 0.0, d.zero, zero_ink);
+            point(s, 0.0, d.zero, zero_ink);
         }
     }
-    let xt = plot.scale.label();
-    let tw = font.width(xt) as i32;
-    text::draw(
-        frame,
+    // the axes' titles, short or cut when the page is narrow
+    let x_title = match s.width(font, plot.scale.label()) <= w - lh {
+        true => plot.scale.label(),
+        false => plot.scale.short_label(),
+    };
+    let x_title = cut(s, font, x_title, w - lh);
+    s.text(
         font,
-        xt,
-        (w - tw) / 2,
-        h - bottom + 2 * lh,
+        &x_title,
+        (w / 2, last_y1 + ticked),
+        Anchor::Centre,
         text_ink,
-        bg,
     );
-    text::draw_vertical(
-        frame,
-        font,
-        plot.show.y_scale.label(),
-        (lh / 4, h / 2 + 2 * lh),
-        text_ink,
-        bg,
-    );
-    let mut key = String::from(if plot.show.zero {
-        "solid: doubly robust, 95% band; gray circle at 0 and dashed across: no dose"
-    } else {
-        "solid: doubly robust, 95% band; gray dashed: no dose"
-    });
-    if plot.show.bins {
-        key.push_str("; circles: dose-bin means, +/- 1 SE");
-    }
-    if plot.show.unadjusted {
-        key.push_str("; dashed: unadjusted");
-    }
-    if plot.show.marginal_density {
-        key.push_str("; ticks: marginal dose density");
-    }
-    if font.width(&key) as i32 <= w - lh {
-        text::draw(frame, font, &key, lh / 2, h - lh - lh / 4, hint, bg);
+    let y_title = cut(s, font, plot.show.y_scale.label(), h - lh);
+    let y_at = (h / 2 + s.width(font, &y_title) / 2).min(h - lh / 2);
+    s.text_up(font, &y_title, (lh / 4, y_at), text_ink);
+    if keyed {
+        s.text(font, &key, (lh / 2, h - lh - lh / 4), Anchor::Left, hint);
     }
 }
 
 /// Width of a still at export scale 1.
 pub const STILL_WIDTH: usize = 1600;
+
+/// The plot's height over its width, for `panels` panels.
+fn aspect(panels: usize) -> f32 {
+    let rows = panels.max(1).div_ceil(COLUMNS);
+    (3 + 7 * rows) as f32 / 40.
+}
 
 /// A still's height `w` wide, for `panels` panels.
 pub fn still_height(w: usize, panels: usize) -> usize {
@@ -429,6 +548,16 @@ pub fn still(plot: &DosePlot, (w, h): (usize, usize), theme: Theme) -> Frame {
     render(plot, (w, h), theme, cell)
 }
 
+/// The plot as `figure` asks for it in a PNG: its page at
+/// [`super::sheet::PNG_DPI`] (less for big text), its text in points.
+pub fn figure_still(plot: &DosePlot, figure: &Figure, theme: Theme) -> anyhow::Result<Frame> {
+    figure.png(
+        aspect(plot.panels.len()),
+        theme.background(),
+        |s, font, bold| draw(s, plot, theme, font, bold),
+    )
+}
+
 /// The plot as pixels, `w × h`, its text drawn for lines `cell_px` tall.
 pub fn render(plot: &DosePlot, (w, h): (usize, usize), theme: Theme, cell_px: f32) -> Frame {
     let bg = theme.background();
@@ -438,14 +567,12 @@ pub fn render(plot: &DosePlot, (w, h): (usize, usize), theme: Theme, cell_px: f3
     Frame::from_raster(&frame, bg)
 }
 
-/// The plot as a PDF page, its text kept as text.
-pub fn page(plot: &DosePlot, theme: Theme) -> Result<Page, &'static str> {
-    let rows = plot.panels.len().max(1).div_ceil(COLUMNS);
-    let (w, h) = CHART_PAGE.px((3 + 7 * rows) as f32 / 40.);
-    chart_fits(w, h)?;
-    let (font, bold) = CHART_PAGE.fonts();
-    let (page, ()) = chart_page((w, h), theme, |frame| draw(frame, plot, theme, font, bold));
-    Ok(page)
+/// The plot as a vector PDF page, as `figure` asks.
+pub fn page(plot: &DosePlot, figure: &Figure, theme: Theme) -> Vector {
+    let bg = to_linear(theme.background());
+    figure.pdf(aspect(plot.panels.len()), bg, |s, font, bold| {
+        draw(s, plot, theme, font, bold)
+    })
 }
 
 #[cfg(test)]
@@ -485,6 +612,7 @@ mod tests {
     fn plot() -> DosePlot {
         DosePlot {
             title: "L1:R1  response by dose".into(),
+            estimator: Estimator::Dr,
             scale: DoseScale::Log,
             show: DoseShow {
                 marginal_density: true,
@@ -777,7 +905,7 @@ mod tests {
             let f = still(&p, (w, h), theme);
             // the most dashes of gray along any row inside the panel, right
             // of the response axis's labels
-            let dashes = (h / 4..3 * h / 4)
+            let dashes = (h / 8..7 * h / 8)
                 .map(|y| {
                     let gray = |x: usize| {
                         let q = &f.rgba[f.offset(x, y)..][..3];
@@ -821,6 +949,109 @@ mod tests {
         );
     }
 
+    /// Panels side by side say the same things: when one's counts fit only
+    /// without its capped receivers, every panel leaves them out, and a
+    /// scope too long anywhere is short everywhere.
+    #[test]
+    fn panels_share_their_headings_form() {
+        use crate::view::sheet::testing::Fills;
+        let panel = |k: i64, (n, n_dosed, capped)| {
+            let mut d = curve();
+            (d.n, d.n_dosed, d.capped) = (n, n_dosed, capped);
+            DosePanel {
+                scope: Scope::community(k),
+                curve: Ok(d),
+            }
+        };
+        let panels = [panel(10, (12396, 10761, 20)), panel(2, (6198, 174, 3))];
+        let s = Fills {
+            size: (1000, 1000),
+            fills: Vec::new(),
+            texts: Vec::new(),
+        };
+        let (font, _) = Vector::fonts();
+        let room = s.width(font, "n 6198, dosed 174, 3 capped");
+        let heads = headings(&s, font, &panels, |_| room);
+        let lines: Vec<Vec<&str>> = heads
+            .iter()
+            .map(|h| h.iter().map(|(l, _)| l.as_str()).collect())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ["link community 10", "n 12396, dosed 10761"],
+                ["link community 2", "n 6198, dosed 174"]
+            ]
+        );
+        let narrow = s.width(font, "n 6198");
+        let heads = headings(&s, font, &panels, |_| narrow);
+        let scopes: Vec<&str> = heads.iter().map(|h| h[0].0.as_str()).collect();
+        assert_eq!(scopes, ["LC 10", "LC 2"]);
+        // counts fit no panel in any form: no panel shows them
+        let heads = headings(&s, font, &panels, |_| s.width(font, "LC 10"));
+        assert!(heads.iter().all(|h| h.len() == 1), "{heads:?}");
+    }
+
+    /// The key names the estimate the curve draws.
+    #[test]
+    fn the_key_names_the_estimate() {
+        let show = DoseShow::default();
+        assert!(key(show, Estimator::Dr).starts_with("solid: doubly robust,"));
+        assert!(key(show, Estimator::Outcome).starts_with("solid: outcome model,"));
+        assert!(key(show, Estimator::Ipw).starts_with("solid: weighted (IPW),"));
+    }
+
+    /// With no size asked, a page keeps the plot's own shape: one row of
+    /// panels is a wide strip.
+    #[test]
+    fn a_page_keeps_the_plots_own_shape() {
+        let p = one_panel(&curve(), DoseShow::default());
+        let pdf = page(&p, &Figure::default(), Theme::Light).finish();
+        let (w, h) = crate::view::sheet::testing::vector_page(&pdf);
+        assert_eq!((w, h), (504., 504. * aspect(1)));
+    }
+
+    /// A paper panel, 86 pt square with 5 pt text and no title, is mostly
+    /// its axes: no room is kept for a title or a key not drawn.
+    #[test]
+    fn a_small_square_figure_is_mostly_its_panel() {
+        use crate::view::sheet::testing::Fills;
+        use crate::view::sheet::Vector;
+        let mut p = one_panel(&curve(), DoseShow::default());
+        Figure {
+            title: Some(String::new()),
+            ..Default::default()
+        }
+        .titled(&mut p.title);
+        let side = (86. * Vector::units_per_pt(5.)).round() as i32;
+        let mut s = Fills {
+            size: (side, side),
+            fills: Vec::new(),
+            texts: Vec::new(),
+        };
+        let (font, bold) = Vector::fonts();
+        draw(&mut s, &p, Theme::Light, font, bold);
+        // the panel's y axis, one unit wide, and its x axis, one tall
+        let tall = s
+            .fills
+            .iter()
+            .filter(|r| r[2] - r[0] == 1)
+            .map(|r| r[3] - r[1]);
+        let wide = s
+            .fills
+            .iter()
+            .filter(|r| r[3] - r[1] == 1)
+            .map(|r| r[2] - r[0]);
+        let (ph, pw) = (tall.max().unwrap(), wide.max().unwrap());
+        assert!(ph * 2 > side, "panel {ph} of {side} tall");
+        assert!(pw * 2 > side, "panel {pw} of {side} wide");
+        assert!(!s.texts.iter().any(|t| t == &plot().title), "no title");
+        assert!(
+            !s.texts.iter().any(|t| t.starts_with("solid:")),
+            "no key: it does not fit"
+        );
+    }
+
     #[test]
     fn it_draws_as_pixels_and_a_page_and_a_table() {
         let p = plot();
@@ -828,7 +1059,8 @@ mod tests {
             let size = (STILL_WIDTH, still_height(STILL_WIDTH, p.panels.len()));
             let f = still(&p, size, theme);
             assert_eq!((f.w, f.h), size);
-            assert!(page(&p, theme).is_ok());
+            let pdf = page(&p, &Figure::default(), theme).finish();
+            crate::view::sheet::testing::vector_page(&pdf);
         }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("d.tsv");

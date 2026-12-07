@@ -4,7 +4,10 @@
 //! one does not; it does so with either nuisance model wrong, the other
 //! right; a null tissue draws flat; and no dose has its own point.
 
-use super::super::dose_response::{dose_response, DoseInputs, DoseOpts, DoseResponse};
+use super::super::dose_response::{
+    dose_response, DoseInputs, DoseOpts, DoseResponse, OutcomeTerms,
+};
+use super::super::output::Estimator;
 use rand::{RngExt as _, SeedableRng};
 use rand_distr::{Distribution, Normal};
 
@@ -69,36 +72,41 @@ fn tissue(n: usize, effect: fn(f64) -> f64, seed: u64) -> Tissue {
     }
 }
 
-/// An outcome model: at each receiver's own dose, at none, and averaged
-/// over the receivers at a dose.
-type Outcome = (Vec<f64>, Vec<f64>, Box<dyn Fn(f64) -> f64>);
+/// An outcome model: at each receiver's own dose, at none, and the
+/// coefficient on the effect, its one basis term at any dose.
+type Outcome = (Vec<f64>, Vec<f64>, f64);
 
-/// The outcome model at each receiver's own dose and at none, and averaged
-/// over the receivers at a dose: right, `0.3 + 0.1 z + effect(x)`; or blind
+/// The outcome model at each receiver's own dose and at none, and its
+/// coefficient on the effect: right, `0.3 + 0.1 z + effect(x)`; or blind
 /// to both confounder and dose, the mean response whatever they are, so
 /// only the dose density can take the confounding out.
 fn outcome(t: &Tissue, effect: fn(f64) -> f64, right: bool) -> Outcome {
     let n = t.x.len();
     if !right {
         let c = t.y.iter().sum::<f64>() / n as f64;
-        return (vec![c; n], vec![c; n], Box::new(move |_| c));
+        return (vec![c; n], vec![c; n], 0.0);
     }
     let base: Vec<f64> = t.z.iter().map(|&z| 0.3 + 0.1 * z).collect();
     let own = (0..n)
         .map(|i| base[i] + if t.x[i] > 0.0 { effect(t.x[i]) } else { 0.0 })
         .collect();
-    let mean_base = base.iter().sum::<f64>() / n as f64;
-    (own, base, Box::new(move |a| mean_base + effect(a)))
+    (own, base, 1.0)
 }
 
 fn draw(t: &Tissue, effect: fn(f64) -> f64, right: bool, opts: &DoseOpts) -> DoseResponse {
-    let (mu_own, mu_zero, mean_mu) = outcome(t, effect, right);
+    let (mu_own, mu_zero, slope) = outcome(t, effect, right);
+    let (fold, coef) = (vec![0; mu_zero.len()], [vec![slope]]);
+    let basis = move |a: f64| vec![effect(a)];
     let inp = DoseInputs {
         x: &t.x,
         y: &t.y,
         mu_own: &mu_own,
         mu_zero: &mu_zero,
-        mean_mu: &*mean_mu,
+        model: OutcomeTerms {
+            fold: &fold,
+            coef: &coef,
+            basis: &basis,
+        },
         p_dosed: &t.p_dosed,
         dose_mean: &t.dose_mean,
         dose_sd: &t.dose_sd,
@@ -113,6 +121,15 @@ fn opts() -> DoseOpts {
         seed: 3,
         ..DoseOpts::default()
     }
+}
+
+/// The response by dose as `estimator` estimates it.
+fn draw_by(t: &Tissue, right: bool, estimator: Estimator) -> DoseResponse {
+    let o = DoseOpts {
+        estimator,
+        ..opts()
+    };
+    draw(t, bump, right, &o)
 }
 
 /// The curve's largest distance from `0.3 + effect` over its finite points.
@@ -199,13 +216,19 @@ fn no_dose_has_its_own_point() {
 #[test]
 fn too_few_dosed_receivers_draw_nothing_and_say_why() {
     let t = tissue(400, bump, 6);
-    let (mu_own, mu_zero, mean_mu) = outcome(&t, bump, true);
+    let (mu_own, mu_zero, slope) = outcome(&t, bump, true);
+    let (fold, coef) = (vec![0; mu_zero.len()], [vec![slope]]);
+    let basis = move |a: f64| vec![bump(a)];
     let inp = DoseInputs {
         x: &t.x,
         y: &t.y,
         mu_own: &mu_own,
         mu_zero: &mu_zero,
-        mean_mu: &*mean_mu,
+        model: OutcomeTerms {
+            fold: &fold,
+            coef: &coef,
+            basis: &basis,
+        },
         p_dosed: &t.p_dosed,
         dose_mean: &t.dose_mean,
         dose_sd: &t.dose_sd,
@@ -468,13 +491,19 @@ fn a_bin_held_by_one_tile_keeps_a_finite_standard_error() {
 fn no_dosed_receivers_draw_nothing_even_when_no_minimum_is_asked() {
     let mut t = tissue(2000, bump, 13);
     t.x = vec![0.0; t.x.len()];
-    let (mu_own, mu_zero, mean_mu) = outcome(&t, bump, true);
+    let (mu_own, mu_zero, slope) = outcome(&t, bump, true);
+    let (fold, coef) = (vec![0; mu_zero.len()], [vec![slope]]);
+    let basis = move |a: f64| vec![bump(a)];
     let inp = DoseInputs {
         x: &t.x,
         y: &t.y,
         mu_own: &mu_own,
         mu_zero: &mu_zero,
-        mean_mu: &*mean_mu,
+        model: OutcomeTerms {
+            fold: &fold,
+            coef: &coef,
+            basis: &basis,
+        },
         p_dosed: &t.p_dosed,
         dose_mean: &t.dose_mean,
         dose_sd: &t.dose_sd,
@@ -493,4 +522,140 @@ fn no_bins_are_drawn_when_none_are_asked_for() {
     let t = tissue(5000, bump, 14);
     let o = DoseOpts { bins: 0, ..opts() };
     assert!(draw(&t, bump, true, &o).bins.is_empty());
+}
+
+/// The outcome model alone: right, it recovers the response, its band
+/// over the truth; blind to the confounder and the dose, nothing corrects
+/// it (as the dose density corrects the doubly robust curve).
+#[test]
+fn the_outcome_model_alone_is_right_only_when_it_is() {
+    let t = tissue(20000, bump, 6);
+    let d = draw_by(&t, true, Estimator::Outcome);
+    let err = worst(&d.x, &d.fit, bump);
+    assert!(err < 0.005, "the outcome model's curve strays {err}");
+    let covered = (0..d.x.len())
+        .filter(|&j| d.lo[j] <= 0.3 + bump(d.x[j]) && 0.3 + bump(d.x[j]) <= d.hi[j])
+        .count();
+    assert!(
+        covered as f64 >= 0.8 * d.x.len() as f64,
+        "its band covers the truth at {covered} of {} points",
+        d.x.len()
+    );
+    // a blind model's curve is its one value: the response it misses
+    // stays missed
+    let blind = draw_by(&t, false, Estimator::Outcome);
+    let c = t.y.iter().sum::<f64>() / t.y.len() as f64;
+    let off = blind.fit.iter().map(|f| (f - c).abs()).fold(0.0, f64::max);
+    assert!(
+        off < 1e-12,
+        "a blind model's curve strays {off} from its {c}"
+    );
+    let err_blind = worst(&blind.x, &blind.fit, bump);
+    assert!(
+        err_blind > 0.04,
+        "a blind outcome model strays only {err_blind}"
+    );
+}
+
+/// Weighting alone: with the dose density right and its weights uncapped
+/// (the cap trades the tail's bias for its variance) it takes out most of
+/// the confounding whatever the outcome model; with a density blind to the
+/// confounder every weight is one, and it is the unadjusted curve (up to
+/// the marginal density's interpolation).
+#[test]
+fn weighting_alone_is_right_only_when_the_dose_density_is() {
+    let t = tissue(20000, bump, 7);
+    let uncapped = DoseOpts {
+        estimator: Estimator::Ipw,
+        weight_cap: 1e6,
+        ..opts()
+    };
+    let d = draw(&t, bump, true, &uncapped);
+    let err = worst(&d.x, &d.fit, bump);
+    let err_unadjusted = worst(&d.x, &d.unadjusted, bump);
+    assert!(
+        err < err_unadjusted / 3.0,
+        "weighting strays {err}, unadjusted {err_unadjusted}"
+    );
+    // no outcome model in it, at one bandwidth
+    let held = DoseOpts {
+        bandwidth: Some(0.3),
+        ..uncapped
+    };
+    assert_eq!(
+        draw(&t, bump, true, &held).fit,
+        draw(&t, bump, false, &held).fit
+    );
+    let mut flat = tissue(20000, bump, 7);
+    let n = flat.x.len();
+    flat.p_dosed = vec![0.5; n];
+    flat.dose_mean = vec![1.0; n];
+    flat.dose_sd = vec![0.5; n];
+    let d = draw_by(&flat, true, Estimator::Ipw);
+    let off = d
+        .fit
+        .iter()
+        .zip(&d.unadjusted)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f64::max);
+    // one, up to the marginal density's interpolation on its grid
+    assert!(
+        off < 1e-3,
+        "unit weights stray {off} from the unadjusted curve"
+    );
+}
+
+/// Each estimate's no-dose point: the outcome model's mean at no dose, and
+/// the undosed receivers weighted by their chance of none; both cover the
+/// truth with their nuisance right.
+#[test]
+fn each_estimate_has_its_own_no_dose_point() {
+    let t = tissue(20000, bump, 8);
+    for estimator in [Estimator::Outcome, Estimator::Ipw] {
+        let (y, lo, hi) = draw_by(&t, true, estimator).zero;
+        assert!(
+            lo <= 0.3 && 0.3 <= hi,
+            "{estimator:?} no dose: {y} ({lo} to {hi}), truth 0.3"
+        );
+    }
+    // a blind outcome model's no dose is its one value
+    let c = t.y.iter().sum::<f64>() / t.y.len() as f64;
+    let (y, _, _) = draw_by(&t, false, Estimator::Outcome).zero;
+    assert!((y - c).abs() < 1e-12, "{y} is not the model's {c}");
+}
+
+/// Weighting alone is the weighted mean (Hájek), so a response raised by
+/// one raises the curve, its bins and no dose by exactly one, even with a
+/// dose density whose weights do not average one at each dose.
+#[test]
+fn weighting_alone_moves_with_the_response() {
+    let mut t = tissue(20000, bump, 9);
+    for m in &mut t.dose_mean {
+        *m += 0.3;
+    }
+    // the bandwidth held: the doubly robust pseudo-outcomes that choose it
+    // move by the weight, not by one
+    let o = DoseOpts {
+        estimator: Estimator::Ipw,
+        bandwidth: Some(0.3),
+        ..opts()
+    };
+    let before = draw(&t, bump, true, &o);
+    for y in &mut t.y {
+        *y += 1.0;
+    }
+    let after = draw(&t, bump, true, &o);
+    let moved = |a: &[f64], b: &[f64]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (b - a - 1.0).abs())
+            .fold(0.0, f64::max)
+    };
+    let off = moved(&before.fit, &after.fit);
+    assert!(off < 1e-9, "the curve moves {off} off one");
+    let bins = |d: &DoseResponse| d.bins.iter().map(|b| b.y).collect::<Vec<f64>>();
+    let off = moved(&bins(&before), &bins(&after));
+    assert!(off < 1e-9, "the bins move {off} off one");
+    let off = (after.zero.0 - before.zero.0 - 1.0).abs();
+    assert!(off < 1e-9, "no dose moves {off} off one");
 }

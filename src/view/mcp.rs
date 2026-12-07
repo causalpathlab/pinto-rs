@@ -248,6 +248,12 @@ struct ExportArgs {
     dose_y_scale: Option<String>,
     /// A TSV path for its curves, points and bins.
     dose_tsv: Option<String>,
+    /// A plot's page, `WxH` with a unit: `86x86pt`, `3x3cm`.
+    figure_size: Option<String>,
+    /// A plot's text size, points.
+    font_size: Option<f32>,
+    /// A plot's title in place of its own; "" for none.
+    title: Option<String>,
 }
 
 impl ExportArgs {
@@ -280,6 +286,22 @@ impl ExportArgs {
             );
         }
         Ok(())
+    }
+
+    /// The plot's page, text and title, as these fields ask (checked as
+    /// flags by [`ExportArgs::pair_plot`] already).
+    fn figure(&self) -> anyhow::Result<super::sheet::Figure> {
+        let size_pt = self
+            .figure_size
+            .as_deref()
+            .map(super::sheet::parse_size)
+            .transpose()
+            .map_err(anyhow::Error::msg)?;
+        Ok(super::sheet::Figure {
+            size_pt,
+            font_pt: self.font_size,
+            title: self.title.clone(),
+        })
     }
 
     /// The plot these fields ask for, and the outputs it writes checked:
@@ -346,6 +368,9 @@ impl ExportArgs {
             ("--dose-y-scale", self.dose_y_scale.clone()),
             ("--dose-show-zero", self.dose_zero.map(|on| on.to_string())),
             ("--dose-tsv", self.dose_tsv.as_ref().map(shown)),
+            ("--figure-size", self.figure_size.clone()),
+            ("--font-size", self.font_size.map(|pt| pt.to_string())),
+            ("--title", self.title.clone()),
         ];
         // flag and value as one word, so a value starting with a dash is
         // read as the value it is
@@ -882,6 +907,7 @@ impl Open {
         );
         if let Some(p) = pair.as_mut() {
             p.outcomes = outcomes.as_deref().map(Path::new);
+            p.figure = a.figure()?;
         }
         let w = vp.w;
         let height = match &plot {
@@ -959,12 +985,16 @@ impl Open {
         let outputs: Vec<std::path::PathBuf> = wrote.iter().map(Into::into).collect();
         let args = still.args(png.as_deref(), pdf.as_deref());
         cx.run_making(crate::tui::own_command(&args)?, &outputs, &summary)?;
-        Ok(vec![Content::Json(json!({
+        let mut reply = json!({
             "wrote": wrote,
-            "image": [vp.w, vp.h],
             // What draws the same files again, without an agent.
             "command": still.command(png.as_deref(), pdf.as_deref()),
-        }))])
+        });
+        // a sized figure's PNG is its page's pixels, not the viewport's
+        if !still.pair.as_ref().is_some_and(|p| p.figure.sized()) {
+            reply["image"] = json!([vp.w, vp.h]);
+        }
+        Ok(vec![Content::Json(reply)])
     }
 }
 

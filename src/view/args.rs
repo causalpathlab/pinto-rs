@@ -387,11 +387,10 @@ pub struct ViewArgs {
     #[arg(
         long,
         value_enum,
-        default_value = "outcome",
         help_heading = "Ligand-receptor pairs (pinto lra)",
-        help = "With --pair: the estimate the potential outcomes and the curve are read by: outcome (default), dr or ipw (the inverse-probability terms; no ipw curve, dr's drawn)"
+        help = "With --pair: the estimate the potential outcomes and the curve are read by: outcome (default), dr or ipw (the inverse-probability terms; no ipw curve, dr's drawn). With --plot dose: the curve's, dr when not given"
     )]
-    pub lra_estimate: crate::lr_activity::ligand_effect::output::Estimator,
+    pub lra_estimate: Option<crate::lr_activity::ligand_effect::output::Estimator>,
 
     #[arg(
         long,
@@ -417,6 +416,43 @@ pub struct ViewArgs {
 
     #[arg(
         long,
+        value_name = "WxH",
+        value_parser = super::sheet::parse_size,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot: the figure's page, e.g. 86x86pt or 3x3cm",
+        long_help = "With --plot (curve, propensity, dose): the figure's page, width by\n\
+                     height with a unit (pt, cm, mm or in; points when none), e.g.\n\
+                     86x86pt or 3x3cm. The plot is laid out for that page, a square\n\
+                     one too. The PDF is that size; the PNG is it at 600 dpi, and\n\
+                     --width is not read. [default: 7 in wide, the plot's own shape]"
+    )]
+    pub figure_size: Option<(f32, f32)>,
+
+    #[arg(
+        long,
+        value_name = "PT",
+        value_parser = super::sheet::parse_font_size,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot: the text's size in points [default: 8.1]",
+        long_help = "With --plot (curve, propensity, dose): the text's size in\n\
+                     points, in the PDF and the PNG alike; with it, the PNG is the\n\
+                     figure's page at 600 dpi. [default: 8.1]"
+    )]
+    pub font_size: Option<f32>,
+
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot: the figure's title; '' for none",
+        long_help = "With --plot (curve, propensity, dose): the title in place of\n\
+                     the plot's own (which names the run and the pair); '' for none,\n\
+                     its room given to the plot."
+    )]
+    pub title: Option<String>,
+
+    #[arg(
+        long,
         help_heading = "Ligand-receptor pairs (pinto lra)",
         help = "With --pair: draw its threshold-response curve, not the map (as --plot curve)"
     )]
@@ -433,7 +469,8 @@ pub struct ViewArgs {
                      propensity: each dose group's response against the propensity of\n\
                      exposure, smoothed, with a 95% band from a bootstrap over tiles\n\
                      (the --propensity-* settings).\n\
-                     dose: its doubly robust response by dose (Kennedy et al. 2017), with\n\
+                     dose: its response by dose (Kennedy et al. 2017), doubly robust unless\n\
+                     --lra-estimate asks for the outcome model or the weighted mean, with\n\
                      the mean at no dose as its own point at 0, dashed across the panel\n\
                      (the --dose-* settings).\n\
                      propensity and dose fit the pair again here: nothing of them is\n\
@@ -736,6 +773,15 @@ pub enum Show {
 }
 
 impl ViewArgs {
+    /// The figure `--figure-size`, `--font-size` and `--title` ask for.
+    pub fn figure(&self) -> super::sheet::Figure {
+        super::sheet::Figure {
+            size_pt: self.figure_size,
+            font_pt: self.font_size,
+            title: self.title.clone(),
+        }
+    }
+
     /// The figure's look its flags ask for.
     pub fn look(&self) -> FigureLook {
         FigureLook {
@@ -808,7 +854,11 @@ fn parse_point_alpha(s: &str) -> Result<f32, String> {
 }
 
 /// `s` as a number `range` holds; else what it should be.
-fn parse_in(s: &str, range: &std::ops::RangeInclusive<f32>, what: &str) -> Result<f32, String> {
+pub(super) fn parse_in(
+    s: &str,
+    range: &std::ops::RangeInclusive<f32>,
+    what: &str,
+) -> Result<f32, String> {
     s.parse::<f32>()
         .ok()
         .and_then(|x| in_range(x, range, what).ok())
@@ -866,7 +916,7 @@ pub enum PairPlotShown {
     Curve,
     /// Each dose group's response against the propensity of exposure.
     Propensity,
-    /// Its doubly robust response by dose.
+    /// Its response by dose, doubly robust unless another estimate is asked.
     Dose,
 }
 
