@@ -101,7 +101,7 @@ fn the_lra_layer_lists_pairs_and_draws_the_one_picked() {
     assert_eq!(level.comm.tag, "L1:R1");
     let vp = app.viewport();
     let frame = base.render(level, &style, app.drawn_gene(), &vp);
-    let sender = super::super::lra::class_palette(Theme::Dark)[0];
+    let sender = super::super::lra::class_palette(Theme::Dark, &Default::default())[0];
     assert!(
         frame.rgba.chunks(4).any(|p| p[..3] == sender),
         "senders are drawn in their colour"

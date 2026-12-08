@@ -469,6 +469,10 @@ impl App<'_> {
             return Ok(None);
         };
         v.set_cell_types(self.args.lra_cell_types.clone())?;
+        v.set_colours(
+            self.base.theme(),
+            self.args.pair_colours.unwrap_or_default(),
+        );
         let run = &self.base.run;
         v.simulate_by_group = super::super::lra::simulate_by_group(&run.manifest, &run.meta);
         Ok(Some(v))

@@ -3,7 +3,7 @@
 //! summed over, each carrying its share of a responder's exposure, and,
 //! with the run's cell types, those links by sender type and receiver type.
 
-use super::{class_palette, OutcomeLayers, PairShow};
+use super::{class_palette, ClassColours, OutcomeLayers, PairShow};
 use crate::lr_activity::input::Contacts as RunContacts;
 use crate::lr_activity::ligand_effect::frame::{Class, PairMap, RunFrame};
 use crate::lr_activity::ligand_effect::link_cell_types::{links_by_cell_type, CellTypeLinks};
@@ -167,8 +167,7 @@ impl OnMap {
             self.links_of = links_of;
             return Ok(());
         }
-        let mut classes = classes_on(base, rx, &self.map, &self.classes.comm.tag, links_of)?;
-        classes.palette = self.classes.palette.clone();
+        let classes = classes_on(base, rx, &self.map, &self.classes.comm.tag, links_of)?;
         self.classes = classes;
         self.links_of = links_of;
         Ok(())
@@ -272,9 +271,10 @@ impl OnMap {
         (&self.classes, style, gene)
     }
 
-    /// Recolour for `theme`.
-    pub fn retheme(&mut self, theme: Theme) {
-        self.classes.palette = class_palette(theme);
+    /// Recolour for `theme`, in the colours `asked`.
+    pub fn recolour(&mut self, theme: Theme, asked: &ClassColours) {
+        self.classes.palette = class_palette(theme, asked);
+        self.classes.no_group = asked.no_link();
     }
 
     /// The links in scope (contacts the exposure is summed over) and those
@@ -408,7 +408,6 @@ fn classes_on(
     let names: Vec<Box<str>> = Class::ALL.iter().map(|c| c.name().into()).collect();
     let comm = Communities::from_groups(tag, group, names);
     let mut classes = base.grouping(level, comm, None);
-    classes.palette = class_palette(base.theme());
     if base.run.levels[level].link_community.is_some() {
         let links = base.links(level)?;
         let pair = pair_links(&links, rx, map, focus);

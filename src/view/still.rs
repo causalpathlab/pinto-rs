@@ -258,6 +258,7 @@ fn write_pair_still(
                 view.look.focus = view.type_pair(&base, &options, text)?;
             }
             view.show = args.pair_show;
+            view.set_colours(theme, args.pair_colours.unwrap_or_default());
             let mut filter = view.filter().clone();
             filter.estimator = args.lra_estimate.unwrap_or_default();
             view.set_filter(filter);
@@ -516,6 +517,8 @@ pub(super) struct StillPair<'a> {
     pub outcomes: Option<&'a Path>,
     /// A plot's page, text and title, as asked.
     pub figure: super::sheet::Figure,
+    /// The classes' colours asked for.
+    pub colours: lra::ClassColours,
 }
 
 impl StillPair<'_> {
@@ -528,6 +531,9 @@ impl StillPair<'_> {
         ];
         if self.estimator != Default::default() {
             out.push(("--lra-estimate", Some(value_name(&self.estimator))));
+        }
+        if self.colours != Default::default() {
+            out.push(("--pair-colours", Some(self.colours.to_string())));
         }
         if let Some(path) = self.outcomes {
             out.push(("--pair-outcomes", Some(path.display().to_string())));

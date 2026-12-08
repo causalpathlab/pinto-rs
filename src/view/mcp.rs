@@ -168,6 +168,7 @@ pub(super) struct MapArgs {
     edges: Option<bool>,
     edges_shown: Option<String>,
     heterotypic_colour: Option<String>,
+    pair_colours: Option<String>,
     edge_width: Option<f32>,
     point_size: Option<f32>,
     point_alpha: Option<f32>,
@@ -534,6 +535,17 @@ impl Open {
             v.shown_types()
                 .map_err(|e| anyhow::anyhow!("type_heatmap: {e}"))?;
         }
+        // checked here, so a call that cannot set them changes nothing
+        let colours = a
+            .pair_colours
+            .as_deref()
+            .map(|s| s.parse::<lra_layer::ClassColours>())
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("pair_colours: {e}"))?;
+        anyhow::ensure!(
+            colours.is_none() || self.lra.is_some(),
+            "pair_colours: view_lra first, to open the run's lra tables"
+        );
         let next = self.next(&a)?;
         self.commit(next);
         if regroup {
@@ -542,8 +554,13 @@ impl Open {
         if let Some(theme) = a.theme.as_deref() {
             let theme: Theme = value_enum(theme, "theme")?;
             if let Some(v) = self.lra.as_mut() {
-                v.retheme(theme);
+                match colours {
+                    Some(c) => v.set_colours(theme, c),
+                    None => v.retheme(theme),
+                }
             }
+        } else if let (Some(c), Some(v)) = (colours, self.lra.as_mut()) {
+            v.set_colours(self.base.theme(), c);
         }
         let vp = self.viewport(a.width.unwrap_or(WIDTH));
         let mut frame = self.render(&vp);
@@ -751,6 +768,7 @@ impl Open {
             return self.lra_frame(vp, json!({
                 "pair": format!("{}:{}", on.ligand, on.receptor),
                 "pair_show": super::value_name(&show),
+                "pair_colours": self.lra.as_ref().map(|v| v.colours().to_string()),
                 "threshold": on.map.threshold,
                 "competence": on.map.competence,
                 "legend": legend,

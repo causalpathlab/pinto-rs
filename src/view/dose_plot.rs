@@ -160,22 +160,18 @@ pub fn write_tsv(plot: &DosePlot, path: &std::path::Path) -> anyhow::Result<()> 
 /// count toward a panel's axis.
 const LONG_BAR: f64 = 3.0;
 
-/// The response values a panel's axis spans: its curves, the band, every
-/// point, and each bar (a bin's SE, no dose's 95% band) no longer than
-/// [`LONG_BAR`] times the median bar; a longer one runs past the panel.
+/// The response values a panel's axis spans: the estimate drawn, its
+/// curve, band and points, and each bar (a bin's SE, no dose's 95% band)
+/// no longer than [`LONG_BAR`] times the median bar; a longer one runs
+/// past the panel. The dashed lines, the unadjusted curve and the no-dose
+/// mean, are drawn on this axis, cut at its ends.
 fn panel_values(d: &DoseResponse, show: DoseShow) -> Vec<f64> {
     let mut v: Vec<f64> = d.fit.iter().chain(&d.lo).chain(&d.hi).copied().collect();
-    if show.unadjusted {
-        v.extend(&d.unadjusted);
-    }
-    // each bar as its point, its ends and its longer half; with no point
-    // at 0, its mean alone, drawn as the dashed line
+    // each bar as its point, its ends and its longer half
     let mut bars = Vec::new();
     if show.zero {
         let (y, lo, hi) = d.zero;
         bars.push((y, lo, hi, (y - lo).max(hi - y)));
-    } else {
-        v.push(d.zero.0);
     }
     if show.bins {
         bars.extend(d.bins.iter().map(|b| (b.y, b.y - b.se, b.y + b.se, b.se)));
@@ -189,7 +185,46 @@ fn panel_values(d: &DoseResponse, show: DoseShow) -> Vec<f64> {
         }
     }
     v.retain(|x| x.is_finite());
+    // no estimate to span: the dashed lines, so the panel still shows them
+    if v.is_empty() {
+        v = (d.unadjusted.iter().chain([&d.zero.0]))
+            .copied()
+            .filter(|x| x.is_finite())
+            .collect();
+    }
     v
+}
+
+/// Each panel's axes ([`axes`]), `None` for one without a curve.
+type PanelAxes = Vec<Option<(f64, f64, f64, f64)>>;
+
+/// `plot`'s panels' axes, in its panels' order.
+fn panel_axes(plot: &DosePlot) -> PanelAxes {
+    let curve = |p: &DosePanel| p.curve.as_ref().ok().and_then(|d| axes(d, plot.show));
+    plot.panels.iter().map(curve).collect()
+}
+
+/// Whether response `v` falls on the response axis `(lo, hi)`, on `show`'s
+/// scale.
+fn on_axis(show: DoseShow, (lo, hi): (f64, f64), v: f64) -> bool {
+    (lo..=hi).contains(&show.y_scale.apply(v))
+}
+
+/// The marks the key names: `plot.show` with the unadjusted curve only
+/// when some panel draws it on its axis, and whether some panel draws the
+/// no-dose mean (as its point, or its dashed line on the axis).
+fn drawn_marks(plot: &DosePlot, axes: &PanelAxes) -> (DoseShow, bool) {
+    let show = plot.show;
+    let (mut unadjusted, mut no_dose) = (false, show.zero);
+    for (p, ax) in plot.panels.iter().zip(axes) {
+        let (Ok(d), Some((_, _, lo, hi))) = (&p.curve, ax) else {
+            continue;
+        };
+        let on = |v: &f64| on_axis(show, (*lo, *hi), *v);
+        unadjusted |= show.unadjusted && d.unadjusted.iter().any(on);
+        no_dose |= on(&d.zero.0);
+    }
+    (DoseShow { unadjusted, ..show }, no_dose)
 }
 
 /// A bar at `x` from row `top` to `bottom`, ending in an arrowhead `head`
@@ -320,15 +355,37 @@ fn headings<S: Sheet>(
         .collect()
 }
 
-/// The key under the panels: what each mark is.
-fn key(show: DoseShow, estimator: Estimator) -> String {
+/// A dashed line a legend names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Dashed {
+    Unadjusted,
+    NoDose,
+}
+
+/// The key a figure too narrow for [`key`] draws: the dashed lines, each
+/// a sample of it and its name.
+fn legend(show: DoseShow, no_dose: bool) -> Vec<(Dashed, &'static str)> {
+    let mut v = Vec::new();
+    if show.unadjusted {
+        v.push((Dashed::Unadjusted, "unadjusted"));
+    }
+    if no_dose {
+        v.push((Dashed::NoDose, "no dose"));
+    }
+    v
+}
+
+/// The key under the panels on one line: what each mark is.
+fn key(show: DoseShow, no_dose: bool, estimator: Estimator) -> String {
     let name = estimator.name();
-    let mut key = format!("solid: {name}, 95% band; ");
-    key.push_str(if show.zero {
-        "gray circle at 0 and dashed across: no dose"
-    } else {
-        "gray dashed: no dose"
-    });
+    let mut key = format!("solid: {name}, 95% band");
+    if no_dose {
+        key.push_str(if show.zero {
+            "; gray circle at 0 and dashed across: no dose"
+        } else {
+            "; gray dashed: no dose"
+        });
+    }
     if show.bins {
         key.push_str(match estimator {
             Estimator::Outcome => "; circles: the model at dose bins' means, +/- 1 SE",
@@ -367,8 +424,22 @@ pub fn draw<S: Sheet>(s: &mut S, plot: &DosePlot, theme: Theme, font: Font, bold
         s.text(bold, &title, (lh / 2, lh / 4), Anchor::Left, text_ink);
         lh * 3 / 2
     };
-    let key = key(plot.show, plot.estimator);
-    let keyed = s.width(font, &key) <= w - lh;
+    // the full key where it fits, else the legend of the dashed lines
+    let axes = panel_axes(plot);
+    let (marks, no_dose) = drawn_marks(plot, &axes);
+    let key = key(marks, no_dose, plot.estimator);
+    let full = s.width(font, &key) <= w - lh;
+    let sample = lh;
+    // each entry with its width: its sample, a space and its name
+    let entries: Vec<_> = legend(marks, no_dose)
+        .into_iter()
+        .map(|(mark, l)| (mark, l, sample + lh / 4 + s.width(font, l)))
+        .collect();
+    let legend_w: i32 = entries.iter().map(|e| e.2 + lh / 2).sum();
+    let legended = !full && !entries.is_empty() && legend_w - lh / 2 <= w - lh;
+    let keyed = if full || legended { lh * 5 / 4 } else { 0 };
+    let zero_thick = (lh / 10).max(2);
+    let unadjusted_stroke = (lh as f32 / 8.0).max(2.0);
 
     let n = plot.panels.len().max(1);
     let cols = n.min(COLUMNS) as i32;
@@ -376,15 +447,13 @@ pub fn draw<S: Sheet>(s: &mut S, plot: &DosePlot, theme: Theme, font: Font, bold
     // above a panel its heading's lines that fit; below it its dose ticks
     // and their labels; under the last row the axis's title and the key
     let ticked = lh * 7 / 4;
-    let bottom = ticked + lh * 5 / 4 + if keyed { lh * 5 / 4 } else { 0 };
+    let bottom = ticked + lh * 5 / 4 + keyed;
     // left of each panel its response labels, the widest any panel has;
     // left of the first the axis's title too
-    let label_w = plot
-        .panels
+    let label_w = axes
         .iter()
-        .filter_map(|p| p.curve.as_ref().ok())
-        .filter_map(|d| axes(d, plot.show))
-        .flat_map(|(_, _, lo, hi)| y_ticks(plot.show, (lo, hi)).1)
+        .flatten()
+        .flat_map(|&(_, _, lo, hi)| y_ticks(plot.show, (lo, hi)).1)
         .map(|l| s.width(font, &l))
         .max()
         .unwrap_or(0);
@@ -415,7 +484,7 @@ pub fn draw<S: Sheet>(s: &mut S, plot: &DosePlot, theme: Theme, font: Font, bold
         s.fill([x0, y1, x1, y1 + 1], dim);
         s.fill([x0, y0, x0 + 1, y1 + 1], dim);
         let Ok(d) = &p.curve else { continue };
-        let Some((x_lo, x_hi, y_lo, y_hi)) = axes(d, plot.show) else {
+        let Some((x_lo, x_hi, y_lo, y_hi)) = axes[j] else {
             continue;
         };
         let sy = |v: f64| plot.show.y_scale.apply(v);
@@ -423,10 +492,14 @@ pub fn draw<S: Sheet>(s: &mut S, plot: &DosePlot, theme: Theme, font: Font, bold
             let t = ((v - x_lo) / (x_hi - x_lo)).clamp(0., 1.) as f32;
             x0 as f32 + t * (x1 - x0 - lh) as f32 + lh as f32 / 2.
         };
-        let py = |v: f64| {
-            let t = ((sy(v) - y_lo) / (y_hi - y_lo)).clamp(0., 1.) as f32;
+        // a response's row, and its row on the panel: a point or bar
+        // past it is pressed to its edge, a line is cut there
+        let row = |v: f64| {
+            let t = ((sy(v) - y_lo) / (y_hi - y_lo)).clamp(-1e4, 1e4) as f32;
             y1 as f32 - t * (y1 - y0) as f32
         };
+        let rows = (y0 as f32, y1 as f32);
+        let py = |v: f64| row(v).clamp(rows.0, rows.1);
         // round responses, placed on the scale
         let (yt, y_labels) = y_ticks(plot.show, (y_lo, y_hi));
         for (&yv, label) in yt.iter().zip(y_labels) {
@@ -461,18 +534,17 @@ pub fn draw<S: Sheet>(s: &mut S, plot: &DosePlot, theme: Theme, font: Font, bold
             .map(|k| (px(d.x[k]), py(d.hi[k]), py(d.lo[k])))
             .collect();
         s.band(&band, curve_ink, 0.22);
-        // the mean with no dose, dashed across the panel
-        if d.zero.0.is_finite() {
-            let thick = (lh / 10).max(2);
-            let y = py(d.zero.0) as i32 - thick / 2;
+        // the mean with no dose, dashed across the panel when on it
+        if on_axis(plot.show, (y_lo, y_hi), d.zero.0) {
+            let y = py(d.zero.0) as i32 - zero_thick / 2;
             let span = (px(x_lo) as i32, px(x_hi) as i32);
-            dashed(s, span, y.max(0), (lh / 4).max(2), thick, zero_ink);
+            dashed(s, span, y.max(0), (lh / 4).max(2), zero_thick, zero_ink);
         }
         if plot.show.unadjusted {
-            let stroke = (lh as f32 / 8.0).max(2.0);
-            line(s, (&d.x, &d.unadjusted), &px, &py, text_ink, true, stroke);
+            let at = (&d.x[..], &d.unadjusted[..]);
+            line(s, at, (&px, &row, rows), text_ink, true, unadjusted_stroke);
         }
-        line(s, (&d.x, &d.fit), &px, &py, curve_ink, false, 1.0);
+        line(s, (&d.x, &d.fit), (&px, &row, rows), curve_ink, false, 1.0);
         // a point with its interval as a short vertical bar, an arrowhead
         // where it runs past the panel
         let head = (lh / 3).max(3);
@@ -520,8 +592,37 @@ pub fn draw<S: Sheet>(s: &mut S, plot: &DosePlot, theme: Theme, font: Font, bold
     let y_title = cut(s, font, plot.show.y_scale.label(), h - lh);
     let y_at = (h / 2 + s.width(font, &y_title) / 2).min(h - lh / 2);
     s.text_up(font, &y_title, (lh / 4, y_at), text_ink);
-    if keyed {
-        s.text(font, &key, (lh / 2, h - lh - lh / 4), Anchor::Left, hint);
+    let at = h - lh - lh / 4;
+    if full {
+        s.text(font, &key, (lh / 2, at), Anchor::Left, hint);
+    } else if legended {
+        let mut x = lh / 2;
+        let mid = at + lh / 2;
+        for (mark, label, width) in entries {
+            match mark {
+                Dashed::Unadjusted => {
+                    // drawn as the curve is: every other of three segments
+                    let xs = [0.0, 0.4, 0.6, 1.0].map(|t| x as f64 + t * sample as f64);
+                    let at = (&xs[..], &[0.0; 4][..]);
+                    let rows = (mid as f32, mid as f32);
+                    let place = (&|v: f64| v as f32, &|_| mid as f32);
+                    line(
+                        s,
+                        at,
+                        (place.0, place.1, rows),
+                        text_ink,
+                        true,
+                        unadjusted_stroke,
+                    );
+                }
+                Dashed::NoDose => {
+                    let y = mid - zero_thick / 2;
+                    dashed(s, (x, x + sample), y, (lh / 4).max(2), zero_thick, zero_ink);
+                }
+            }
+            s.text(font, label, (x + sample + lh / 4, at), Anchor::Left, hint);
+            x += width + lh / 2;
+        }
     }
 }
 
@@ -579,6 +680,7 @@ pub fn page(plot: &DosePlot, figure: &Figure, theme: Theme) -> Vector {
 mod tests {
     use super::*;
     use crate::lr_activity::ligand_effect::dose_response::DoseBin;
+    use crate::view::propensity_plot::clip_rows;
 
     fn curve() -> DoseResponse {
         let x: Vec<f64> = (0..40).map(|k| 0.1 + 1.5 * k as f64 / 39.).collect();
@@ -704,6 +806,151 @@ mod tests {
         assert!(lo <= d.zero.0 && hi >= d.bins[3].y);
     }
 
+    /// The y axis spans the estimate drawn: the dashed lines (the
+    /// unadjusted curve, and the no-dose mean when no point marks it) are
+    /// drawn on it, never stretch it.
+    #[test]
+    fn the_dashed_lines_leave_the_axis_alone() {
+        for y_scale in [DoseYScale::Linear, DoseYScale::Sqrt, DoseYScale::Log1p] {
+            let show = DoseShow {
+                y_scale,
+                ..DoseShow::default()
+            };
+            let mut far = curve();
+            for v in far.unadjusted.iter_mut().skip(30) {
+                *v += 5.0;
+            }
+            far.zero.0 = -3.0;
+            assert_eq!(axes(&far, show), axes(&curve(), show), "{y_scale:?}");
+        }
+    }
+
+    /// The key names a dashed line only where some panel draws it.
+    #[test]
+    fn the_key_names_only_the_dashed_lines_drawn() {
+        let on = one_panel(&curve(), DoseShow::default());
+        let marks_of = |p: &DosePlot| drawn_marks(p, &panel_axes(p));
+        let (marks, no_dose) = marks_of(&on);
+        assert!(marks.unadjusted && no_dose);
+        let mut far = curve();
+        for v in &mut far.unadjusted {
+            *v += 5.0;
+        }
+        far.zero.0 = 5.0;
+        let (marks, no_dose) = marks_of(&one_panel(&far, DoseShow::default()));
+        assert!(!marks.unadjusted && !no_dose);
+        assert!(!key(marks, no_dose, Estimator::Dr).contains("dashed"));
+        // the point at 0 is always on its axis
+        let zero = DoseShow {
+            zero: true,
+            ..DoseShow::default()
+        };
+        assert!(marks_of(&one_panel(&far, zero)).1);
+    }
+
+    /// A panel with no estimate to span is spanned by its dashed lines.
+    #[test]
+    fn with_no_estimate_the_dashed_lines_span_the_axis() {
+        let mut d = curve();
+        for v in d.fit.iter_mut().chain(&mut d.lo).chain(&mut d.hi) {
+            *v = f64::NAN;
+        }
+        let show = DoseShow {
+            bins: false,
+            ..DoseShow::default()
+        };
+        let (_, _, lo, hi) = axes(&d, show).expect("an axis");
+        assert!(lo <= d.zero.0 && hi >= d.unadjusted[39], "{lo}..{hi}");
+    }
+
+    /// A dashed line wholly off the panel draws nothing: not a line
+    /// pressed along its edge.
+    #[test]
+    fn a_dashed_line_off_the_panel_is_not_drawn() {
+        let frame = |d: &DoseResponse| {
+            let p = one_panel(d, DoseShow::default());
+            still(&p, (800, 400), Theme::Light).rgba
+        };
+        let mut none = curve();
+        none.unadjusted.fill(f64::NAN);
+        none.zero.0 = f64::NAN;
+        let mut far = curve();
+        for v in &mut far.unadjusted {
+            *v += 5.0;
+        }
+        far.zero.0 = 5.0;
+        assert!(frame(&far) == frame(&none), "drawn off the panel");
+        // on the panel they are drawn
+        assert!(frame(&curve()) != frame(&none));
+    }
+
+    /// A line inks only the panel's rows, however far its values run.
+    #[test]
+    fn a_line_stays_within_its_rows() {
+        let mut f = Raster::blank(60, 60, [255, 255, 255]);
+        let (x, y) = ([0.0, 1.0, 2.0, 3.0], [0.0, 3.0, -2.0, 1.0]);
+        let px = |v: f64| 10.0 + 13.0 * v as f32;
+        let py = |v: f64| 40.0 - 10.0 * v as f32;
+        let ink = to_linear([0, 0, 0]);
+        line(&mut f, (&x, &y), (&px, &py, (20.0, 40.0)), ink, false, 1.0);
+        let img = f.to_image();
+        let inked = |r: std::ops::Range<u32>| {
+            r.flat_map(|y| (0..60).map(move |x| (x, y)))
+                .filter(|&(x, y)| img.get_pixel(x, y).0[0] < 200)
+                .count()
+        };
+        assert!(inked(22..39) > 0, "drawn on the panel");
+        assert_eq!(inked(0..19) + inked(42..60), 0, "drawn off it");
+    }
+
+    /// A segment leaving the panel is cut where it crosses the edge.
+    #[test]
+    fn a_segment_is_cut_at_the_panel_edge() {
+        let rows = (10.0, 50.0);
+        // inside: as it is
+        assert_eq!(
+            clip_rows((0.0, 20.0), (10.0, 40.0), rows),
+            Some(((0.0, 20.0), (10.0, 40.0)))
+        );
+        // up past the top: cut at it, a third of the way along
+        assert_eq!(
+            clip_rows((0.0, 40.0), (30.0, -50.0), rows),
+            Some(((0.0, 40.0), (10.0, 10.0)))
+        );
+        // down past the bottom, from either end
+        assert_eq!(
+            clip_rows((0.0, 70.0), (20.0, 30.0), rows),
+            Some(((10.0, 50.0), (20.0, 30.0)))
+        );
+        // across the panel: cut at both edges
+        assert_eq!(
+            clip_rows((0.0, 0.0), (60.0, 60.0), rows),
+            Some(((10.0, 10.0), (50.0, 50.0)))
+        );
+        // wholly above or below: nothing
+        assert_eq!(clip_rows((0.0, 0.0), (9.0, 5.0), rows), None);
+        assert_eq!(clip_rows((0.0, 60.0), (9.0, 51.0), rows), None);
+    }
+
+    /// A figure too narrow for the full key still names the dashed lines.
+    #[test]
+    fn a_narrow_key_names_the_dashed_lines() {
+        let show = DoseShow::default();
+        assert_eq!(
+            legend(show, true),
+            [
+                (Dashed::Unadjusted, "unadjusted"),
+                (Dashed::NoDose, "no dose")
+            ]
+        );
+        let no_unadjusted = DoseShow {
+            unadjusted: false,
+            ..show
+        };
+        assert_eq!(legend(no_unadjusted, true), [(Dashed::NoDose, "no dose")]);
+        assert_eq!(legend(no_unadjusted, false), []);
+    }
+
     #[test]
     fn a_bar_past_the_panel_ends_in_an_arrowhead() {
         let ink = to_linear([0, 0, 0]);
@@ -753,8 +1000,8 @@ mod tests {
                 .fold(f64::INFINITY, f64::min)
         };
         assert!(lowest(true) <= 0.20);
-        // the mean stays, drawn as the dashed line
-        assert!(lowest(false) > 0.25 && lowest(false) <= 0.29);
+        // nor its mean: that is the dashed line, drawn on the axis
+        assert!(lowest(false) > 0.29);
     }
 
     #[test]
@@ -895,9 +1142,9 @@ mod tests {
         let mut p = plot();
         p.show = curve_only();
         p.panels.truncate(1);
-        // above the band, well inside the panel
+        // above the band over most doses, inside the axis the band sets
         if let Ok(d) = &mut p.panels[0].curve {
-            d.zero = (0.45, 0.44, 0.46);
+            d.zero = (0.37, 0.36, 0.38);
         }
         let (w, h) = (800, 600);
         for theme in [Theme::Light, Theme::Dark] {
@@ -933,8 +1180,7 @@ mod tests {
             line(
                 &mut f,
                 (&x, &y),
-                &px,
-                &py,
+                (&px, &py, (0.0, f32::INFINITY)),
                 to_linear([0, 0, 0]),
                 true,
                 width,
@@ -996,9 +1242,9 @@ mod tests {
     #[test]
     fn the_key_names_the_estimate() {
         let show = DoseShow::default();
-        assert!(key(show, Estimator::Dr).starts_with("solid: doubly robust,"));
-        assert!(key(show, Estimator::Outcome).starts_with("solid: outcome model,"));
-        assert!(key(show, Estimator::Ipw).starts_with("solid: weighted (IPW),"));
+        assert!(key(show, true, Estimator::Dr).starts_with("solid: doubly robust,"));
+        assert!(key(show, true, Estimator::Outcome).starts_with("solid: outcome model,"));
+        assert!(key(show, true, Estimator::Ipw).starts_with("solid: weighted (IPW),"));
     }
 
     /// With no size asked, a page keeps the plot's own shape: one row of
@@ -1012,7 +1258,8 @@ mod tests {
     }
 
     /// A paper panel, 86 pt square with 5 pt text and no title, is mostly
-    /// its axes: no room is kept for a title or a key not drawn.
+    /// its axes: no room is kept for a title or a full key not drawn, only
+    /// a line for the legend of the dashed lines.
     #[test]
     fn a_small_square_figure_is_mostly_its_panel() {
         use crate::view::sheet::testing::Fills;
@@ -1043,13 +1290,17 @@ mod tests {
             .filter(|r| r[3] - r[1] == 1)
             .map(|r| r[2] - r[0]);
         let (ph, pw) = (tall.max().unwrap(), wide.max().unwrap());
-        assert!(ph * 2 > side, "panel {ph} of {side} tall");
+        assert!(ph * 5 > side * 2, "panel {ph} of {side} tall");
         assert!(pw * 2 > side, "panel {pw} of {side} wide");
         assert!(!s.texts.iter().any(|t| t == &plot().title), "no title");
         assert!(
             !s.texts.iter().any(|t| t.starts_with("solid:")),
-            "no key: it does not fit"
+            "no full key: it does not fit"
         );
+        // the legend names the dashed lines, title or not
+        for (_, label) in legend(p.show, true) {
+            assert!(s.texts.iter().any(|t| t == label), "{label}");
+        }
     }
 
     #[test]

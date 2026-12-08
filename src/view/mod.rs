@@ -353,7 +353,13 @@ impl Base {
                 };
                 render::render_on_ramp(&scene, vp, &style, &[[255; 3]], g.colours(self.theme()))
             }
-            None => render::render(&self.scene(level), vp, style, &level.palette),
+            None => render::render(
+                &self.scene(level),
+                vp,
+                style,
+                &level.palette,
+                level.no_group,
+            ),
         }
     }
 
@@ -370,6 +376,7 @@ impl Base {
             comm,
             pyramid,
             palette,
+            no_group: None,
             edges: None,
             features: None,
             grouping: false,
@@ -458,6 +465,7 @@ impl Base {
             comm,
             pyramid,
             palette,
+            no_group: None,
             edges: None,
             features: Some(features),
             grouping: true,
@@ -533,6 +541,8 @@ struct Level {
     comm: Communities,
     pyramid: Pyramid,
     palette: Vec<color::Rgb>,
+    /// A cell in no group's colour, when not the theme's.
+    no_group: Option<color::Rgb>,
     edges: Option<Links>,
     /// Feature rates per community, loaded when markers are first asked for.
     features: Option<FeatureRates>,

@@ -330,6 +330,7 @@ pub fn draw<S: Sheet>(s: &mut S, plot: &PropensityPlot, theme: Theme, font: Font
     let (right, gap) = (lh, lh * 2);
     let pw = ((w - left - right - gap * (n - 1)) / n).max(4);
     let (y0, y1) = (top, (h - bottom).max(top + 2));
+    let rows = (y0 as f32, y1 as f32);
     let py = |v: f64| {
         let t = ((v - y_lo) / (y_hi - y_lo)).clamp(0., 1.) as f32;
         y1 as f32 - t * (y1 - y0) as f32
@@ -411,14 +412,13 @@ pub fn draw<S: Sheet>(s: &mut S, plot: &PropensityPlot, theme: Theme, font: Font
                 .map(|k| (px(c.x[k]), py(c.hi[k]), py(c.lo[k])))
                 .collect();
             s.band(&band, ink, 0.16);
-            line(s, (&c.x, &c.fit), &px, &py, ink, false, 1.0);
+            line(s, (&c.x, &c.fit), (&px, &py, rows), ink, false, 1.0);
         }
         for c in &p.model {
             line(
                 s,
                 (&c.x, &c.fit),
-                &px,
-                &py,
+                (&px, &py, rows),
                 to_linear(group_ink(theme, c.group)),
                 true,
                 1.0,
@@ -447,13 +447,17 @@ pub fn draw<S: Sheet>(s: &mut S, plot: &PropensityPlot, theme: Theme, font: Font
     }
 }
 
-/// `y` against `x` as a line through its finite points; dashed every
-/// other segment; `width` wide.
+/// Where a line goes on a panel: each `x`'s column, each `y`'s row, and
+/// the panel's rows (top, bottom) it is cut to.
+pub(super) type Placed<'a> = (&'a dyn Fn(f64) -> f32, &'a dyn Fn(f64) -> f32, (f32, f32));
+
+/// `y` against `x` as a line through its finite points, placed by `px`
+/// and `py` and cut to the panel's `rows`; dashed every other segment;
+/// `width` wide.
 pub(super) fn line<S: Sheet>(
     s: &mut S,
     (x, y): (&[f64], &[f64]),
-    px: &dyn Fn(f64) -> f32,
-    py: &dyn Fn(f64) -> f32,
+    (px, py, rows): Placed,
     ink: Lin,
     dashed: bool,
     width: f32,
@@ -467,8 +471,27 @@ pub(super) fn line<S: Sheet>(
             continue;
         }
         let (p, q) = ((px(x[k - 1]), py(a)), (px(x[k]), py(b)));
-        s.segment(p, q, width, ink, if dashed { 0.7 } else { 1.0 });
+        if let Some((p, q)) = clip_rows(p, q, rows) {
+            s.segment(p, q, width, ink, if dashed { 0.7 } else { 1.0 });
+        }
     }
+}
+
+/// The part of the segment from `p` to `q` between rows `top` and
+/// `bottom`, `None` when it has none.
+pub(super) fn clip_rows(
+    p: (f32, f32),
+    q: (f32, f32),
+    (top, bottom): (f32, f32),
+) -> Option<((f32, f32), (f32, f32))> {
+    let dy = q.1 - p.1;
+    if dy == 0.0 {
+        return (top..=bottom).contains(&p.1).then_some((p, q));
+    }
+    let (a, b) = ((top - p.1) / dy, (bottom - p.1) / dy);
+    let (t0, t1) = (a.min(b).max(0.0), a.max(b).min(1.0));
+    let at = |t: f32| (p.0 + t * (q.0 - p.0), p.1 + t * dy);
+    (t0 <= t1).then(|| (at(t0), at(t1)))
 }
 
 /// Width of a still at export scale 1.
