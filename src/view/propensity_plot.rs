@@ -12,14 +12,13 @@ use super::color::{to_linear, Rgb, Theme};
 use super::curve::{tick_labels, ticks};
 use super::lra::chart_fits::{type_code, UnknownReceiverType};
 use super::render::Frame;
-use super::sheet::{cut, fitting, x_labels, Anchor, Figure, Sheet, Vector};
+use super::sheet::{cut, fitting, x_labels, Anchor, Figure, Ground, Sheet, Vector};
 use crate::lr_activity::ligand_effect::potential_outcomes::{DoseGroupOutcomes, ReceiverOutcomes};
 use crate::lr_activity::ligand_effect::propensity_curves::{
     propensity_curves, PropensityCurve, PropensityCurveInputs, PropensityCurveMode,
     PropensityCurveOpts,
 };
 use legume_tui::map::colour::Lin;
-use legume_tui::map::raster::Frame as Raster;
 use legume_tui::map::text::Font;
 use std::io::Write as _;
 
@@ -506,37 +505,43 @@ pub fn still_height(w: usize) -> usize {
 }
 
 /// The plot as a still image `w × h`.
-pub fn still(plot: &PropensityPlot, (w, h): (usize, usize), theme: Theme) -> Frame {
+pub fn still(plot: &PropensityPlot, (w, h): (usize, usize), ground: impl Into<Ground>) -> Frame {
     let (w, h) = (w.max(1), h.max(1));
     let cell = (h as f32 / 28.).clamp(10., 64.);
-    render(plot, (w, h), theme, cell)
+    render(plot, (w, h), ground, cell)
 }
 
 /// The plot as `figure` asks for it in a PNG: its page at
 /// [`super::sheet::PNG_DPI`] (less for big text), its text in points.
 pub fn figure_still(plot: &PropensityPlot, figure: &Figure, theme: Theme) -> anyhow::Result<Frame> {
-    figure.png(ASPECT, theme.background(), |s, font, bold| {
+    figure.png(ASPECT, theme, |s, theme, font, bold| {
         draw(s, plot, theme, font, bold)
     })
 }
 
 /// The plot as pixels, `w × h`, its text drawn for lines `cell_px` tall.
-pub fn render(plot: &PropensityPlot, (w, h): (usize, usize), theme: Theme, cell_px: f32) -> Frame {
-    let bg = theme.background();
-    let mut frame = Raster::blank_exact(w.max(1), h.max(1), bg);
+pub fn render(
+    plot: &PropensityPlot,
+    (w, h): (usize, usize),
+    ground: impl Into<Ground>,
+    cell_px: f32,
+) -> Frame {
+    let ground = ground.into();
+    let mut frame = ground.raster(w.max(1), h.max(1));
     let (font, bold) = legume_tui::export::fonts(cell_px.max(6.));
-    draw(&mut frame, plot, theme, font, bold);
-    Frame::from_raster(&frame, bg)
+    draw(&mut frame, plot, ground.theme, font, bold);
+    Frame::from_raster(&frame, ground.colour)
 }
 
 /// The plot as a vector PDF page, as `figure` asks.
 pub fn page(plot: &PropensityPlot, figure: &Figure, theme: Theme) -> Vector {
-    let bg = to_linear(theme.background());
-    figure.pdf(ASPECT, bg, |s, font, bold| draw(s, plot, theme, font, bold))
+    figure.pdf(ASPECT, theme, |s, theme, font, bold| {
+        draw(s, plot, theme, font, bold)
+    })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn curve(group: usize, shift: f64) -> PropensityCurve {
@@ -552,7 +557,7 @@ mod tests {
         }
     }
 
-    fn plot() -> PropensityPlot {
+    pub(crate) fn plot() -> PropensityPlot {
         let good = PropensityPanel {
             cutoffs: vec![1.5],
             quantiles: vec![0.5],

@@ -16,12 +16,11 @@ use super::color::{to_linear, Theme};
 use super::curve::{dashed, tick_labels, ticks};
 use super::propensity_plot::line;
 use super::render::Frame;
-use super::sheet::{cut, x_labels, Anchor, Figure, Sheet, Vector};
+use super::sheet::{cut, x_labels, Anchor, Figure, Ground, Sheet, Vector};
 use crate::lr_activity::ligand_effect::dose_response::{DoseResponse, DoseScale};
 use crate::lr_activity::ligand_effect::output::Estimator;
 use crate::util::common::upper_median;
 use legume_tui::map::colour::Lin;
-use legume_tui::map::raster::Frame as Raster;
 use legume_tui::map::text::Font;
 use std::io::Write as _;
 
@@ -642,36 +641,38 @@ pub fn still_height(w: usize, panels: usize) -> usize {
 }
 
 /// The plot as a still image `w × h`.
-pub fn still(plot: &DosePlot, (w, h): (usize, usize), theme: Theme) -> Frame {
+pub fn still(plot: &DosePlot, (w, h): (usize, usize), ground: impl Into<Ground>) -> Frame {
     let (w, h) = (w.max(1), h.max(1));
     let rows = plot.panels.len().max(1).div_ceil(COLUMNS);
     let cell = (h as f32 / (12. + 14. * rows as f32)).clamp(10., 48.);
-    render(plot, (w, h), theme, cell)
+    render(plot, (w, h), ground, cell)
 }
 
 /// The plot as `figure` asks for it in a PNG: its page at
 /// [`super::sheet::PNG_DPI`] (less for big text), its text in points.
 pub fn figure_still(plot: &DosePlot, figure: &Figure, theme: Theme) -> anyhow::Result<Frame> {
-    figure.png(
-        aspect(plot.panels.len()),
-        theme.background(),
-        |s, font, bold| draw(s, plot, theme, font, bold),
-    )
+    figure.png(aspect(plot.panels.len()), theme, |s, theme, font, bold| {
+        draw(s, plot, theme, font, bold)
+    })
 }
 
 /// The plot as pixels, `w × h`, its text drawn for lines `cell_px` tall.
-pub fn render(plot: &DosePlot, (w, h): (usize, usize), theme: Theme, cell_px: f32) -> Frame {
-    let bg = theme.background();
-    let mut frame = Raster::blank_exact(w.max(1), h.max(1), bg);
+pub fn render(
+    plot: &DosePlot,
+    (w, h): (usize, usize),
+    ground: impl Into<Ground>,
+    cell_px: f32,
+) -> Frame {
+    let ground = ground.into();
+    let mut frame = ground.raster(w.max(1), h.max(1));
     let (font, bold) = legume_tui::export::fonts(cell_px.max(6.));
-    draw(&mut frame, plot, theme, font, bold);
-    Frame::from_raster(&frame, bg)
+    draw(&mut frame, plot, ground.theme, font, bold);
+    Frame::from_raster(&frame, ground.colour)
 }
 
 /// The plot as a vector PDF page, as `figure` asks.
 pub fn page(plot: &DosePlot, figure: &Figure, theme: Theme) -> Vector {
-    let bg = to_linear(theme.background());
-    figure.pdf(aspect(plot.panels.len()), bg, |s, font, bold| {
+    figure.pdf(aspect(plot.panels.len()), theme, |s, theme, font, bold| {
         draw(s, plot, theme, font, bold)
     })
 }
@@ -681,6 +682,7 @@ mod tests {
     use super::*;
     use crate::lr_activity::ligand_effect::dose_response::DoseBin;
     use crate::view::propensity_plot::clip_rows;
+    use legume_tui::map::raster::Frame as Raster;
 
     fn curve() -> DoseResponse {
         let x: Vec<f64> = (0..40).map(|k| 0.1 + 1.5 * k as f64 / 39.).collect();
@@ -1301,6 +1303,84 @@ mod tests {
         for (_, label) in legend(p.show, true) {
             assert!(s.texts.iter().any(|t| t == label), "{label}");
         }
+    }
+
+    /// The page as `--plot-background` asks: by default the theme's, as
+    /// before; a colour filled and inked to read on it; none unfilled,
+    /// transparent in the PNG, inked as on white. Hollow points are filled
+    /// with the page's colour, so none of the theme's grey is left.
+    #[test]
+    fn a_page_takes_the_background_asked() {
+        use crate::view::sheet::testing::{fills, page_fill};
+        use crate::view::sheet::Backdrop;
+        let p = one_panel(&curve(), DoseShow::default());
+        let near =
+            |a: [f32; 3], b: [u8; 3]| (0..3).all(|k| (a[k] - b[k] as f32 / 255.).abs() < 1e-3);
+        let sized = |background| Figure {
+            size_pt: Some((86., 86.)),
+            font_pt: Some(5.5),
+            background,
+            ..Default::default()
+        };
+        // the default: the theme's page, filled, in the PDF and the PNG
+        for theme in [Theme::Light, Theme::Dark] {
+            let pdf = page(&p, &sized(None), theme).finish();
+            assert!(
+                near(page_fill(&pdf).unwrap(), theme.background()),
+                "{theme:?}"
+            );
+            let f = figure_still(&p, &sized(None), theme).unwrap();
+            let [r, g, b] = theme.background();
+            assert_eq!(f.rgba[..4], [r, g, b, 255], "{theme:?}");
+        }
+        let grey = Theme::Light.background();
+        for (asked, colour, fill) in [
+            (Backdrop::Colour([255; 3]), [255; 3], true),
+            (Backdrop::None, [255; 3], false),
+        ] {
+            for theme in [Theme::Light, Theme::Dark] {
+                let figure = sized(Some(asked));
+                // inked as on a light page, whatever the theme
+                assert_eq!(figure.ground(theme).theme, Theme::Light, "{asked:?}");
+                let pdf = page(&p, &figure, theme).finish();
+                let all = fills(&pdf);
+                assert_eq!(page_fill(&pdf).is_some(), fill, "{asked:?}");
+                if fill {
+                    assert!(near(page_fill(&pdf).unwrap(), colour));
+                }
+                assert!(
+                    !all.iter().any(|&c| near(c, grey)),
+                    "{asked:?} {theme:?}: no grey left"
+                );
+                assert!(!all.iter().any(|&c| near(c, Theme::Dark.background())));
+                // its text in the light theme's ink, never the dark's
+                assert!(all.iter().any(|&c| near(c, Theme::Light.text())));
+                assert!(!all.iter().any(|&c| near(c, Theme::Dark.text())));
+                // the hollow points filled with the page's colour
+                assert!(all.iter().any(|&c| near(c, colour)), "{asked:?}");
+                let f = figure_still(&p, &figure, theme).unwrap();
+                let alpha = if fill { 255 } else { 0 };
+                assert_eq!(f.rgba[3], alpha, "{asked:?}: the corner");
+                // text inked dark, as on a light page
+                let inked = |f: &Frame| {
+                    let ink = Theme::Light.text();
+                    f.rgba
+                        .chunks(4)
+                        .any(|px| px[3] == 255 && (0..3).all(|k| px[k].abs_diff(ink[k]) < 8))
+                };
+                assert!(inked(&f), "{asked:?} {theme:?}: dark text");
+                // the same without a size asked
+                let size = (STILL_WIDTH, still_height(STILL_WIDTH, 1));
+                let f = still(&p, size, figure.ground(theme));
+                assert_eq!(f.rgba[3], alpha, "{asked:?}: the still's corner");
+                assert!(inked(&f), "{asked:?} {theme:?}: the still's dark text");
+            }
+        }
+        // a dark colour: filled with it, inked as on the dark theme
+        let figure = sized(Some(Backdrop::Colour([32; 3])));
+        assert_eq!(figure.ground(Theme::Light).theme, Theme::Dark);
+        let pdf = page(&p, &figure, Theme::Light).finish();
+        assert!(near(page_fill(&pdf).unwrap(), [32; 3]));
     }
 
     #[test]

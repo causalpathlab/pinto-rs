@@ -151,6 +151,7 @@ impl PairPlot {
             ("--figure-size", args.figure_size.is_some()),
             ("--font-size", args.font_size.is_some()),
             ("--title", args.title.is_some()),
+            ("--plot-background", args.plot_background.is_some()),
         ]);
         if shown.is_none() && !figure_given.is_empty() {
             return refuse(&figure_given, "curve, propensity or dose");

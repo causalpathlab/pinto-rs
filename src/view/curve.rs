@@ -12,10 +12,9 @@
 
 use super::color::{to_linear, Rgb, Theme};
 use super::render::Frame;
-use super::sheet::{cut, fitting, x_labels, Anchor, Figure, Sheet, Vector};
+use super::sheet::{cut, fitting, x_labels, Anchor, Figure, Ground, Sheet, Vector};
 use crate::lr_activity::ligand_effect::output::CurveRow;
 use legume_tui::map::colour::Lin;
-use legume_tui::map::raster::Frame as Raster;
 use legume_tui::map::text::Font;
 
 /// What the plot shows.
@@ -299,31 +298,32 @@ pub fn still_height(w: usize) -> usize {
 
 /// The plot as a still image `w × h`, its text sized to the image as the
 /// screen sizes it to its cells.
-pub fn still(c: &Curve, (w, h): (usize, usize), theme: Theme) -> Frame {
+pub fn still(c: &Curve, (w, h): (usize, usize), ground: impl Into<Ground>) -> Frame {
     let (w, h) = (w.max(1), h.max(1));
     let cell = (h as f32 / 28.).clamp(10., 64.);
-    render(c, (w, h), theme, cell)
+    render(c, (w, h), ground, cell)
 }
 
 /// The plot as `figure` asks for it in a PNG: its page at
 /// [`super::sheet::PNG_DPI`] (less for big text), its text in points.
 pub fn figure_still(c: &Curve, figure: &Figure, theme: Theme) -> anyhow::Result<Frame> {
-    figure.png(ASPECT, theme.background(), |s, font, bold| {
+    figure.png(ASPECT, theme, |s, theme, font, bold| {
         draw(s, c, theme, font, bold)
     })
 }
 
 /// The plot as pixels, `w × h`, its text drawn for lines `cell_px` tall.
-pub fn render(c: &Curve, (w, h): (usize, usize), theme: Theme, cell_px: f32) -> Frame {
-    let bg = theme.background();
-    let mut frame = Raster::blank_exact(w.max(1), h.max(1), bg);
+pub fn render(c: &Curve, (w, h): (usize, usize), ground: impl Into<Ground>, cell_px: f32) -> Frame {
+    let ground = ground.into();
+    let mut frame = ground.raster(w.max(1), h.max(1));
     let (font, bold) = legume_tui::export::fonts(cell_px.max(6.));
-    draw(&mut frame, c, theme, font, bold);
-    Frame::from_raster(&frame, bg)
+    draw(&mut frame, c, ground.theme, font, bold);
+    Frame::from_raster(&frame, ground.colour)
 }
 
 /// The plot as a vector PDF page, as `figure` asks.
 pub fn page(c: &Curve, figure: &Figure, theme: Theme) -> Vector {
-    let bg = to_linear(theme.background());
-    figure.pdf(ASPECT, bg, |s, font, bold| draw(s, c, theme, font, bold))
+    figure.pdf(ASPECT, theme, |s, theme, font, bold| {
+        draw(s, c, theme, font, bold)
+    })
 }

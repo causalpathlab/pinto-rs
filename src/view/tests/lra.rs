@@ -414,10 +414,9 @@ fn the_list_searches_by_genes() {
 
 // * The curve
 
-#[test]
-fn the_curve_draws_whatever_its_points() {
-    use crate::lr_activity::ligand_effect::output::CurveRow;
-    let p = |q: f64, e: f64| CurveRow {
+/// A curve point at quantile `q` with effect `e`, its bands about it.
+fn curve_row(q: f64, e: f64) -> crate::lr_activity::ligand_effect::output::CurveRow {
+    crate::lr_activity::ligand_effect::output::CurveRow {
         tau: q * 4.0,
         quantile: q,
         effect: e,
@@ -428,7 +427,23 @@ fn the_curve_draws_whatever_its_points() {
         outcome: e / 2.0,
         outcome_lo: e / 2.0 - 0.1,
         outcome_hi: e / 2.0 + 0.1,
-    };
+    }
+}
+
+/// A curve of two points.
+fn two_point_curve() -> Curve {
+    Curve {
+        title: "x".into(),
+        points: [curve_row(0.0, 0.1), curve_row(0.5, 0.3)][..].into(),
+        top: None,
+        average: None,
+    }
+}
+
+#[test]
+fn the_curve_draws_whatever_its_points() {
+    use crate::lr_activity::ligand_effect::output::CurveRow;
+    let p = curve_row;
     let nan = CurveRow {
         effect: f64::NAN,
         lo: f64::NAN,
@@ -461,13 +476,7 @@ fn the_curve_draws_whatever_its_points() {
         crate::view::sheet::testing::vector_page(&pdf);
     }
     // Something is drawn in the curve's colour where it has points.
-    let pts = [p(0.0, 0.1), p(0.5, 0.3)];
-    let c = Curve {
-        title: "x".into(),
-        points: pts[..].into(),
-        top: None,
-        average: None,
-    };
+    let c = two_point_curve();
     let f = curve::render(&c, (400, 240), Theme::Dark, 12.);
     let bg = Theme::Dark.background();
     let coloured = f
@@ -477,6 +486,38 @@ fn the_curve_draws_whatever_its_points() {
         .count();
     assert!(coloured > 50, "{coloured} blue pixels");
     assert!(f.rgba.chunks(4).any(|p| p[..3] == bg));
+}
+
+/// The curve and the response by propensity take `--plot-background` as
+/// the dose plot does: unfilled and transparent with none, the theme's
+/// page by default.
+#[test]
+fn every_plot_takes_the_background_asked() {
+    use crate::view::sheet::testing::page_fill;
+    let page_filled = |pdf: Vec<u8>| page_fill(&pdf).is_some();
+    use crate::view::sheet::{Backdrop, Figure};
+    let c = two_point_curve();
+    let none = Figure {
+        background: Some(Backdrop::None),
+        size_pt: Some((86., 86.)),
+        ..Default::default()
+    };
+    assert!(page_filled(
+        curve::page(&c, &Default::default(), Theme::Dark).finish()
+    ));
+    assert!(!page_filled(curve::page(&c, &none, Theme::Dark).finish()));
+    let f = curve::figure_still(&c, &none, Theme::Dark).unwrap();
+    assert_eq!(f.rgba[3], 0);
+    let p = crate::view::propensity_plot::tests::plot();
+    use crate::view::propensity_plot as pp;
+    assert!(page_filled(
+        pp::page(&p, &Default::default(), Theme::Light).finish()
+    ));
+    assert!(!page_filled(pp::page(&p, &none, Theme::Light).finish()));
+    assert_eq!(
+        pp::figure_still(&p, &none, Theme::Light).unwrap().rgba[3],
+        0
+    );
 }
 
 /// The table's average is drawn on the curve's axes even where no
@@ -1242,4 +1283,125 @@ fn the_pair_map_is_drawn_in_the_colours_asked() {
     assert!(has(&drawn(&mut v), sender), "drawn on a new pair");
     v.retheme(Theme::Light);
     assert!(has(&drawn(&mut v), sender), "kept through a theme");
+}
+
+/// view_export's dose plot, run as its command: the estimate asked for
+/// (outcome too, the list's default) drawn and named in the command and
+/// the TSV; the page's fill as asked, none leaving the PDF unfilled and
+/// the PNG transparent; the theme view_map set carried; and with nothing
+/// asked, the command as before.
+#[test]
+fn view_export_draws_the_dose_plot_as_asked() {
+    use crate::view::mcp::{ExportArgs, LraArgs, MapArgs, Open};
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let (prefix, contacts) = lra_run(dir.path());
+    let mut open = Open::new(&prefix, None).unwrap();
+    let lra = |a: serde_json::Value| -> LraArgs { serde_json::from_value(a).unwrap() };
+    let call = |open: &mut Open, a| open.lra_with(lra(a), &|_| {});
+    call(&mut open, json!({})).unwrap();
+    let base = Base::load(&prefix, "auto", Theme::Dark).unwrap();
+    open.lra.as_mut().unwrap().receivers = Some(receivers(&base, contacts));
+    call(&mut open, json!({"pair": "L1:R1", "estimate": "outcome"})).unwrap();
+    let out = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    let export = |open: &Open, a: serde_json::Value| {
+        let a: ExportArgs = serde_json::from_value(a).unwrap();
+        open.export_still(&a)
+    };
+    // a flag's value in the command, `--name=value`
+    let flag = |e: &crate::view::mcp::Export, name: &str| -> Option<String> {
+        let at = format!("{name}=");
+        e.args
+            .iter()
+            .find_map(|a| a.strip_prefix(&at).map(String::from))
+    };
+    // the command as the server runs it
+    let run = |e: &crate::view::mcp::Export| {
+        let rest: Vec<&str> = e.args[2..].iter().map(String::as_str).collect();
+        let view = super::view_args(&e.args[1], &rest);
+        crate::view::still::write_still(&view).unwrap();
+        view
+    };
+    let corner_alpha = |png: &str| image::open(out(png)).unwrap().to_rgba8().get_pixel(0, 0)[3];
+
+    // nothing asked: the command as it was, doubly robust for the list's
+    // default, the theme's page
+    let plain = export(&open, json!({"pdf": out("a.pdf"), "plot": "dose"})).unwrap();
+    assert_eq!(flag(&plain, "--lra-estimate"), None);
+    assert_eq!(flag(&plain, "--plot-background"), None);
+    assert_eq!(flag(&plain, "--theme").as_deref(), Some("dark"));
+
+    // the estimate asked for, and the page
+    let asked = json!({
+        "pdf": out("d.pdf"),
+        "png": out("d.png"),
+        "dose_tsv": out("d.tsv"),
+        "plot": "dose",
+        "dose_estimate": "outcome",
+        "dose_min_dosed": 1,
+        "plot_background": "none",
+        "figure_size": "86x86pt",
+        "font_size": 5.5,
+    });
+    let e = export(&open, asked).unwrap();
+    assert_eq!(flag(&e, "--lra-estimate").as_deref(), Some("outcome"));
+    assert_eq!(flag(&e, "--plot-background").as_deref(), Some("none"));
+    let view = run(&e);
+    // the estimate the still fits its curve by (this run has no response
+    // programs to fit one: the plot is drawn empty)
+    assert_eq!(
+        crate::view::lra::chart_fits::dose_estimate(view.lra_estimate),
+        crate::lr_activity::ligand_effect::output::Estimator::Outcome
+    );
+    // no fill under the plot, and nothing where nothing is drawn
+    let pdf = std::fs::read(out("d.pdf")).unwrap();
+    assert_eq!(crate::view::sheet::testing::page_fill(&pdf), None);
+    assert_eq!(corner_alpha("d.png"), 0);
+    // a PNG of the view's pixels, no figure size asked, the dose plot's
+    // and the curve's (the propensity plot is fitted again: this run cannot)
+    for plot in ["dose", "curve"] {
+        let png = format!("{plot}.png");
+        let a = json!({"png": out(&png), "plot": plot, "plot_background": "none"});
+        run(&export(&open, a).unwrap());
+        assert_eq!(corner_alpha(&png), 0, "{plot}");
+    }
+
+    // the list's other estimates go through as they did; one asked of
+    // another plot is refused
+    call(&mut open, json!({"estimate": "ipw"})).unwrap();
+    let e = export(&open, json!({"pdf": out("i.pdf"), "plot": "dose"})).unwrap();
+    assert_eq!(flag(&e, "--lra-estimate").as_deref(), Some("ipw"));
+    let e = export(
+        &open,
+        json!({"pdf": out("c.pdf"), "plot": "curve", "dose_estimate": "dr"}),
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(e.contains("dose_estimate goes with plot dose"), "{e}");
+    let e = export(
+        &open,
+        json!({"pdf": out("c.pdf"), "plot": "dose", "plot_background": "grey"}),
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(
+        e.contains("--plot-background") && e.contains("none, white"),
+        "{e}"
+    );
+    let e = export(
+        &open,
+        json!({"pdf": out("m.pdf"), "plot_background": "white"}),
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(e.contains("--plot-background go with --plot"), "{e}");
+
+    // the theme view_map set
+    let args: MapArgs = serde_json::from_value(json!({"theme": "light"})).unwrap();
+    open.map(args).unwrap();
+    let e = export(&open, json!({"pdf": out("l.pdf"), "plot": "dose"})).unwrap();
+    assert_eq!(flag(&e, "--theme").as_deref(), Some("light"));
 }
