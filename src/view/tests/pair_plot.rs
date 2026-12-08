@@ -3,10 +3,14 @@
 //! the defaults the plots use.
 
 use super::view_args;
-use crate::view::pair_plot::{DoseSettings, PairPlot, PropensitySettings, PROPENSITY_GROUPS};
+use crate::view::pair_plot::{DoseSettings, PairPlot, Plot, PropensitySettings, PROPENSITY_GROUPS};
 
+/// The pair's plot `rest` asks for.
 fn plot_of(rest: &[&str]) -> anyhow::Result<PairPlot> {
-    PairPlot::from_args(&view_args("run", rest))
+    match Plot::from_args(&view_args("run", rest))? {
+        Plot::Pair(p) => Ok(p),
+        Plot::Estimates(_) => anyhow::bail!("--plot estimates: not a pair's plot"),
+    }
 }
 
 #[test]
@@ -157,7 +161,7 @@ fn the_export_refuses_a_setting_without_its_plot_as_the_command_line_does() {
     refused(json!({"png": "f.png", "plot": "violin"}), "violin");
     refused(
         json!({"png": "f.png", "figure_size": "3x3cm", "title": ""}),
-        "--figure-size, --title go with --plot curve, propensity or dose",
+        "--figure-size, --title go with --plot curve, propensity, dose or estimates",
     );
     refused(
         json!({"png": "f.png", "plot": "dose", "figure_size": "3cm"}),
@@ -340,7 +344,7 @@ fn the_export_writes_its_tables_only_as_new_tsv_files() {
 
 #[test]
 fn a_plot_on_screen_is_refused_and_says_to_draw_a_still() {
-    let check = |rest: &[&str]| PairPlot::check_for_screen(&view_args("run", rest));
+    let check = |rest: &[&str]| Plot::check_for_screen(&view_args("run", rest));
     let e = check(&["--plot", "dose", "--dose-tsv", "d.tsv"])
         .expect_err("refused")
         .to_string();

@@ -234,6 +234,29 @@ pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
     Ok((rows, q_scope))
 }
 
+/// A pooled row as read: its ligand, its receptor, and its values.
+pub type PooledRow<T> = (Box<str>, Box<str>, T);
+
+/// The pooled rows of a contact-effect table (section `all`), in table
+/// order: each one's ligand, receptor and the `numbers` columns' values.
+pub fn read_pooled_columns(
+    path: &str,
+    numbers: &[&str],
+) -> anyhow::Result<Vec<PooledRow<Vec<f64>>>> {
+    use legume_numeric::matrix::parquet::read_table_columns;
+    let (s, v) = read_table_columns(path, &["section", "ligand", "receptor"], numbers)?;
+    Ok((0..s[0].len())
+        .filter(|&i| &*s[0][i] == crate::lr_activity::ligand_effect::tissue::ALL_SECTIONS)
+        .map(|i| {
+            (
+                s[1][i].clone(),
+                s[2][i].clone(),
+                v.iter().map(|c| c[i]).collect(),
+            )
+        })
+        .collect())
+}
+
 /// The pooled rows of `{out}.lra.parquet` (section `all`) as a summary
 /// reads them by `estimator`, in table order.
 pub fn read_pooled_effects(path: &str, estimator: Estimator) -> anyhow::Result<Vec<PooledEffect>> {

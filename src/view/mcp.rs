@@ -9,7 +9,7 @@ use super::color::{hex, Theme};
 use super::data::{Rect, NO_CLUSTER};
 use super::gene::{GeneMap, Source};
 use super::lra::{self as lra_layer, LraView, PairShow};
-use super::pair_plot::PairPlot;
+use super::pair_plot::{PairPlot, Plot};
 use super::render::{Layer, Style, Viewport};
 use super::round::{round_name, Round};
 use super::{lupin, markers, scalebar, Base, Level, Show, FIT_MARGIN};
@@ -30,10 +30,13 @@ mod specs;
 #[cfg(test)]
 pub(super) use lra::LraArgs;
 
-/// The plot `view_export`'s `args` ask for, as the export reads it.
+/// The pair's plot `view_export`'s `args` ask for, as the export reads it.
 #[cfg(test)]
 pub(super) fn export_plot(args: Value) -> anyhow::Result<PairPlot> {
-    parse::<ExportArgs>(args)?.pair_plot()
+    match parse::<ExportArgs>(args)?.pair_plot()? {
+        Plot::Pair(p) => Ok(p),
+        Plot::Estimates(_) => anyhow::bail!("plot estimates: not a pair's plot"),
+    }
 }
 
 /// Whether `view_export`'s `args` name outputs it may write, as the export
@@ -234,7 +237,7 @@ pub(super) struct ExportArgs {
     /// estimate (`--pair-outcomes`).
     outcomes: Option<String>,
     /// A plot of the selected pair in place of the map (`--plot`):
-    /// curve, propensity or dose.
+    /// curve, propensity or dose; or estimates, of every pair.
     plot: Option<String>,
     bandwidth: Option<f64>,
     propensity_groups: Option<u8>,
@@ -272,6 +275,16 @@ pub(super) struct ExportArgs {
     /// ipw; without it, the one view_lra chose, doubly robust for the
     /// list's default.
     dose_estimate: Option<String>,
+    /// `plot: estimates`' settings, each its `--estimates-*` flag.
+    estimates_tables: Option<Vec<String>>,
+    estimates_x: Option<String>,
+    estimates_y: Option<String>,
+    estimates_panels: Option<String>,
+    estimates_axes: Option<String>,
+    estimates_diagonal: Option<bool>,
+    estimates_colours: Option<String>,
+    estimates_label_top_x: Option<usize>,
+    estimates_tsv: Option<String>,
 }
 
 impl ExportArgs {
@@ -290,6 +303,7 @@ impl ExportArgs {
             (&self.outcomes, "tsv"),
             (&self.propensity_tsv, "tsv"),
             (&self.dose_tsv, "tsv"),
+            (&self.estimates_tsv, "tsv"),
         ];
         for (path, ext) in outputs {
             let Some(path) = path else { continue };
@@ -333,13 +347,13 @@ impl ExportArgs {
     /// refused with another plot.
     fn dose_estimate(
         &self,
-        plot: &PairPlot,
+        plot: &Plot,
     ) -> anyhow::Result<Option<crate::lr_activity::ligand_effect::output::Estimator>> {
         let Some(e) = self.dose_estimate.as_deref() else {
             return Ok(None);
         };
         anyhow::ensure!(
-            matches!(plot, PairPlot::Dose(_)),
+            matches!(plot, Plot::Pair(PairPlot::Dose(_))),
             "dose_estimate goes with plot dose"
         );
         value_enum(e, "dose_estimate").map(Some)
@@ -349,15 +363,23 @@ impl ExportArgs {
     /// a setting without its plot (a TSV among them) is refused first, as
     /// the command line refuses it, so only the chosen plot's outputs are
     /// looked at.
-    fn checked_plot(&self) -> anyhow::Result<PairPlot> {
+    fn checked_plot(&self) -> anyhow::Result<Plot> {
         let plot = self.pair_plot()?;
         self.check_outputs()?;
         Ok(plot)
     }
 
     /// The plot these fields ask for, refused as the command line refuses
-    /// the same flags ([`PairPlot::parse`]).
-    fn pair_plot(&self) -> anyhow::Result<PairPlot> {
+    /// the same flags ([`Plot::parse`]).
+    fn pair_plot(&self) -> anyhow::Result<Plot> {
+        anyhow::ensure!(
+            self.estimates_tables
+                .iter()
+                .flatten()
+                .all(|t| !t.contains(',')),
+            "estimates_tables: a path with a comma cannot be given (--estimates-tables splits \
+             on commas)"
+        );
         anyhow::ensure!(
             self.propensity_cutoffs
                 .as_ref()
@@ -365,7 +387,7 @@ impl ExportArgs {
             "propensity_cutoffs: give at least one quantile, or leave it out for the table's \
              thresholds"
         );
-        PairPlot::parse(&self.plot_flags())
+        Plot::parse(&self.plot_flags())
     }
 
     /// The `pinto view` flags that ask for the plot these fields do, each
@@ -413,6 +435,26 @@ impl ExportArgs {
             ("--font-size", self.font_size.map(|pt| pt.to_string())),
             ("--title", self.title.clone()),
             ("--plot-background", self.plot_background.clone()),
+            (
+                "--estimates-tables",
+                self.estimates_tables
+                    .as_ref()
+                    .map(|t| t.iter().map(&shown).collect::<Vec<_>>().join(",")),
+            ),
+            ("--estimates-x", self.estimates_x.clone()),
+            ("--estimates-y", self.estimates_y.clone()),
+            ("--estimates-panels", self.estimates_panels.clone()),
+            ("--estimates-axes", self.estimates_axes.clone()),
+            (
+                "--estimates-diagonal",
+                self.estimates_diagonal.map(|on| on.to_string()),
+            ),
+            ("--estimates-colours", self.estimates_colours.clone()),
+            (
+                "--estimates-label-top-x",
+                self.estimates_label_top_x.map(|n| n.to_string()),
+            ),
+            ("--estimates-tsv", self.estimates_tsv.as_ref().map(shown)),
         ];
         // flag and value as one word, so a value starting with a dash is
         // read as the value it is
@@ -956,6 +998,58 @@ impl Open {
         Ok(vec![Content::Json(reply)])
     }
 
+    /// [`Open::export_still`] for `plot: estimates`: the `pinto view` command
+    /// that draws every pair of its tables, which no pair selected need
+    /// precede, in the view's theme.
+    fn export_estimates(
+        &self,
+        a: &ExportArgs,
+        e: &super::pair_plot::EstimatesSettings,
+        (png, pdf): (Option<String>, Option<String>),
+    ) -> anyhow::Result<Export> {
+        let figure = a.figure()?;
+        let mut args = vec![
+            "view".to_string(),
+            shown_path(Path::new(&self.base.run.prefix)),
+        ];
+        let mut flag = |name: &str, value: Option<String>| {
+            args.push(value.map_or_else(|| name.into(), |v| crate::tui::flag_value(name, v)));
+        };
+        for (name, path) in [("--png", &png), ("--pdf", &pdf)] {
+            if let Some(path) = path {
+                flag(name, Some(path.clone()));
+            }
+        }
+        if let Some(w) = a.width {
+            flag("--width", Some(w.to_string()));
+        }
+        flag("--theme", Some(super::value_name(&self.style().theme)));
+        for (name, value) in e.flags().into_iter().chain(figure.flags()) {
+            flag(name, value);
+        }
+        // already as the records show it
+        let tsv = e.tsv.clone();
+        let wrote: Vec<String> = png.into_iter().chain(pdf).chain(tsv).collect();
+        let tables = e
+            .tables
+            .as_ref()
+            .map_or_else(|| self.base.run.tables().len(), Vec::len);
+        let grid = e.panels.unwrap_or_else(|| super::estimates::grid(tables));
+        let w = a.width.unwrap_or(2400);
+        Ok(Export {
+            args,
+            wrote,
+            summary: format!(
+                "lra {} against {} over the pairs of {} tables, {}",
+                e.y.column(),
+                e.x.column(),
+                tables,
+                self.base.run.name()
+            ),
+            image: (!figure.sized()).then_some([w, super::estimates_plot::still_height(w, grid)]),
+        })
+    }
+
     /// The `pinto view` command [`Open::export`] runs for `a`, and what it
     /// tells of it, checked as it checks `a`.
     pub(super) fn export_still(&self, a: &ExportArgs) -> anyhow::Result<Export> {
@@ -963,9 +1057,19 @@ impl Open {
         // command line asks, and refused as it would be.
         let plot = a.checked_plot()?;
         let dose_estimate = a.dose_estimate(&plot)?;
-        let mut vp = self.viewport(a.width.unwrap_or(2400));
         let shown = |p: Option<&String>| p.map(|p| shown_path(Path::new(p)));
         let (png, pdf) = (shown(a.png.as_ref()), shown(a.pdf.as_ref()));
+        let plot = match plot {
+            Plot::Pair(p) => p,
+            Plot::Estimates(e) => {
+                anyhow::ensure!(
+                    a.outcomes.is_none(),
+                    "outcomes: the potential outcomes are one drawn lra pair's, not a plot's"
+                );
+                return self.export_estimates(a, &e, (png, pdf));
+            }
+        };
+        let mut vp = self.viewport(a.width.unwrap_or(2400));
         let lra = self.lra.as_ref();
         anyhow::ensure!(
             !plot.replaces_map() || lra.and_then(LraView::selected_row).is_some(),

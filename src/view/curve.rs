@@ -273,15 +273,39 @@ pub fn draw<S: Sheet>(s: &mut S, c: &Curve, theme: Theme, font: Font, bold: Font
 /// gaps as long, `thick` thick.
 pub(super) fn dashed<S: Sheet>(
     s: &mut S,
-    (x0, x1): (i32, i32),
+    span: (i32, i32),
     y: i32,
     dash: i32,
     thick: i32,
     ink: Lin,
 ) {
-    for x in (x0..x1).step_by(2 * dash.max(1) as usize) {
-        let end = (x + dash).min(x1);
-        s.fill([x, y, end, y + thick], ink);
+    dashed_line(s, false, y, span, (dash, thick), ink, &[]);
+}
+
+/// A dashed line at `at` from `a` to `b`, a column when `up` else a row,
+/// its dashes `dash` long and `thick`, none touching any of `gaps`
+/// (`[x0, y0, x1, y1]`).
+pub(super) fn dashed_line<S: Sheet>(
+    s: &mut S,
+    up: bool,
+    at: i32,
+    (a, b): (i32, i32),
+    (dash, thick): (i32, i32),
+    ink: Lin,
+    gaps: &[[f32; 4]],
+) {
+    for v in (a..b).step_by(2 * dash.max(1) as usize) {
+        let end = (v + dash).min(b);
+        let r = if up {
+            [at, v, at + thick, end]
+        } else {
+            [v, at, end, at + thick]
+        };
+        let f = r.map(|v| v as f32);
+        let open = |g: &[f32; 4]| f[0] < g[2] && g[0] < f[2] && f[1] < g[3] && g[1] < f[3];
+        if !gaps.iter().any(open) {
+            s.fill(r, ink);
+        }
     }
 }
 

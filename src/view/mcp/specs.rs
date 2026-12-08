@@ -2,7 +2,7 @@
 
 use super::MAX_SIDE;
 use legume_mcp::ToolSpec;
-use serde_json::json;
+use serde_json::{json, Value};
 
 pub(super) fn specs() -> Vec<ToolSpec> {
     let spec = ToolSpec::new;
@@ -145,7 +145,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
              bar, legend, focused groups' markers); with curve, the selected lra pair's \
              threshold-response curve instead, and with plot a plot of it. Refuses to replace \
              a file unless overwrite.",
-            json!({
+            with_properties(json!({
                 "type": "object",
                 "properties": {
                     "png": {"type": "string", "description": "PNG path, ending .png"},
@@ -153,7 +153,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     "width": {"type": "integer", "minimum": 1, "maximum": MAX_SIDE, "description": "Image width in pixels [default: 2400]"},
                     "overwrite": {"type": "boolean", "description": "Replace files that exist"},
                     "curve": {"type": "boolean", "description": "Write the selected lra pair's threshold-response curve (view_lra pair) instead of the map; as plot curve"},
-                    "plot": {"type": "string", "enum": ["curve", "propensity", "dose"], "description": "Write a plot of the selected lra pair (view_lra pair) instead of the map. curve: its threshold-response curve (as curve: true). propensity: each dose group's response against the receivers' propensity of exposure, one panel per exposure threshold, each group's curve smoothed (local linear) with a pointwise 95% tile-bootstrap band, the outcome model's curves dashed; the pair is fitted again at each threshold. dose: its response by dose (Kennedy et al. 2017), by the estimate dose_estimate asks for (dr, outcome or ipw), as --lra-estimate draws it; without dose_estimate, view_lra's estimate when dr or ipw, and doubly robust when it is outcome, the list's default, as the command line draws doubly robust with no --lra-estimate; the outcome model and the dose's density cross-fitted on lra's design and tiles, a pointwise 95% tile-bootstrap band, dose-bin means as points and the mean with no dose as its own point; the pair is fitted again for each panel. Each plot's settings are prefixed by its name and refused without it"},
+                    "plot": {"type": "string", "enum": ["curve", "propensity", "dose", "estimates"], "description": "Write a plot of the selected lra pair (view_lra pair) instead of the map; estimates needs no pair. estimates: two of the tables' estimates against each other over every pair, a panel per table in the order given, each table's pooled rows with both p values, each p Holm-adjusted within its table and a pair coloured by which pass at 0.05 (both, y-only, x-only, neither, neither small and light, underneath), zero lines on both axes, every y-only pair labelled and the x-only pairs of smallest x p (all of a tie at the cut), the key naming only the classes drawn. curve: its threshold-response curve (as curve: true). propensity: each dose group's response against the receivers' propensity of exposure, one panel per exposure threshold, each group's curve smoothed (local linear) with a pointwise 95% tile-bootstrap band, the outcome model's curves dashed; the pair is fitted again at each threshold. dose: its response by dose (Kennedy et al. 2017), by the estimate dose_estimate asks for (dr, outcome or ipw), as --lra-estimate draws it; without dose_estimate, view_lra's estimate when dr or ipw, and doubly robust when it is outcome, the list's default, as the command line draws doubly robust with no --lra-estimate; the outcome model and the dose's density cross-fitted on lra's design and tiles, a pointwise 95% tile-bootstrap band, dose-bin means as points and the mean with no dose as its own point; the pair is fitted again for each panel. Each plot's settings are prefixed by its name and refused without it"},
                     "bandwidth": {"type": "number", "exclusiveMinimum": 0, "description": "With plot propensity or dose: the smoother's bandwidth on its x-axis [default: leave-one-tile-out cross-validation]"},
                     "propensity_groups": {"type": "integer", "minimum": 2, "maximum": 6, "description": format!("With plot propensity: dose groups [default: {}]. Above 2: one panel, a curve per group against the mean propensity of a dose above each cutoff, the groups cut at propensity_cutoffs (K - 1 of them) or, without them, where the response less the outcome model's prediction without exposure differs most between groups (descriptive: chosen from the data drawn)", super::super::pair_plot::PROPENSITY_GROUPS)},
                     "propensity_cutoffs": {"type": "array", "items": {"type": "number", "minimum": 0, "exclusiveMaximum": 1}, "description": "With plot propensity: the exposure cutoffs as quantiles of the positive exposures (0: any ligand on a neighbour) [default: the table's curve thresholds]"},
@@ -177,7 +177,36 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     "outcomes": {"type": "string", "description": "TSV path: also write the drawn lra pair's receivers' potential outcomes, every estimate (cell, exposure, exposed, competent, observed, m0, m1, propensity, then y0, y1 and effect by dr, outcome and ipw, then pooled_m0, pooled_m1, individual and individual_smoothed: the outcome model averaged over its folds and each responder's individual effect, alone and as the map smooths it)"},
                 },
                 "additionalProperties": false,
-            }),
+            }), estimates_properties()),
         ),
     ]
+}
+
+/// `schema` with `more`'s properties added to its own.
+fn with_properties(mut schema: Value, more: Value) -> Value {
+    if let (Some(own), Value::Object(more)) = (schema["properties"].as_object_mut(), more) {
+        own.extend(more);
+    }
+    schema
+}
+
+/// view_export's `plot: estimates` settings, each its `--estimates-*` flag:
+/// apart from the rest of its schema, which in one `json!` passes the
+/// macro's recursion limit.
+fn estimates_properties() -> Value {
+    use crate::util::cli::choices;
+    use crate::view::args::EstimatesAxes;
+    use crate::view::estimates::EstimateColumn;
+    let columns = choices::<EstimateColumn>();
+    json!({
+        "estimates_tables": {"type": "array", "items": {"type": "string"}, "description": "With plot estimates: the contact-effect tables (parquet paths), a panel each, in this order [default: the run's]"},
+        "estimates_x": {"type": "string", "enum": columns, "description": "With plot estimates: the estimate across [default: marginal_cor]"},
+        "estimates_y": {"type": "string", "enum": columns, "description": "With plot estimates: the estimate up [default: effect_outcome]"},
+        "estimates_panels": {"type": "string", "description": "With plot estimates: the panels' grid as COLSxROWS, e.g. 4x1 [default: as square as fits, wider than tall]"},
+        "estimates_axes": {"type": "string", "enum": choices::<EstimatesAxes>(), "description": "With plot estimates: each panel's axes its own, or one range for all [default: panel]"},
+        "estimates_diagonal": {"type": "boolean", "description": "With plot estimates: also draw the y = x diagonal; refused unless both estimates are on one scale"},
+        "estimates_colours": {"type": "string", "description": "With plot estimates: the classes' colours as CLASS=#RRGGBB,... (both, y-only, x-only, neither); a class left out keeps its own"},
+        "estimates_label_top_x": {"type": "integer", "minimum": 0, "description": "With plot estimates: label the N x-only pairs of smallest x p, and every pair tied with the Nth [default: 3]"},
+        "estimates_tsv": {"type": "string", "description": "With plot estimates: also write every point as a TSV (table, panel, ligand, receptor, x_estimate, x, x_p, x_holm, y_estimate, y, y_p, y_holm, class, labelled, tied)"}
+    })
 }

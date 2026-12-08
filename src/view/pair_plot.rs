@@ -1,10 +1,11 @@
-//! What a still draws of an lra pair in place of the map (`--plot`), and
-//! each plot's settings: read from the command line in one place
-//! ([`PairPlot::from_args`]), which refuses a setting given without its
-//! plot, and written back as flags in one place ([`PairPlot::flags`]), so a
-//! still's command draws the same plot again.
+//! What a still draws in place of the map (`--plot`): a plot of an lra
+//! pair, or the estimates over every pair; and each plot's settings: read
+//! from the command line in one place ([`Plot::from_args`]), which refuses
+//! a setting given without its plot, and written back as flags in one
+//! place (`flags`), so a still's command draws the same plot again.
 
-use super::args::{DoseScaleShown, PairPlotShown, PropensityCurvesShown, ViewArgs};
+use super::args::{DoseScaleShown, EstimatesAxes, PairPlotShown, PropensityCurvesShown, ViewArgs};
+use super::estimates::{ClassInks, EstimateColumn, LABEL_TOP_X};
 use super::value_name;
 use crate::lr_activity::ligand_effect::dose_response::DoseOpts;
 
@@ -24,6 +25,134 @@ pub enum PairPlot {
     Propensity(PropensitySettings),
     /// Its response by dose, doubly robust unless another estimate is asked.
     Dose(DoseSettings),
+}
+
+/// What `--plot` asks for: a plot of an lra pair (or the pair on the map),
+/// or two estimates against each other over every pair, a panel per table.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Plot {
+    Pair(PairPlot),
+    Estimates(EstimatesSettings),
+}
+
+/// `--plot estimates`' settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstimatesSettings {
+    /// The tables, a panel each, in order; the run's when `None`.
+    pub tables: Option<Vec<String>>,
+    pub x: EstimateColumn,
+    pub y: EstimateColumn,
+    /// Columns and rows; as square as fits when `None`.
+    pub panels: Option<(usize, usize)>,
+    pub axes: EstimatesAxes,
+    pub diagonal: bool,
+    pub colours: ClassInks,
+    pub label_top_x: usize,
+    /// Where its points are written as a table, when asked.
+    pub tsv: Option<String>,
+}
+
+impl Default for EstimatesSettings {
+    fn default() -> Self {
+        Self {
+            tables: None,
+            x: EstimateColumn::MarginalCor,
+            y: EstimateColumn::EffectOutcome,
+            panels: None,
+            axes: EstimatesAxes::default(),
+            diagonal: false,
+            colours: ClassInks::default(),
+            label_top_x: LABEL_TOP_X,
+            tsv: None,
+        }
+    }
+}
+
+impl EstimatesSettings {
+    /// `--plot estimates`' settings in `args`, refused with a pair's flags,
+    /// a diagonal across two scales, or an empty table path.
+    fn from_args(args: &ViewArgs) -> anyhow::Result<Self> {
+        let pair_flags = given(&[
+            ("--pair", args.pair.is_some()),
+            ("--pair-outcomes", args.pair_outcomes.is_some()),
+            ("--pair-colours", args.pair_colours.is_some()),
+            ("--lra-table", args.lra_table.is_some()),
+            ("--lra-estimate", args.lra_estimate.is_some()),
+            ("--lra-cell-types", args.lra_cell_types.is_some()),
+            ("--type-heatmap", args.type_heatmap),
+            ("--type-pair", args.type_pair.is_some()),
+        ]);
+        anyhow::ensure!(
+            pair_flags.is_empty(),
+            "--plot estimates draws every pair of its tables (--estimates-tables, its \
+             estimates by --estimates-x and --estimates-y): drop {}",
+            pair_flags.join(", ")
+        );
+        let plain = EstimatesSettings::default();
+        let e = EstimatesSettings {
+            tables: args.estimates_tables.clone(),
+            x: args.estimates_x.unwrap_or(plain.x),
+            y: args.estimates_y.unwrap_or(plain.y),
+            panels: args.estimates_panels,
+            axes: args.estimates_axes.unwrap_or(plain.axes),
+            diagonal: args.estimates_diagonal.unwrap_or(plain.diagonal),
+            colours: args.estimates_colours.unwrap_or(plain.colours),
+            label_top_x: args.estimates_label_top_x.unwrap_or(plain.label_top_x),
+            tsv: args.estimates_tsv.clone(),
+        };
+        anyhow::ensure!(
+            !e.diagonal || e.x.shares_scale(e.y),
+            "--estimates-diagonal: {} and {} are not on one scale",
+            e.x.column(),
+            e.y.column()
+        );
+        anyhow::ensure!(
+            e.tables
+                .as_ref()
+                .is_none_or(|t| t.iter().all(|t| !t.trim().is_empty())),
+            "--estimates-tables: a path each, comma-separated"
+        );
+        Ok(e)
+    }
+
+    /// The flags that draw this plot again, each setting only where it is
+    /// not its default.
+    pub fn flags(&self) -> Vec<(&'static str, Option<String>)> {
+        let mut out: Vec<(&'static str, Option<String>)> = Vec::new();
+        let plain = EstimatesSettings::default();
+        out.push(("--plot", Some("estimates".into())));
+        if let Some(t) = &self.tables {
+            out.push(("--estimates-tables", Some(t.join(","))));
+        }
+        if self.x != plain.x {
+            out.push(("--estimates-x", Some(value_name(&self.x))));
+        }
+        if self.y != plain.y {
+            out.push(("--estimates-y", Some(value_name(&self.y))));
+        }
+        if let Some((c, r)) = self.panels {
+            out.push(("--estimates-panels", Some(format!("{c}x{r}"))));
+        }
+        if self.axes != plain.axes {
+            out.push(("--estimates-axes", Some(value_name(&self.axes))));
+        }
+        if self.diagonal {
+            out.push(("--estimates-diagonal", None));
+        }
+        if self.colours != plain.colours {
+            out.push(("--estimates-colours", Some(self.colours.to_string())));
+        }
+        if self.label_top_x != plain.label_top_x {
+            out.push((
+                "--estimates-label-top-x",
+                Some(self.label_top_x.to_string()),
+            ));
+        }
+        if let Some(t) = &self.tsv {
+            out.push(("--estimates-tsv", Some(t.clone())));
+        }
+        out
+    }
 }
 
 /// `--plot propensity`'s settings.
@@ -97,7 +226,7 @@ impl Default for DoseSettings {
     }
 }
 
-impl PairPlot {
+impl Plot {
     /// The plot `args` ask for, from `--plot` (or `--curve`, which is
     /// `--plot curve`) and its settings; refused when a setting is given
     /// without its plot, or `--curve` and `--plot` disagree.
@@ -134,6 +263,20 @@ impl PairPlot {
             ("--dose-y-scale", args.dose_y_scale.is_some()),
             ("--dose-tsv", args.dose_tsv.is_some()),
         ]);
+        let estimates_given = given(&[
+            ("--estimates-tables", args.estimates_tables.is_some()),
+            ("--estimates-x", args.estimates_x.is_some()),
+            ("--estimates-y", args.estimates_y.is_some()),
+            ("--estimates-panels", args.estimates_panels.is_some()),
+            ("--estimates-axes", args.estimates_axes.is_some()),
+            ("--estimates-diagonal", args.estimates_diagonal.is_some()),
+            ("--estimates-colours", args.estimates_colours.is_some()),
+            (
+                "--estimates-label-top-x",
+                args.estimates_label_top_x.is_some(),
+            ),
+            ("--estimates-tsv", args.estimates_tsv.is_some()),
+        ]);
         let refuse = |flags: &[&str], plot: &str| {
             anyhow::bail!("{} go with --plot {plot}", flags.join(", "))
         };
@@ -142,6 +285,9 @@ impl PairPlot {
         }
         if shown != Some(PairPlotShown::Dose) && !dose_given.is_empty() {
             return refuse(&dose_given, "dose");
+        }
+        if shown != Some(PairPlotShown::Estimates) && !estimates_given.is_empty() {
+            return refuse(&estimates_given, "estimates");
         }
         let smoothed = matches!(shown, Some(PairPlotShown::Propensity | PairPlotShown::Dose));
         if args.bandwidth.is_some() && !smoothed {
@@ -154,14 +300,14 @@ impl PairPlot {
             ("--plot-background", args.plot_background.is_some()),
         ]);
         if shown.is_none() && !figure_given.is_empty() {
-            return refuse(&figure_given, "curve, propensity or dose");
+            return refuse(&figure_given, "curve, propensity, dose or estimates");
         }
-        Ok(match shown {
-            None => Self::Map,
-            Some(PairPlotShown::Curve) => Self::Curve,
+        Ok(Self::Pair(match shown {
+            None => PairPlot::Map,
+            Some(PairPlotShown::Curve) => PairPlot::Curve,
             Some(PairPlotShown::Propensity) => {
                 let plain = PropensitySettings::default();
-                Self::Propensity(PropensitySettings {
+                PairPlot::Propensity(PropensitySettings {
                     groups: args.propensity_groups.unwrap_or(plain.groups),
                     cutoffs: args.propensity_cutoffs.clone(),
                     curves: args.propensity_curves.unwrap_or(plain.curves),
@@ -172,7 +318,7 @@ impl PairPlot {
             }
             Some(PairPlotShown::Dose) => {
                 let plain = DoseSettings::default();
-                Self::Dose(DoseSettings {
+                PairPlot::Dose(DoseSettings {
                     scale: args.dose_scale.unwrap_or(plain.scale),
                     bins: args.dose_bins.unwrap_or(plain.bins),
                     min_dosed: args.dose_min_dosed.unwrap_or(plain.min_dosed),
@@ -185,11 +331,14 @@ impl PairPlot {
                     tsv: args.dose_tsv.clone(),
                 })
             }
-        })
+            Some(PairPlotShown::Estimates) => {
+                return EstimatesSettings::from_args(args).map(Self::Estimates);
+            }
+        }))
     }
 
     /// The plot the command-line `flags` ask for, parsed as `pinto view`
-    /// parses them and checked by [`PairPlot::from_args`]: what the MCP
+    /// parses them and checked by [`Plot::from_args`]: what the MCP
     /// export asks for is refused exactly as the command line would be.
     pub fn parse(flags: &[String]) -> anyhow::Result<Self> {
         use clap::Parser;
@@ -208,14 +357,22 @@ impl PairPlot {
     /// as a still refuses it, and any plot, which is drawn as a still
     /// (the viewer draws its own under the map).
     pub fn check_for_screen(args: &ViewArgs) -> anyhow::Result<()> {
+        let plot = match Self::from_args(args)? {
+            Self::Estimates(_) => {
+                anyhow::bail!("--plot estimates draws a still: give --png or --pdf")
+            }
+            Self::Pair(p) => p,
+        };
         anyhow::ensure!(
-            !Self::from_args(args)?.replaces_map(),
+            !plot.replaces_map(),
             "--plot draws the pair as a still: give --png or --pdf (on screen, c steps \
              the plots under the map)"
         );
         Ok(())
     }
+}
 
+impl PairPlot {
     /// Whether the plot is drawn in place of the map.
     pub fn replaces_map(&self) -> bool {
         !matches!(self, Self::Map)

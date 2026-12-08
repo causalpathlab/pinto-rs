@@ -256,31 +256,14 @@ impl std::str::FromStr for ClassColours {
 
     /// `NAME=#rrggbb,...`, a name of [`CLASS_KEYS`] each.
     fn from_str(s: &str) -> Result<Self, String> {
-        let mut c = ClassColours::default();
-        for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-            let (name, value) = part
-                .split_once('=')
-                .ok_or_else(|| format!("{part}: not NAME=#rrggbb"))?;
-            let k = CLASS_KEYS
-                .iter()
-                .position(|k| *k == name.trim())
-                .ok_or_else(|| format!("{name}: not one of {}", CLASS_KEYS.join(", ")))?;
-            let colour = super::args::parse_colour(value)?;
-            c.0[k] = Some(colour);
-        }
-        Ok(c)
+        super::args::named_colours(s, &CLASS_KEYS).map(|c| ClassColours(c.try_into().unwrap()))
     }
 }
 
 impl std::fmt::Display for ClassColours {
     /// As [`ClassColours::from_str`] reads it: the colours asked for alone.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let set: Vec<String> = CLASS_KEYS
-            .iter()
-            .zip(self.0)
-            .filter_map(|(k, c)| Some(format!("{k}={}", super::color::hex(c?))))
-            .collect();
-        f.write_str(&set.join(","))
+        f.write_str(&super::args::show_named_colours(&self.0, &CLASS_KEYS))
     }
 }
 
