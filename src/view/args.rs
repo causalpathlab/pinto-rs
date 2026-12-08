@@ -386,6 +386,22 @@ pub struct ViewArgs {
 
     #[arg(
         long,
+        value_name = "NAME=#RRGGBB,...",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        long_help = "With --pair --pair-show classes: the classes' colours, in the map, its \
+                     legend, the PNG and PDF, and the terminal view; a class left out keeps \
+                     its own. Names: sender (ligand+), exposed (exposed, receptor+), \
+                     exposed-neg (exposed, receptor-), unexposed (unexposed, receptor+), \
+                     unexposed-neg (unexposed, receptor-), and nolink (cells drawn as no \
+                     receiver: outside the table's link community, or no receiver of the \
+                     run's; on the map alone, as no legend lists those cells). E.g. \
+                     sender=#7b3294,exposed=#01665e,nolink=#d9d9d9",
+        help = "With --pair-show classes: the classes' colours, NAME=#RRGGBB,... (sender, exposed, exposed-neg, unexposed, unexposed-neg, nolink); the rest keep theirs"
+    )]
+    pub pair_colours: Option<lra::ClassColours>,
+
+    #[arg(
+        long,
         value_enum,
         help_heading = "Ligand-receptor pairs (pinto lra)",
         help = "With --pair: the estimate the potential outcomes and the curve are read by: outcome (default), dr or ipw (the inverse-probability terms; no ipw curve, dr's drawn). With --plot dose: the curve's, dr when not given"
@@ -610,7 +626,7 @@ pub struct ViewArgs {
         require_equals = true,
         default_missing_value = "true",
         help_heading = "Ligand-receptor pairs (pinto lra)",
-        help = "With --plot dose: also draw the mean with no dose as a point at dose 0, each panel's dose axis then starting there; without it, the axis starts at the smallest dose and the mean is the dashed line alone (=false leaves it out)"
+        help = "With --plot dose: also draw the mean with no dose as a point at dose 0, each panel's dose axis then starting there; without it, the axis starts at the smallest dose and the mean is the dashed line alone, drawn where it falls on the axis the estimate sets (=false leaves it out)"
     )]
     pub dose_show_zero: Option<bool>,
 

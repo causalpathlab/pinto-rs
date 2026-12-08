@@ -51,7 +51,13 @@ fn draw_styled(w: usize, window: Rect, focus: Option<&[bool]>, point: f32) -> Fr
         point,
         look: FigureLook::default(),
     };
-    render(&scene, &Viewport::fit(window, w, w), &style, &palette(4))
+    render(
+        &scene,
+        &Viewport::fit(window, w, w),
+        &style,
+        &palette(4),
+        None,
+    )
 }
 
 #[test]
@@ -200,7 +206,7 @@ fn a_gene_s_average_leaves_out_the_cells_without_a_level() {
         .map(|w| Viewport::fit(window, w, w))
         .find(|vp| mode(&scene, vp, 1.) == Mode::Average)
         .expect("a size that averages");
-    let frame = render(&scene, &vp, &style, &palette(1));
+    let frame = render(&scene, &vp, &style, &palette(1), None);
     let top = Layer::Gene.ramp(DARK).at_u8(255);
     let got = pixel(&frame, vp.w / 2, vp.h / 2);
     let off = (0..3).map(|c| got[c].abs_diff(top[c])).max().unwrap();
@@ -304,7 +310,7 @@ fn links_are_drawn_by_the_groups_of_their_ends() {
             point: 1.,
             look,
         };
-        render(&scene, vp, &style, &palette(4))
+        render(&scene, vp, &style, &palette(4), None)
     };
     let drawn = |links: &Links, shown| {
         let frame = frame_of(links, &vp, shown, FigureLook::default());
@@ -403,4 +409,46 @@ fn links_take_the_groups_of_their_ends() {
     assert_eq!(by_ends.ends, Some(vec![2, HETEROTYPIC, NO_CLUSTER]));
     assert_eq!(by_ends.kinds, (1, 1));
     assert_eq!(by_ends.ends_count(|e| e > 0), Some((0, 1)));
+}
+
+/// A cell in no group takes the colour asked for it, else the theme's.
+#[test]
+fn a_cell_in_no_group_takes_the_colour_asked() {
+    let (geom, mut comm, grid, _) = fixture();
+    let i = 2 * 40 + 2;
+    comm.cluster[i] = NO_CLUSTER;
+    let pyramid = Pyramid::build(&grid, &comm);
+    let scene = Scene {
+        geom: &geom,
+        comm: &comm,
+        grid: &grid,
+        pyramid: &pyramid,
+        edges: None,
+        spacing: 1.,
+    };
+    let style = Style {
+        layer: Layer::Argmax,
+        edges: None,
+        focus: None,
+        theme: DARK,
+        point: 1.,
+        look: FigureLook::default(),
+    };
+    let (x, y) = (geom.x[i], geom.y[i]);
+    let vp = Viewport::fit(
+        Rect {
+            x0: x - 1.,
+            y0: y - 1.,
+            x1: x + 1.,
+            y1: y + 1.,
+        },
+        64,
+        64,
+    );
+    let at = |no_group| {
+        let f = render(&scene, &vp, &style, &palette(4), no_group);
+        pixel(&f, f.w / 2, f.h / 2)
+    };
+    assert_eq!(at(None), DARK.no_community());
+    assert_eq!(at(Some([1, 2, 3])), [1, 2, 3]);
 }

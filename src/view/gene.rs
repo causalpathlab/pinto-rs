@@ -183,6 +183,7 @@ impl GeneMap {
         super::render::Colours {
             ramp: self.ramp(theme),
             no_level: self.no_level(),
+            no_group: None,
         }
     }
 

@@ -504,15 +504,18 @@ impl Open {
     /// `fields` with what every lra map's state says: the run, the image,
     /// its window and scale, the theme's colours.
     pub(super) fn lra_frame(&self, vp: &super::super::Viewport, mut fields: Value) -> Value {
-        // an individual-effect layer draws its non-responders white
+        // an individual-effect layer draws its non-responders white; the
+        // classes, their cells in no class as their level does
         let no_receiver = self
             .lra
             .as_ref()
             .filter(|v| !v.together)
             .and_then(|v| {
                 let on = v.shown()?;
-                on.gene(&self.base, v.show, v.filter().estimator)?
-                    .no_level()
+                match on.gene(&self.base, v.show, v.filter().estimator) {
+                    Some(gene) => gene.no_level(),
+                    None => on.classes.no_group,
+                }
             })
             .unwrap_or(self.base.theme().no_community());
         let theme = self.base.theme();

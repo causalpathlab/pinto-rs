@@ -860,6 +860,51 @@ fn view_lra_lists_selects_and_view_map_draws_the_pair() {
     assert_eq!(s["pair"], "L1:R1");
     assert_eq!(s["pair_show"], "classes");
     assert_eq!(s["legend"]["groups"].as_array().unwrap().len(), 5);
+    // the classes' colours asked of view_map: in the legend and the map,
+    // the rest kept, and the still's command; a bad one changes nothing
+    let colours = "sender=#7b3294,unexposed=#80cdc1,nolink=#d9d9d9";
+    let args: MapArgs = serde_json::from_value(json!({"pair_colours": colours})).unwrap();
+    let (s, _) = state(open.map(args).unwrap());
+    let legend = |s: &serde_json::Value| -> Vec<String> {
+        s["legend"]["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["colour"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let asked = legend(&s);
+    let own = crate::view::lra::class_palette(Theme::Dark, &Default::default());
+    assert_eq!(asked[0], "#7b3294");
+    assert_eq!(asked[3], "#80cdc1");
+    assert_eq!(asked[1], crate::view::color::hex(own[1]), "the rest kept");
+    assert_eq!(s["pair_colours"], colours);
+    assert_eq!(s["no_receiver"], "#d9d9d9");
+    let still = open
+        .lra
+        .as_ref()
+        .unwrap()
+        .still_pair(crate::view::pair_plot::PairPlot::Map)
+        .unwrap();
+    assert!(still
+        .flags()
+        .contains(&("--pair-colours", Some(colours.to_string()))));
+    let args: MapArgs = serde_json::from_value(json!({"pair_colours": "sender=red"})).unwrap();
+    assert!(open
+        .map(args)
+        .unwrap_err()
+        .to_string()
+        .contains("pair_colours"));
+    let (s, _) = state(open.map(MapArgs::default()).unwrap());
+    assert_eq!(legend(&s), asked, "unchanged");
+    // a theme keeps them
+    let args: MapArgs = serde_json::from_value(json!({"theme": "light"})).unwrap();
+    let (s, _) = state(open.map(args).unwrap());
+    assert_eq!(legend(&s)[0], "#7b3294");
+    let args: MapArgs =
+        serde_json::from_value(json!({"pair_colours": "", "theme": "dark"})).unwrap();
+    let (s, _) = state(open.map(args).unwrap());
+    assert_eq!(legend(&s)[0], crate::view::color::hex(own[0]), "set back");
     call(&mut open, json!({"show": "exposure"})).unwrap();
     let (s, _) = state(open.map(MapArgs::default()).unwrap());
     assert_eq!(s["pair_show"], "exposure");
@@ -1126,4 +1171,75 @@ fn the_curve_labels_its_percent_ticks_exactly() {
         labels,
         ["-1.00%", "-0.75%", "-0.50%", "-0.25%", "0.00%", "+0.25%"]
     );
+}
+
+/// `--pair-colours` reads each class's colour by its name, and writes back
+/// only those asked for.
+#[test]
+fn class_colours_read_by_name() {
+    use crate::view::lra::{class_palette, ClassColours, CLASS_KEYS};
+    let c: ClassColours = "sender=#7b3294, exposed=01665e,nolink=#D9D9D9"
+        .parse()
+        .unwrap();
+    assert_eq!(c.0[0], Some([0x7b, 0x32, 0x94]));
+    assert_eq!(c.0[1], Some([0x01, 0x66, 0x5e]));
+    assert_eq!(c.no_link(), Some([0xd9; 3]));
+    assert_eq!(c.0[2..5], [None; 3]);
+    assert_eq!(
+        c.to_string(),
+        "sender=#7b3294,exposed=#01665e,nolink=#d9d9d9"
+    );
+    assert_eq!(c.to_string().parse::<ClassColours>().unwrap(), c);
+    assert_eq!("".parse::<ClassColours>().unwrap(), ClassColours::default());
+    // every class by its name, in the classes' order
+    for (k, name) in CLASS_KEYS.iter().enumerate() {
+        let c: ClassColours = format!("{name}=#010203").parse().unwrap();
+        assert_eq!(c.0[k], Some([1, 2, 3]), "{name}");
+    }
+    let e = "receptor=#000000".parse::<ClassColours>().unwrap_err();
+    assert!(e.contains("sender, exposed, exposed-neg"), "{e}");
+    assert!("sender=#12345".parse::<ClassColours>().is_err());
+    assert!("sender".parse::<ClassColours>().is_err());
+    // the palette: those asked for, the rest the theme's
+    for theme in [Theme::Dark, Theme::Light] {
+        let own = class_palette(theme, &ClassColours::default());
+        let p = class_palette(theme, &c);
+        assert_eq!(p.len(), 5);
+        assert_eq!(p[..2], [[0x7b, 0x32, 0x94], [0x01, 0x66, 0x5e]]);
+        assert_eq!(p[2..], own[2..]);
+    }
+}
+
+/// The classes' colours asked for draw the pair's map, a theme changed
+/// after keeps them, and the cells drawn as no receiver take theirs.
+#[test]
+fn the_pair_map_is_drawn_in_the_colours_asked() {
+    use crate::lr_activity::ligand_effect::output::Estimator;
+    use crate::view::lra::PairShow;
+    let dir = tempfile::tempdir().unwrap();
+    let (prefix, contacts) = lra_run(dir.path());
+    let base = Base::load(&prefix, "auto", Theme::Dark).unwrap();
+    let mut v = LraView::new(base.run.tables()).unwrap().unwrap();
+    v.receivers = Some(receivers(&base, contacts));
+    v.select("L1:R1").unwrap();
+    let sender = [0x7b, 0x32, 0x94];
+    let colours = "sender=#7b3294,nolink=#d9d9d9".parse().unwrap();
+    v.set_colours(Theme::Dark, colours);
+    let drawn = |v: &mut LraView| {
+        let on = v.on_map(&base, 0).unwrap().unwrap();
+        let (level, style, gene) = on.drawn(
+            &base,
+            (PairShow::Classes, Estimator::default()),
+            false,
+            1.,
+            Default::default(),
+        );
+        assert_eq!(level.no_group, Some([0xd9; 3]));
+        let vp = crate::view::render::Viewport::fit(base.geom.bounds(), 200, 200);
+        base.render(level, &style, gene, &vp).rgba
+    };
+    let has = |rgba: &[u8], c: [u8; 3]| rgba.chunks(4).any(|p| p[..3] == c);
+    assert!(has(&drawn(&mut v), sender), "drawn on a new pair");
+    v.retheme(Theme::Light);
+    assert!(has(&drawn(&mut v), sender), "kept through a theme");
 }

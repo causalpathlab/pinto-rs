@@ -373,6 +373,7 @@ fn a_still_says_its_figure_and_the_command_line_reads_it_back() {
         estimator: Default::default(),
         outcomes: None,
         figure: figure.clone(),
+        colours: "sender=#7b3294,nolink=#d9d9d9".parse().unwrap(),
     };
     let flags: Vec<String> = pair
         .flags()
@@ -397,6 +398,7 @@ fn a_still_says_its_figure_and_the_command_line_reads_it_back() {
     let argv = ["view", "run"].into_iter().map(String::from).chain(flags);
     let args = Args::try_parse_from(argv).unwrap();
     assert_eq!(args.view.figure(), figure);
+    assert_eq!(args.view.pair_colours, Some(pair.colours));
 }
 
 /// `--lra-estimate` not given is no estimate asked, so the dose plot draws

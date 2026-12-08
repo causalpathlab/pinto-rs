@@ -372,6 +372,8 @@ struct Paint<'a> {
     look: FigureLook,
     /// A cell without a level, on a feature map.
     no_level: Rgb,
+    /// A cell in no group, on a map of groups.
+    no_group: Rgb,
 }
 
 impl<'a> Paint<'a> {
@@ -385,6 +387,7 @@ impl<'a> Paint<'a> {
             ramp: style.layer.ramp(style.theme),
             look: style.look,
             no_level: style.theme.no_community(),
+            no_group: style.theme.no_community(),
         }
     }
 
@@ -396,7 +399,7 @@ impl<'a> Paint<'a> {
         self.palette
             .get(c as usize)
             .copied()
-            .unwrap_or(self.theme.no_community())
+            .unwrap_or(self.no_group)
     }
 
     /// Weighted mix of community colours in linear light; `None` when the
@@ -556,10 +559,19 @@ pub fn mode(scene: &Scene, vp: &Viewport, point: f32) -> Mode {
     }
 }
 
-pub fn render(scene: &Scene, vp: &Viewport, style: &Style, palette: &[Rgb]) -> Frame {
+/// `scene` in `palette`, a cell in no group in `no_group` when given, else
+/// the theme's.
+pub fn render(
+    scene: &Scene,
+    vp: &Viewport,
+    style: &Style,
+    palette: &[Rgb],
+    no_group: Option<Rgb>,
+) -> Frame {
     let colours = Colours {
         ramp: style.layer.ramp(style.theme),
         no_level: None,
+        no_group,
     };
     render_on_ramp(scene, vp, style, palette, colours)
 }
@@ -570,6 +582,8 @@ pub fn render(scene: &Scene, vp: &Viewport, style: &Style, palette: &[Rgb]) -> F
 pub struct Colours {
     pub ramp: &'static Ramp,
     pub no_level: Option<Rgb>,
+    /// A cell in no group's colour, when not the theme's.
+    pub no_group: Option<Rgb>,
 }
 
 /// [`render`] with the layer's values in `colours` in place of the layer's
@@ -584,6 +598,7 @@ pub fn render_on_ramp(
     let mut paint = Paint::new(style, palette);
     paint.ramp = colours.ramp;
     paint.no_level = colours.no_level.unwrap_or(paint.no_level);
+    paint.no_group = colours.no_group.unwrap_or(paint.no_group);
     let background = style.theme.background();
     let mut frame = Frame {
         w: vp.w,

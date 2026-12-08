@@ -232,9 +232,69 @@ impl PairShow {
     }
 }
 
-/// The classes' colours in `theme`, in [`Class::ALL`](crate::lr_activity::ligand_effect::frame::Class::ALL)'s order; the
-/// unexposed receptor-negative receivers are the tissue's dimmed grey.
-pub fn class_palette(theme: Theme) -> Vec<Rgb> {
+/// `--pair-colours`'s names: each class's, in [`Class::ALL`]'s order, then
+/// the cells drawn as no receiver (outside the table's link community, or
+/// no receiver of the run's).
+///
+/// [`Class::ALL`]: crate::lr_activity::ligand_effect::frame::Class::ALL
+pub const CLASS_KEYS: [&str; 6] = [
+    "sender",
+    "exposed",
+    "exposed-neg",
+    "unexposed",
+    "unexposed-neg",
+    "nolink",
+];
+
+/// The pair map's colours asked for, by [`CLASS_KEYS`]: each class's, then
+/// the cells' drawn as no receiver; `None` keeps the theme's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClassColours(pub [Option<Rgb>; 6]);
+
+impl std::str::FromStr for ClassColours {
+    type Err = String;
+
+    /// `NAME=#rrggbb,...`, a name of [`CLASS_KEYS`] each.
+    fn from_str(s: &str) -> Result<Self, String> {
+        let mut c = ClassColours::default();
+        for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let (name, value) = part
+                .split_once('=')
+                .ok_or_else(|| format!("{part}: not NAME=#rrggbb"))?;
+            let k = CLASS_KEYS
+                .iter()
+                .position(|k| *k == name.trim())
+                .ok_or_else(|| format!("{name}: not one of {}", CLASS_KEYS.join(", ")))?;
+            let colour = super::args::parse_colour(value)?;
+            c.0[k] = Some(colour);
+        }
+        Ok(c)
+    }
+}
+
+impl std::fmt::Display for ClassColours {
+    /// As [`ClassColours::from_str`] reads it: the colours asked for alone.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let set: Vec<String> = CLASS_KEYS
+            .iter()
+            .zip(self.0)
+            .filter_map(|(k, c)| Some(format!("{k}={}", super::color::hex(c?))))
+            .collect();
+        f.write_str(&set.join(","))
+    }
+}
+
+impl ClassColours {
+    /// The cells drawn as no receiver's colour, when asked for.
+    pub fn no_link(&self) -> Option<Rgb> {
+        self.0[5]
+    }
+}
+
+/// The classes' colours in `theme`, in [`Class::ALL`](crate::lr_activity::ligand_effect::frame::Class::ALL)'s order, as
+/// `asked` sets them; the unexposed receptor-negative receivers are by
+/// default the tissue's dimmed grey.
+pub fn class_palette(theme: Theme, asked: &ClassColours) -> Vec<Rgb> {
     let own: [Rgb; 4] = match theme {
         Theme::Dark => [
             [255, 196, 46],
@@ -246,6 +306,9 @@ pub fn class_palette(theme: Theme) -> Vec<Rgb> {
     };
     let mut p = own.to_vec();
     p.push(theme.dimmed());
+    for (c, a) in p.iter_mut().zip(asked.0) {
+        *c = a.unwrap_or(*c);
+    }
     p
 }
 
@@ -306,6 +369,8 @@ pub struct LraView {
     /// The run's `lra simulate` numbers by group, when it planted in link
     /// communities or cell types ([`simulate_by_group`]); empty otherwise.
     pub simulate_by_group: Vec<SimulatedGroups>,
+    /// The pair map's colours asked for: see [`LraView::set_colours`].
+    colours: ClassColours,
 }
 
 /// One kind of group's `lra simulate` numbers: each group's runs, mean
@@ -362,6 +427,7 @@ impl LraView {
             together: false,
             together_drawn: None,
             simulate_by_group: Vec::new(),
+            colours: ClassColours::default(),
         };
         let first = v.stage(Which::At(0))?;
         v.commit(first);
@@ -685,7 +751,7 @@ impl LraView {
         }
         let rx = self.receivers.as_ref();
         let links_of = links_of(rx.and_then(|rx| rx.frame.cell_type_names()));
-        let on = match at {
+        let mut on = match at {
             // drawn on another level, or left to another type pair: those
             // links, the pair kept
             Some(at) if fresh => {
@@ -696,6 +762,7 @@ impl LraView {
             Some(at) => self.drawn.remove(at).1,
             None => OnMap::new(base, rx.expect("read above"), row, links_of)?,
         };
+        on.recolour(base.theme(), &self.colours);
         if self.drawn.len() >= DRAWN_KEPT {
             self.drawn.remove(0);
         }
@@ -761,11 +828,23 @@ impl LraView {
     /// Recolour every pair drawn for `theme`.
     pub fn retheme(&mut self, theme: Theme) {
         for (_, on) in &mut self.drawn {
-            on.retheme(theme);
+            on.recolour(theme, &self.colours);
         }
         if let Some((_, t)) = self.together_drawn.as_mut() {
             t.retheme(theme);
         }
+    }
+
+    /// The pair map's colours asked for.
+    pub fn colours(&self) -> ClassColours {
+        self.colours
+    }
+
+    /// Draw the pair map's classes in `colours` from here on, in `theme`:
+    /// those drawn already too.
+    pub fn set_colours(&mut self, theme: Theme, colours: ClassColours) {
+        self.colours = colours;
+        self.retheme(theme);
     }
 
     /// Mark the pairs `names` names in the table shown.
@@ -890,6 +969,7 @@ impl LraView {
             estimator: self.filter.estimator,
             outcomes: None,
             figure: Default::default(),
+            colours: self.colours,
         })
     }
 
