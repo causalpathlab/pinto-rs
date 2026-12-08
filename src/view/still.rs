@@ -8,7 +8,7 @@ use super::gene::{GeneMap, Source};
 use super::legend_swatch;
 use super::lra::chart_fits::UnknownReceiverType;
 use super::markers;
-use super::pair_plot::{DoseSettings, PairPlot, PropensitySettings};
+use super::pair_plot::{DoseSettings, PairPlot, Plot, PropensitySettings};
 use super::propensity_plot;
 use super::render::{Frame, Layer, Style, Viewport};
 use super::thousands;
@@ -25,7 +25,10 @@ pub(super) fn write_still(args: &ViewArgs) -> anyhow::Result<()> {
     // Without a terminal to ask, `auto` means dark.
     let theme = args.theme.unwrap_or(Theme::Dark);
     let typed = args.type_heatmap || args.type_pair.is_some();
-    let plot = PairPlot::from_args(args)?;
+    let plot = match Plot::from_args(args)? {
+        Plot::Pair(p) => p,
+        Plot::Estimates(e) => return write_estimates_still(args, theme, &e),
+    };
     anyhow::ensure!(
         args.pair_outcomes.is_none() || args.pair.is_some(),
         "--pair-outcomes writes one lra pair's potential outcomes: give --pair"
@@ -302,6 +305,49 @@ fn write_pair_still(
     }
     print_written(args);
     println!("in {:.2?}", t.elapsed());
+    Ok(())
+}
+
+/// `--plot estimates`: two estimates against each other over every pair,
+/// a panel per table, as a PNG and/or a PDF figure, its points as a table
+/// when asked; each panel's counts by class printed.
+fn write_estimates_still(
+    args: &ViewArgs,
+    theme: Theme,
+    e: &super::pair_plot::EstimatesSettings,
+) -> anyhow::Result<()> {
+    use super::{estimates, estimates_plot};
+    let run = data::Run::open(args.prefix())?;
+    let mut plot = estimates::plot_of(&run, e)?;
+    let figure = args.figure();
+    figure.titled(&mut plot.title);
+    write_plot(
+        args,
+        &figure,
+        |w| estimates_plot::still_height(w, plot.grid),
+        |size| estimates_plot::still(&plot, size, figure.ground(theme)),
+        || estimates_plot::figure_still(&plot, &figure, theme),
+        || estimates_plot::page(&plot, &figure, theme),
+    )?;
+    if let Some(path) = e.tsv.as_deref() {
+        writing(Path::new(path), |p| estimates::write_tsv(&plot, p))?;
+    }
+    for p in &plot.panels {
+        let count = |c: estimates::Class| p.points.iter().filter(|q| q.class == c).count();
+        println!(
+            "{}: {} pairs; both {}, y-only {}, x-only {}; {} labelled",
+            p.title,
+            p.points.len(),
+            count(estimates::Class::Both),
+            count(estimates::Class::YOnly),
+            count(estimates::Class::XOnly),
+            p.points.iter().filter(|q| q.labelled).count()
+        );
+    }
+    print_written(args);
+    if let Some(path) = e.tsv.as_deref() {
+        println!("wrote {path}");
+    }
     Ok(())
 }
 

@@ -493,7 +493,7 @@ pub struct ViewArgs {
         value_enum,
         ignore_case = true,
         help_heading = "Ligand-receptor pairs (pinto lra)",
-        help = "With --pair: draw a plot of the pair in place of the map: curve, propensity or dose",
+        help = "With --pair: draw a plot of the pair in place of the map: curve, propensity or dose; estimates, without --pair, draws every pair",
         long_help = "With --pair: draw a plot of the pair in place of the map.\n\
                      curve: its threshold-response curve, as the table holds it.\n\
                      propensity: each dose group's response against the propensity of\n\
@@ -504,7 +504,12 @@ pub struct ViewArgs {
                      the mean at no dose as its own point at 0, dashed across the panel\n\
                      (the --dose-* settings).\n\
                      propensity and dose fit the pair again here: nothing of them is\n\
-                     stored with the run."
+                     stored with the run.\n\
+                     estimates (no --pair): two of the tables' estimates against each other\n\
+                     over every pair, a panel per table (the --estimates-* settings): each\n\
+                     table's pooled rows with both p values, each p Holm-adjusted over\n\
+                     those rows of its table, a pair coloured by which pass at 0.05; the y-only pairs\n\
+                     labelled, and the x-only pairs of smallest x p."
     )]
     pub plot: Option<PairPlotShown>,
 
@@ -660,6 +665,84 @@ pub struct ViewArgs {
         help = "With --plot dose: also write its curves, points and bins as a table (TSV)"
     )]
     pub dose_tsv: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "TABLE,TABLE,...",
+        value_delimiter = ',',
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot estimates: the contact-effect tables, a panel each, in this order [default: the run's]"
+    )]
+    pub estimates_tables: Option<Vec<String>>,
+
+    #[arg(
+        long,
+        value_enum,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot estimates: the estimate across, any of the table's with a p [default: marginal_cor]"
+    )]
+    pub estimates_x: Option<super::estimates::EstimateColumn>,
+
+    #[arg(
+        long,
+        value_enum,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot estimates: the estimate up [default: effect_outcome]"
+    )]
+    pub estimates_y: Option<super::estimates::EstimateColumn>,
+
+    #[arg(
+        long,
+        value_name = "COLSxROWS",
+        value_parser = parse_grid,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot estimates: the panels' grid, e.g. 4x1 [default: as square as fits, wider than tall]"
+    )]
+    pub estimates_panels: Option<(usize, usize)>,
+
+    #[arg(
+        long,
+        value_enum,
+        ignore_case = true,
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot estimates: each panel's axes its own (panel), or one range for all (shared) [default: panel]"
+    )]
+    pub estimates_axes: Option<EstimatesAxes>,
+
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot estimates: also draw the y = x diagonal, for two estimates on one scale (=false leaves it out)"
+    )]
+    pub estimates_diagonal: Option<bool>,
+
+    #[arg(
+        long,
+        value_name = "CLASS=#RRGGBB,...",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot estimates: the classes' colours (both, y-only, x-only, neither); a class left out keeps its own"
+    )]
+    pub estimates_colours: Option<super::estimates::ClassInks>,
+
+    #[arg(
+        long,
+        value_name = "N",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot estimates: label the N x-only pairs of smallest x p, and every pair tied with the Nth; every y-only pair is labelled [default: 3]"
+    )]
+    pub estimates_label_top_x: Option<usize>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot estimates: also write every point as a table (TSV): its table, pair, both estimates and p, Holm-adjusted, class, and whether labelled, for a tie at the cut too"
+    )]
+    pub estimates_tsv: Option<String>,
 
     #[arg(
         long,
@@ -900,6 +983,33 @@ pub(super) fn parse_colour(s: &str) -> Result<Rgb, String> {
     super::color::parse_hex(s).ok_or_else(|| format!("{s:?}: a colour as #rrggbb"))
 }
 
+/// `NAME=#rrggbb,...` as a colour per name of `keys`, in their order: the
+/// ones not given `None`.
+pub(super) fn named_colours(s: &str, keys: &[&str]) -> Result<Vec<Option<Rgb>>, String> {
+    let mut c = vec![None; keys.len()];
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (name, value) = part
+            .split_once('=')
+            .ok_or_else(|| format!("{part}: not NAME=#rrggbb"))?;
+        let k = keys
+            .iter()
+            .position(|k| *k == name.trim())
+            .ok_or_else(|| format!("{name}: not one of {}", keys.join(", ")))?;
+        c[k] = Some(parse_colour(value)?);
+    }
+    Ok(c)
+}
+
+/// `colours` as [`named_colours`] reads them: the ones given alone.
+pub(super) fn show_named_colours(colours: &[Option<Rgb>], keys: &[&str]) -> String {
+    let set: Vec<String> = keys
+        .iter()
+        .zip(colours)
+        .filter_map(|(k, c)| Some(format!("{k}={}", super::color::hex((*c)?))))
+        .collect();
+    set.join(",")
+}
+
 /// A figure's look beyond what it shows: the heterotypic links' colour,
 /// the edges' width and the cells' opacity.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -949,6 +1059,31 @@ pub enum PairPlotShown {
     Propensity,
     /// Its response by dose, doubly robust unless another estimate is asked.
     Dose,
+    /// Two estimates against each other over every pair, a panel per table.
+    Estimates,
+}
+
+/// `--estimates-axes`: each panel's range its own, or one for all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum EstimatesAxes {
+    #[default]
+    Panel,
+    Shared,
+}
+
+/// `COLSxROWS`, each at least 1.
+pub fn parse_grid(s: &str) -> Result<(usize, usize), String> {
+    let bad = || format!("{s:?}: COLSxROWS, as 4x3");
+    let lower = s.trim().to_ascii_lowercase();
+    let (c, r) = lower.split_once('x').ok_or_else(bad)?;
+    let n = |v: &str| {
+        v.trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or_else(bad)
+    };
+    Ok((n(c)?, n(r)?))
 }
 
 /// `--dose-y-scale`: how the response axis is drawn, each scale keeping the
