@@ -966,7 +966,7 @@ impl LraView {
                 .look
                 .focus_label()
                 .filter(|_| together.is_none() && !replaces_map),
-            estimator: self.filter.estimator,
+            estimator: chart_fits::list_asked(self.filter.estimator),
             outcomes: None,
             figure: Default::default(),
             colours: self.colours,

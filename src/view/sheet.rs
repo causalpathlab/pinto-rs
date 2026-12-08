@@ -18,6 +18,8 @@ use legume_tui::map::text::{self, Font};
 use pdf_writer::types::LineCapStyle;
 use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str};
 
+use super::color::{Rgb, Theme};
+
 /// Where a line of text sits on the x it is drawn at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Anchor {
@@ -236,8 +238,10 @@ pub struct Vector {
 }
 
 impl Vector {
-    /// A blank page `w × h` points, in `bg`, of `k` units to the point.
-    pub fn new(pt: (f32, f32), k: f32, bg: Lin) -> Self {
+    /// A blank page `w × h` points of `k` units to the point, filled in
+    /// `bg` when `fill`, else with no fill: `bg` is then only what a mark
+    /// that must read as the page is drawn in.
+    pub fn new(pt: (f32, f32), k: f32, bg: Lin, fill: bool) -> Self {
         let mut content = Content::new();
         // the page's units, y down, as the plots place things
         content.transform([1. / k, 0., 0., -1. / k, 0., pt.1]);
@@ -248,10 +252,12 @@ impl Vector {
             content,
             alphas: Vec::new(),
         };
-        let (w, h) = page.size();
-        page.colour(bg, true);
-        page.content.rect(0., 0., w as f32, h as f32);
-        page.content.fill_nonzero();
+        if fill {
+            let (w, h) = page.size();
+            page.colour(bg, true);
+            page.content.rect(0., 0., w as f32, h as f32);
+            page.content.fill_nonzero();
+        }
         page
     }
 
@@ -586,7 +592,8 @@ impl<S: Sheet> Sheet for Ruled<'_, S> {
 }
 
 /// A plot's figure as asked for (`--figure-size`, `--font-size`,
-/// `--title`): its page and its text, else the plot's own.
+/// `--title`, `--plot-background`): its page and its text, else the
+/// plot's own.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Figure {
     /// The page, width and height in points.
@@ -595,6 +602,73 @@ pub struct Figure {
     pub font_pt: Option<f32>,
     /// The title in place of the plot's; empty for none.
     pub title: Option<String>,
+    /// What the page is filled with in place of the theme's background.
+    pub background: Option<Backdrop>,
+}
+
+/// A plot's page as `--plot-background` asks: a colour, or no fill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backdrop {
+    Colour(Rgb),
+    /// No fill: transparent in a PDF and a PNG alike, its marks inked as
+    /// on white.
+    None,
+}
+
+impl std::str::FromStr for Backdrop {
+    type Err = String;
+
+    /// `none`, `white` or `#rrggbb`.
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "none" => Ok(Backdrop::None),
+            "white" => Ok(Backdrop::Colour([255; 3])),
+            _ => crate::view::color::parse_hex(s)
+                .map(Backdrop::Colour)
+                .ok_or_else(|| format!("{s:?}: none, white or a colour as #rrggbb")),
+        }
+    }
+}
+
+impl std::fmt::Display for Backdrop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Backdrop::None => f.write_str("none"),
+            Backdrop::Colour(c) => f.write_str(&crate::view::color::hex(*c)),
+        }
+    }
+}
+
+/// What a plot is drawn on: the theme its marks are inked in, its page's
+/// colour, and whether the page is filled with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ground {
+    pub theme: Theme,
+    pub colour: Rgb,
+    pub fill: bool,
+}
+
+impl From<Theme> for Ground {
+    /// The theme's own page.
+    fn from(theme: Theme) -> Self {
+        Ground {
+            theme,
+            colour: theme.background(),
+            fill: true,
+        }
+    }
+}
+
+impl Ground {
+    /// A blank raster `w × h` on this ground: transparent when unfilled.
+    pub fn raster(&self, w: usize, h: usize) -> Raster {
+        let frame = Raster::blank_exact(w, h, self.colour);
+        if self.fill {
+            frame
+        } else {
+            frame.transparent()
+        }
+    }
 }
 
 /// A plot's page by default: a double-column figure, 7 in wide.
@@ -627,6 +701,24 @@ impl Figure {
         self.font_pt.unwrap_or(FONT_PT)
     }
 
+    /// What a plot of `theme` is drawn on as this figure asks: a colour
+    /// asked for inked by the theme that reads on it, no fill as on white.
+    pub fn ground(&self, theme: Theme) -> Ground {
+        match self.background {
+            None => theme.into(),
+            Some(Backdrop::Colour(colour)) => Ground {
+                theme: Theme::for_background(colour),
+                colour,
+                fill: true,
+            },
+            Some(Backdrop::None) => Ground {
+                theme: Theme::Light,
+                colour: [255; 3],
+                fill: false,
+            },
+        }
+    }
+
     /// The flags that ask for this figure again.
     pub fn flags(&self) -> Vec<(&'static str, Option<String>)> {
         let mut out = Vec::new();
@@ -639,6 +731,9 @@ impl Figure {
         if let Some(t) = &self.title {
             out.push(("--title", Some(t.clone())));
         }
+        if let Some(b) = self.background {
+            out.push(("--plot-background", Some(b.to_string())));
+        }
         out
     }
 
@@ -649,22 +744,25 @@ impl Figure {
         }
     }
 
-    /// The plot as a vector page `aspect` tall, drawn by `draw` in the
-    /// figure's fonts, its rules at least [`HAIRLINE_PT`].
+    /// The plot as a vector page `aspect` tall on the [`Figure::ground`]
+    /// of `theme`, drawn by `draw` in its theme and the figure's fonts, its
+    /// rules at least [`HAIRLINE_PT`].
     pub fn pdf(
         &self,
         aspect: f32,
-        bg: Lin,
-        draw: impl FnOnce(&mut Ruled<'_, Vector>, Font, Font),
+        theme: Theme,
+        draw: impl FnOnce(&mut Ruled<'_, Vector>, Theme, Font, Font),
     ) -> Vector {
+        let ground = self.ground(theme);
         let k = Vector::units_per_pt(self.font_pt());
-        let mut page = Vector::new(self.page_pt(aspect), k, bg);
+        let bg = legume_tui::map::colour::to_linear(ground.colour);
+        let mut page = Vector::new(self.page_pt(aspect), k, bg, ground.fill);
         let (font, bold) = Vector::fonts();
         let mut ruled = Ruled {
             sheet: &mut page,
             hair: HAIRLINE_PT * k,
         };
-        draw(&mut ruled, font, bold);
+        draw(&mut ruled, ground.theme, font, bold);
         page
     }
 
@@ -674,21 +772,22 @@ impl Figure {
     pub fn png(
         &self,
         aspect: f32,
-        bg: [u8; 3],
-        draw: impl FnOnce(&mut Ruled<'_, Raster>, Font, Font),
+        theme: Theme,
+        draw: impl FnOnce(&mut Ruled<'_, Raster>, Theme, Font, Font),
     ) -> anyhow::Result<super::render::Frame> {
+        let ground = self.ground(theme);
         let ((w, h), line, px) = self.png_px(aspect);
         legume_tui::export::fits((w, h), px * 72.).map_err(|e| {
             anyhow::anyhow!("--figure-size: a {w} x {h} pixel PNG is too big ({e})")
         })?;
-        let mut frame = Raster::blank_exact(w, h, bg);
+        let mut frame = ground.raster(w, h);
         let (font, bold) = legume_tui::export::fonts(line);
         let mut ruled = Ruled {
             sheet: &mut frame,
             hair: HAIRLINE_PT * px,
         };
-        draw(&mut ruled, font, bold);
-        Ok(super::render::Frame::from_raster(&frame, bg))
+        draw(&mut ruled, ground.theme, font, bold);
+        Ok(super::render::Frame::from_raster(&frame, ground.colour))
     }
 
     /// A PNG's pixels, its text's line in pixels, and its pixels to the
@@ -739,6 +838,37 @@ pub fn parse_font_size(s: &str) -> Result<f32, String> {
 /// Checks of a page written by [`Vector`], for the plots' tests.
 #[cfg(test)]
 pub(crate) mod testing {
+    /// The fill colour an `rg` operator line sets, 0..1 per channel.
+    fn rg(line: &str) -> Option<[f32; 3]> {
+        let v: Vec<f32> = line
+            .strip_suffix(" rg")?
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+        Some([v[0], v[1], v[2]])
+    }
+
+    /// Every fill colour `pdf`'s page sets, in order.
+    pub(crate) fn fills(pdf: &[u8]) -> Vec<[f32; 3]> {
+        String::from_utf8_lossy(pdf)
+            .lines()
+            .filter_map(rg)
+            .collect()
+    }
+
+    /// The colour the page of `pdf` is filled with: its first marks after
+    /// placing the page, a colour and a rectangle from the corner filled;
+    /// none when it starts with anything else.
+    pub(crate) fn page_fill(pdf: &[u8]) -> Option<[f32; 3]> {
+        let text = String::from_utf8_lossy(pdf);
+        let at = text.find("stream\n").expect("a content stream") + "stream\n".len();
+        let mut ops = text[at..].lines().skip_while(|l| l.ends_with(" cm"));
+        let colour = rg(ops.next()?)?;
+        let rect = ops.next()?;
+        let corner = rect.starts_with("0 0 ") && rect.ends_with(" re");
+        (corner && ops.next()? == "f").then_some(colour)
+    }
+
     /// `pdf`'s page size in points, after checking it holds no image:
     /// every mark a path, every label text.
     pub(crate) fn vector_page(pdf: &[u8]) -> (f32, f32) {
@@ -818,7 +948,7 @@ mod tests {
 
     #[test]
     fn a_vector_page_is_paths_and_text_at_its_size() {
-        let mut page = Vector::new((86., 60.), 10., [1.; 3]);
+        let mut page = Vector::new((86., 60.), 10., [1.; 3], true);
         let (font, bold) = Vector::fonts();
         page.fill([0, 0, 100, 10], [0.; 3]);
         page.band(&[(0., 0., 50.), (100., 10., 40.)], [0., 0., 1.], 0.2);
@@ -847,10 +977,10 @@ mod tests {
             let figure = Figure {
                 size_pt: Some((86., 86.)),
                 font_pt: Some(pt),
-                title: None,
+                ..Default::default()
             };
             let pdf = figure
-                .pdf(1., [1.; 3], |s, font, _| {
+                .pdf(1., Theme::Light, |s, _, font, _| {
                     s.text(font, "x", (0, 0), Anchor::Left, [0.; 3])
                 })
                 .finish();
@@ -877,7 +1007,7 @@ mod tests {
             let figure = Figure {
                 size_pt: Some((86., 86.)),
                 font_pt: Some(pt),
-                title: None,
+                ..Default::default()
             };
             let ((w, _), line, px) = figure.png_px(1.);
             assert!(line <= MAX_LINE_PX + 0.01, "{pt}: {line}");
@@ -889,7 +1019,10 @@ mod tests {
             size_pt: Some((200. * 72., 200. * 72.)),
             ..Default::default()
         };
-        let e = big.png(1., [0; 3], |_, _, _| {}).err().expect("refused");
+        let e = big
+            .png(1., Theme::Dark, |_, _, _, _| {})
+            .err()
+            .expect("refused");
         assert!(e.to_string().contains("too big"), "{e}");
     }
 

@@ -211,9 +211,20 @@ struct CellArgs {
     name: Option<String>,
 }
 
+/// What `view_export` runs, and tells of it.
+pub(super) struct Export {
+    /// The `pinto view` arguments, after `pinto`.
+    pub args: Vec<String>,
+    /// The files it writes.
+    pub wrote: Vec<String>,
+    pub summary: String,
+    /// The PNG's pixels, when they are the view's.
+    pub image: Option<[usize; 2]>,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
-struct ExportArgs {
+pub(super) struct ExportArgs {
     png: Option<String>,
     pdf: Option<String>,
     width: Option<usize>,
@@ -255,6 +266,12 @@ struct ExportArgs {
     font_size: Option<f32>,
     /// A plot's title in place of its own; "" for none.
     title: Option<String>,
+    /// A plot's page fill: none, white or #rrggbb.
+    plot_background: Option<String>,
+    /// The estimate a dose plot draws (`--lra-estimate`): dr, outcome or
+    /// ipw; without it, the one view_lra chose, doubly robust for the
+    /// list's default.
+    dose_estimate: Option<String>,
 }
 
 impl ExportArgs {
@@ -298,11 +315,34 @@ impl ExportArgs {
             .map(super::sheet::parse_size)
             .transpose()
             .map_err(anyhow::Error::msg)?;
+        let background = self
+            .plot_background
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("plot_background: {e}"))?;
         Ok(super::sheet::Figure {
             size_pt,
             font_pt: self.font_size,
             title: self.title.clone(),
+            background,
         })
+    }
+
+    /// The estimate `dose_estimate` asks the dose plot `plot` to draw;
+    /// refused with another plot.
+    fn dose_estimate(
+        &self,
+        plot: &PairPlot,
+    ) -> anyhow::Result<Option<crate::lr_activity::ligand_effect::output::Estimator>> {
+        let Some(e) = self.dose_estimate.as_deref() else {
+            return Ok(None);
+        };
+        anyhow::ensure!(
+            matches!(plot, PairPlot::Dose(_)),
+            "dose_estimate goes with plot dose"
+        );
+        value_enum(e, "dose_estimate").map(Some)
     }
 
     /// The plot these fields ask for, and the outputs it writes checked:
@@ -372,6 +412,7 @@ impl ExportArgs {
             ("--figure-size", self.figure_size.clone()),
             ("--font-size", self.font_size.map(|pt| pt.to_string())),
             ("--title", self.title.clone()),
+            ("--plot-background", self.plot_background.clone()),
         ];
         // flag and value as one word, so a value starting with a dash is
         // read as the value it is
@@ -901,9 +942,27 @@ impl Open {
     /// draws them, so the project's records (`runall.sh`, `INDEX.tsv`)
     /// can make them again.
     fn export(&mut self, a: ExportArgs, cx: &Call) -> anyhow::Result<Vec<Content>> {
+        let e = self.export_still(&a)?;
+        let outputs: Vec<std::path::PathBuf> = e.wrote.iter().map(Into::into).collect();
+        cx.run_making(crate::tui::own_command(&e.args)?, &outputs, &e.summary)?;
+        let mut reply = json!({
+            "wrote": e.wrote,
+            // What draws the same files again, without an agent.
+            "command": crate::tui::pinto_line(&e.args),
+        });
+        if let Some(size) = e.image {
+            reply["image"] = json!(size);
+        }
+        Ok(vec![Content::Json(reply)])
+    }
+
+    /// The `pinto view` command [`Open::export`] runs for `a`, and what it
+    /// tells of it, checked as it checks `a`.
+    pub(super) fn export_still(&self, a: &ExportArgs) -> anyhow::Result<Export> {
         // The pair drawn, or a plot of the selected pair: asked for as the
         // command line asks, and refused as it would be.
         let plot = a.checked_plot()?;
+        let dose_estimate = a.dose_estimate(&plot)?;
         let mut vp = self.viewport(a.width.unwrap_or(2400));
         let shown = |p: Option<&String>| p.map(|p| shown_path(Path::new(p)));
         let (png, pdf) = (shown(a.png.as_ref()), shown(a.pdf.as_ref()));
@@ -926,6 +985,7 @@ impl Open {
         if let Some(p) = pair.as_mut() {
             p.outcomes = outcomes.as_deref().map(Path::new);
             p.figure = a.figure()?;
+            p.estimator = dose_estimate.or(p.estimator);
         }
         let w = vp.w;
         let height = match &plot {
@@ -1000,19 +1060,13 @@ impl Open {
                 self.level().comm.tag
             ),
         };
-        let outputs: Vec<std::path::PathBuf> = wrote.iter().map(Into::into).collect();
-        let args = still.args(png.as_deref(), pdf.as_deref());
-        cx.run_making(crate::tui::own_command(&args)?, &outputs, &summary)?;
-        let mut reply = json!({
-            "wrote": wrote,
-            // What draws the same files again, without an agent.
-            "command": still.command(png.as_deref(), pdf.as_deref()),
-        });
-        // a sized figure's PNG is its page's pixels, not the viewport's
-        if !still.pair.as_ref().is_some_and(|p| p.figure.sized()) {
-            reply["image"] = json!([vp.w, vp.h]);
-        }
-        Ok(vec![Content::Json(reply)])
+        Ok(Export {
+            args: still.args(png.as_deref(), pdf.as_deref()),
+            wrote: wrote.into_iter().cloned().collect(),
+            summary,
+            // a sized figure's PNG is its page's pixels, not the viewport's
+            image: (!still.pair.as_ref().is_some_and(|p| p.figure.sized())).then_some([vp.w, vp.h]),
+        })
     }
 }
 

@@ -356,12 +356,14 @@ fn a_plot_on_screen_is_refused_and_says_to_draw_a_still() {
 /// and are read back as asked.
 #[test]
 fn a_still_says_its_figure_and_the_command_line_reads_it_back() {
-    use crate::view::sheet::Figure;
+    use crate::lr_activity::ligand_effect::output::Estimator;
+    use crate::view::sheet::{Backdrop, Figure};
     use crate::view::still::StillPair;
     let figure = Figure {
         size_pt: Some((86., 86.)),
         font_pt: Some(5.5),
         title: Some(String::new()),
+        background: Some(Backdrop::None),
     };
     let pair = StillPair {
         name: "L1:R1".into(),
@@ -370,7 +372,8 @@ fn a_still_says_its_figure_and_the_command_line_reads_it_back() {
         plot: PairPlot::Dose(Default::default()),
         cell_types: None,
         type_pair: None,
-        estimator: Default::default(),
+        // the list's default, asked for: said, so a dose plot draws it
+        estimator: Some(Estimator::Outcome),
         outcomes: None,
         figure: figure.clone(),
         colours: "sender=#7b3294,nolink=#d9d9d9".parse().unwrap(),
@@ -389,6 +392,8 @@ fn a_still_says_its_figure_and_the_command_line_reads_it_back() {
     assert_eq!(at("--figure-size"), Some("86x86pt"));
     assert_eq!(at("--font-size"), Some("5.5"));
     assert_eq!(at("--title"), Some(""));
+    assert_eq!(at("--plot-background"), Some("none"));
+    assert_eq!(at("--lra-estimate"), Some("outcome"));
     #[derive(clap::Parser)]
     struct Args {
         #[command(flatten)]
@@ -399,6 +404,7 @@ fn a_still_says_its_figure_and_the_command_line_reads_it_back() {
     let args = Args::try_parse_from(argv).unwrap();
     assert_eq!(args.view.figure(), figure);
     assert_eq!(args.view.pair_colours, Some(pair.colours));
+    assert_eq!(args.view.lra_estimate, pair.estimator);
 }
 
 /// `--lra-estimate` not given is no estimate asked, so the dose plot draws

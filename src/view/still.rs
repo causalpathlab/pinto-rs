@@ -244,7 +244,7 @@ fn write_pair_still(
                 args,
                 &figure,
                 curve::still_height,
-                |size| curve::still(&curve, size, theme),
+                |size| curve::still(&curve, size, figure.ground(theme)),
                 || curve::figure_still(&curve, &figure, theme),
                 || curve::page(&curve, &figure, theme),
             )?;
@@ -340,7 +340,7 @@ fn write_dose_still(
         args,
         &figure,
         |w| dose_plot::still_height(w, plot.panels.len()),
-        |size| dose_plot::still(&plot, size, theme),
+        |size| dose_plot::still(&plot, size, figure.ground(theme)),
         || dose_plot::figure_still(&plot, &figure, theme),
         || dose_plot::page(&plot, &figure, theme),
     )?;
@@ -391,7 +391,7 @@ fn write_propensity_still(
         args,
         &figure,
         propensity_plot::still_height,
-        |size| propensity_plot::still(&plot, size, theme),
+        |size| propensity_plot::still(&plot, size, figure.ground(theme)),
         || propensity_plot::figure_still(&plot, &figure, theme),
         || propensity_plot::page(&plot, &figure, theme),
     )?;
@@ -511,8 +511,9 @@ pub(super) struct StillPair<'a> {
     pub cell_types: Option<&'a str>,
     /// The type pair its links are left to, `SENDER > RECEIVER`.
     pub type_pair: Option<String>,
-    /// The estimate its potential outcomes are read by.
-    pub estimator: crate::lr_activity::ligand_effect::output::Estimator,
+    /// The estimate `--lra-estimate` asks for, none for its default: what
+    /// its potential outcomes are read by, and a dose plot draws.
+    pub estimator: Option<crate::lr_activity::ligand_effect::output::Estimator>,
     /// Where its receivers' potential outcomes are written, when asked.
     pub outcomes: Option<&'a Path>,
     /// A plot's page, text and title, as asked.
@@ -529,8 +530,8 @@ impl StillPair<'_> {
             ("--pair", Some(self.name.clone())),
             ("--pair-show", Some(value_name(&self.show))),
         ];
-        if self.estimator != Default::default() {
-            out.push(("--lra-estimate", Some(value_name(&self.estimator))));
+        if let Some(e) = self.estimator {
+            out.push(("--lra-estimate", Some(value_name(&e))));
         }
         if self.colours != Default::default() {
             out.push(("--pair-colours", Some(self.colours.to_string())));

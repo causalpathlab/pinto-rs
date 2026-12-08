@@ -404,7 +404,7 @@ pub struct ViewArgs {
         long,
         value_enum,
         help_heading = "Ligand-receptor pairs (pinto lra)",
-        help = "With --pair: the estimate the potential outcomes and the curve are read by: outcome (default), dr or ipw (the inverse-probability terms; no ipw curve, dr's drawn). With --plot dose: the curve's, dr when not given"
+        help = "With --pair: the estimate the potential outcomes and the curve are read by: outcome (default), dr or ipw (the inverse-probability terms; no ipw curve, dr's drawn). With --plot dose: the curve's, dr when not given (outcome when given as outcome)"
     )]
     pub lra_estimate: Option<crate::lr_activity::ligand_effect::output::Estimator>,
 
@@ -466,6 +466,20 @@ pub struct ViewArgs {
                      its room given to the plot."
     )]
     pub title: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "none|white|#RRGGBB",
+        help_heading = "Ligand-receptor pairs (pinto lra)",
+        help = "With --plot: the page's fill; none for no fill [default: the theme's]",
+        long_help = "With --plot (curve, propensity, dose): what the page is filled\n\
+                     with in place of the theme's background: none (transparent in\n\
+                     the PDF and the PNG), white, or a colour as #RRGGBB. Hollow\n\
+                     points are filled with it too (white with none), and the text\n\
+                     and lines are inked to read on it (as on white with none).\n\
+                     [default: the theme's background]"
+    )]
+    pub plot_background: Option<super::sheet::Backdrop>,
 
     #[arg(
         long,
@@ -795,6 +809,7 @@ impl ViewArgs {
             size_pt: self.figure_size,
             font_pt: self.font_size,
             title: self.title.clone(),
+            background: self.plot_background,
         }
     }
 
