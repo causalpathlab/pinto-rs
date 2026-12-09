@@ -965,12 +965,13 @@ struct Benchmark<'a> {
 }
 
 /// `--export`'s writer, the tissue's cells and the field methods' settings
-/// written, recording the call by its output prefix and seed (its shards
-/// sharing the folder, `sharded`); `None` without it.
+/// written, for the call of run key `run_key` (its shards sharing the
+/// folder), recording the call by its output prefix and seed; `None`
+/// without it.
 pub(super) fn sim_export(
     inp: &RunInputs<'_>,
     prep: &Prepared,
-    sharded: bool,
+    run_key: &str,
 ) -> anyhow::Result<Option<simulate::Export>> {
     let a = &inp.settings;
     let Some(dir) = a.simulate_export else {
@@ -978,7 +979,7 @@ pub(super) fn sim_export(
     };
     let call = simulate::export::call_record(a.out, a.seed);
     let names = inp.data.column_names()?;
-    simulate::Export::create(dir, &prep.tissue, &names, call, sharded).map(Some)
+    simulate::Export::create(dir, &prep.tissue, &names, (run_key, call)).map(Some)
 }
 
 /// `--reference-data` fitted over the program genes of the pairs `order`, each
@@ -1368,7 +1369,16 @@ pub(super) fn run_grid(
         }
         None => (0..n_runs).collect(),
     };
-    let export = sim_export(inp, &prep, shard.is_some())?;
+    // every run of the call, for the run key: its shards' and its export's;
+    // the options decide every run's row, as the seed, grid and pairs do
+    let names: Vec<String> = order
+        .iter()
+        .map(|&k| format!("{}:{}", prep.pairs[k].ligand, prep.pairs[k].receptor))
+        .collect();
+    let options = serde_json::to_string(&a.options())?;
+    let described = format!("{} {options} {grid:?} {names:?}", a.seed);
+    let run_key = shard::sim_run_key(&prep.tissue_key, &finish, &described);
+    let export = sim_export(inp, &prep, &run_key)?;
     let pb = Progress::new(mine.len(), "benchmark runs");
     let benchmark = Benchmark {
         prep: &prep,
@@ -1405,18 +1415,11 @@ pub(super) fn run_grid(
         }
     }
     pb.finish();
-    export.map(simulate::Export::finish).transpose()?;
+    let export = export.map(simulate::Export::finish).transpose()?;
     if let Some(s) = shard {
-        let names: Vec<String> = order
-            .iter()
-            .map(|&k| format!("{}:{}", prep.pairs[k].ligand, prep.pairs[k].receptor))
-            .collect();
-        // the options decide every run's row, as the seed, grid and pairs do
-        let options = serde_json::to_string(&a.options())?;
-        let described = format!("{} {options} {grid:?} {names:?}", a.seed);
-        return write_sim_shard(a.out, s, &prep, finish, n_runs, runs, &described);
+        return write_sim_shard(a.out, s, run_key, finish, export, n_runs, runs);
     }
-    finish_sim(a.out, &finish, runs)
+    finish_sim(a.out, &finish, runs, export.as_ref())
 }
 
 /// The runs `shard` is dealt of a simulate call, `pair_of_run` each run's
@@ -1456,25 +1459,25 @@ fn run_done(p: &Pair, what: &str, seconds: f64) {
     );
 }
 
-/// `--shard` of a simulate call: its `runs` of the call's `n_runs` and how
-/// the call finishes, to [`shard::sim_path`]; no table. `described` names
-/// every run of the call, for the run key.
+/// `--shard` of a simulate call of run key `run_key`: its `runs` of the
+/// call's `n_runs`, how the call finishes and `--export`'s record, to
+/// [`shard::sim_path`]; no table.
 fn write_sim_shard(
     out: &str,
     s: shard::Shard,
-    prep: &Prepared,
+    run_key: String,
     finish: shard::SimFinish,
+    export: Option<simulate::ExportRecord>,
     n_runs: usize,
     runs: Vec<shard::SimRun>,
-    described: &str,
 ) -> anyhow::Result<()> {
-    let run_key = shard::sim_run_key(&prep.tissue_key, &finish, described);
     let n = runs.len();
     let file = shard::Contents::Simulate(Box::new(shard::SimShardFile {
         header: shard::Header::new(s, run_key),
         n_runs,
         finish,
         runs,
+        export,
     }));
     let path = shard::sim_path(out, s);
     shard::write(&path, &file)?;
@@ -1490,7 +1493,12 @@ fn write_sim_shard(
 /// without `--shard` finishes.
 fn merge_sim(files: Vec<shard::Contents>, out: &str) -> anyhow::Result<()> {
     let count = files.len();
-    let (run_key, mut finish, runs) = shard::merge_sim(files)?;
+    let shard::SimMerged {
+        run_key,
+        mut finish,
+        runs,
+        export,
+    } = shard::merge_sim(files)?;
     if let shard::SimFinish::Grid {
         manifest,
         from_run: false,
@@ -1500,7 +1508,7 @@ fn merge_sim(files: Vec<shard::Contents>, out: &str) -> anyhow::Result<()> {
         *manifest = own_manifest(manifest, out)?;
     }
     info!(target: LOG_TARGET, "Merging {count} shards: {} runs", runs.len());
-    finish_sim(out, &finish, runs)?;
+    finish_sim(out, &finish, runs, export.as_ref())?;
     let text = serde_json::to_string_pretty(&serde_json::json!({
         "run_key": run_key,
         "shards": count,
@@ -1511,11 +1519,12 @@ fn merge_sim(files: Vec<shard::Contents>, out: &str) -> anyhow::Result<()> {
 
 /// A simulate call's end once every run is in (`runs`, in order): the
 /// grid's table, reference-data sidecar and record, or `--one`'s scored
-/// table and sidecar ([`single::finish_one`]).
+/// table and sidecar ([`single::finish_one`]); then `--export`'s record.
 fn finish_sim(
     out: &str,
     finish: &shard::SimFinish,
     runs: Vec<shard::SimRun>,
+    export: Option<&simulate::ExportRecord>,
 ) -> anyhow::Result<()> {
     match finish {
         shard::SimFinish::One {
@@ -1562,5 +1571,7 @@ fn finish_sim(
             ));
             Ok(())
         }
-    }
+    }?;
+    export.map(simulate::ExportRecord::write).transpose()?;
+    Ok(())
 }

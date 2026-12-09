@@ -825,6 +825,15 @@ pub fn fit_lra_simulate(args: &LraSimulateArgs) -> anyhow::Result<()> {
             clear_single_outputs(&out)?;
         }
     }
+    // A shard clears its own earlier shard file, at its final name, so a
+    // shard file is always of its latest attempt finished: else the merge
+    // would record as complete an `--export` this attempt is rewriting.
+    if let Some(s) = args.shard {
+        let at_final = crate::util::staging::final_str(&out);
+        crate::util::staging::remove_file_if_present(
+            crate::lr_activity::ligand_effect::shard::sim_path(&at_final, s),
+        )?;
+    }
     let contacts = load_contacts(&input)?;
     // planted through link communities, they must be read; planted in cell
     // types, each run is also read on them when the run has them, as

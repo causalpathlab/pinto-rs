@@ -825,16 +825,19 @@ pub struct LraSimulateArgs {
         long_help = "Write what each run's field methods read, on each stratum it is read on,\n\
                      and pinto's results to DIR, so CellPhoneDB, SpatialDM and NICHES\n\
                      themselves can be run on the same inputs: cells.tsv (each cell's\n\
-                     section, coordinates, cell type and size factor), settings.json, and\n\
+                     section, coordinates, cell type and size factor), settings.json (the\n\
+                     call's run key and the field methods' settings), and\n\
                      per run run-<seed>/ with run.json, expression.tsv (each ligand and\n\
                      receptor subunit as log1p(x / sf), and the response the response\n\
                      form reads), members.tsv (each stratum's receivers and senders) and\n\
                      strata.tsv (pinto's result of each method per stratum in each form\n\
                      read, under the table's column names, with the response's floor and\n\
-                     detection threshold on the stratum), then export.json\n\
-                     naming the call. DIR must be empty, or shared only by the call's\n\
-                     shards. For small scenarios: every run writes its expression over\n\
-                     every cell."
+                     detection threshold on the stratum), then, once every run is in (by\n\
+                     pinto lra merge for a sharded call), export.json naming the call.\n\
+                     DIR must be empty or hold an export of the same tissue, options,\n\
+                     scenarios and pairs (the call's shards', or an earlier attempt's,\n\
+                     which is written over). For small scenarios: every run writes its\n\
+                     expression over every cell."
     )]
     pub export: Option<Box<str>>,
 }

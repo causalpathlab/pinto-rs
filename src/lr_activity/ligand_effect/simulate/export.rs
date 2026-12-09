@@ -6,7 +6,9 @@
 //!
 //! - `cells.tsv`: each row of the tissue (`row`, from 0) with its cell
 //!   name, section, coordinates, cell type code and name, and size factor;
-//! - `settings.json`: the field methods' version and settings;
+//! - `settings.json`: the call's run key (what decides its runs: the
+//!   tissue, options, scenarios and pairs) and the field methods' version
+//!   and settings;
 //! - `run-<seed>/run.json`: the run's ligand, receptor, scenario, seed,
 //!   the seed of its CellPhoneDB shuffles and its SpatialDM kernel;
 //! - `run-<seed>/expression.tsv`: per row, each ligand and receptor subunit
@@ -27,11 +29,14 @@
 //!   the stratum's cells, taken off for CellPhoneDB, SpatialDM and
 //!   co-expression) and `response_detected_above` (the shifted response's
 //!   median over the stratum's receivers, above which it is detected);
-//! - `export.json`, written last: the call ([`call_record`]).
+//! - `export.json`, written last, once every run is in (by the merge of a
+//!   sharded call): the call ([`call_record`]).
 //!
 //! Numbers are written in Rust's shortest form that reads back exactly; a
 //! name holding a tab, quote or line break is quoted. A call writes into an
-//! empty folder, or one its other shards write into.
+//! empty folder, or one a call of the same run key (its other shards, or an
+//! earlier attempt) wrote into: it writes the same runs, each replacing its
+//! folder as it begins.
 
 use super::scenario::Scenario;
 use crate::lr_activity::ligand_effect::field_methods::{
@@ -67,35 +72,43 @@ pub(super) struct ExportRun<'a> {
 }
 
 impl Export {
-    /// A new export in `dir` (made if missing) of the runs of the call
-    /// `call` (recorded last, by [`Export::finish`]) on `tissue`, its cells
-    /// named `cell_names` (by data column), its field methods' settings
-    /// written. `dir` must hold no other export unless the call is
-    /// `sharded`, its shards writing into the one folder.
+    /// A new export in `dir` (made if missing) of the runs of the call of
+    /// run key `run_key`, recorded last (by [`ExportRecord::write`]) as
+    /// `call`, on `tissue`, its cells named `cell_names` (by data column),
+    /// its field methods' settings and the run key written. `dir` must hold
+    /// no export of another run key; one of the same (its other shards', or
+    /// an earlier attempt's) is written into, its record taken away until
+    /// this call ends.
     pub fn create(
         dir: &str,
         tissue: &Tissue,
         cell_names: &[Box<str>],
-        call: serde_json::Value,
-        sharded: bool,
+        (run_key, call): (&str, serde_json::Value),
     ) -> anyhow::Result<Self> {
-        let dir = PathBuf::from(dir);
+        // absolute, so a merge run elsewhere writes the record here
+        let dir = crate::util::paths::absolute(Path::new(dir));
         let at = || format!("--export {}", dir.display());
         std::fs::create_dir_all(&dir).with_context(at)?;
-        if !sharded {
-            let used = std::fs::read_dir(&dir).with_context(at)?.any(|e| {
-                e.is_ok_and(|e| {
-                    let name = e.file_name();
-                    let name = name.to_string_lossy();
-                    name.starts_with("run-") || name == EXPORT_RECORD
-                })
-            });
-            anyhow::ensure!(
-                !used,
-                "{}: holds an export already; give an empty folder",
-                at()
-            );
-        }
+        let used = std::fs::read_dir(&dir).with_context(at)?.any(|e| {
+            e.is_ok_and(|e| {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("run-") || name == EXPORT_RECORD
+            })
+        });
+        let recorded =
+            crate::util::lupin_rounds::read_json(&dir.join(SETTINGS)).map(|s| s["run_key"].clone());
+        anyhow::ensure!(
+            !used || recorded.as_ref().and_then(|k| k.as_str()) == Some(run_key),
+            "{}: holds another call's export{}; give an empty folder",
+            at(),
+            match recorded {
+                Some(serde_json::Value::Null) =>
+                    " (or one from before exports recorded their call)",
+                _ => "",
+            }
+        );
+        crate::util::staging::remove_file_if_present(dir.join(EXPORT_RECORD)).with_context(at)?;
         let mut cells = String::new();
         push_row(
             &mut cells,
@@ -133,9 +146,11 @@ impl Export {
             ];
             push_row(&mut cells, row.into_iter());
         }
-        std::fs::write(dir.join("cells.tsv"), cells)?;
+        // every shard writes these alike, whole or not at all
+        write_atomic(&dir.join("cells.tsv"), cells.as_bytes())?;
         let setup = &tissue.field_methods;
         let settings = serde_json::json!({
+            "run_key": run_key,
             "field_methods_version": FIELD_METHODS_VERSION,
             "field_methods_read": setup.read.names(),
             "cellphonedb": {
@@ -151,9 +166,9 @@ impl Export {
             },
             "niches": { "k": niches::K },
         });
-        std::fs::write(
-            dir.join("settings.json"),
-            serde_json::to_string_pretty(&settings)?,
+        write_atomic(
+            &dir.join(SETTINGS),
+            serde_json::to_string_pretty(&settings)?.as_bytes(),
         )?;
         Ok(Self {
             dir,
@@ -191,7 +206,7 @@ impl Export {
         let dir = self.dir.join(format!("run-{:016x}", run.seed));
         let first = (self.begun.lock().unwrap_or_else(|e| e.into_inner())).insert(run.seed);
         if first {
-            // a shard's run an earlier call of the shards left is this one's
+            // a run an earlier attempt of this call left is this one's
             if dir.exists() {
                 std::fs::remove_dir_all(&dir)?;
             }
@@ -259,29 +274,52 @@ impl Export {
         append(&dir.join("strata.tsv"), &text)
     }
 
-    /// The export, its call recorded last, or the first error any run met
+    /// The export's record, to write once every run of the call is in
+    /// (by the merge of a sharded call), or the first error any run met
     /// writing it.
-    pub fn finish(self) -> anyhow::Result<()> {
+    pub fn finish(self) -> anyhow::Result<ExportRecord> {
         if let Some(e) = self.failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
             return Err(e);
         }
+        Ok(ExportRecord {
+            dir: self.dir,
+            call: self.call,
+        })
+    }
+}
+
+/// An export's folder and the call it records, last: a shard carries it to
+/// the merge.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ExportRecord {
+    pub dir: PathBuf,
+    pub call: serde_json::Value,
+}
+
+impl ExportRecord {
+    /// `export.json`, marking the export complete.
+    pub fn write(&self) -> anyhow::Result<()> {
         let text = serde_json::to_string_pretty(&self.call)?;
-        write_atomic(&self.dir.join(EXPORT_RECORD), text.as_bytes())?;
-        Ok(())
+        write_atomic(&self.dir.join(EXPORT_RECORD), text.as_bytes())
     }
 }
 
 /// The record of the call with output prefix `out` and seed `seed`, which
 /// its export ends with and a finished call's is compared with.
 pub fn call_record(out: &str, seed: u64) -> serde_json::Value {
+    // the output's final name, which a staged `out` stands for
+    let out = crate::util::staging::final_str(out);
     serde_json::json!({
-        "out": crate::util::paths::shown_path(Path::new(out)),
+        "out": crate::util::paths::shown_path(Path::new(&out)),
         "seed": seed,
     })
 }
 
 /// The file an export's call is recorded in, written last.
 pub const EXPORT_RECORD: &str = "export.json";
+
+/// The export's settings, the call among them.
+const SETTINGS: &str = "settings.json";
 
 /// A run's `run.json` and `expression.tsv`.
 fn write_run(dir: &Path, run: &ExportRun<'_>, inputs: &StratumInputs<'_>) -> anyhow::Result<()> {

@@ -1437,10 +1437,67 @@ fn the_export_holds_what_the_field_methods_read() {
     // calls' runs mix in it
     let record: serde_json::Value = json(&export.join("export.json"));
     assert_eq!(record["seed"], 42);
-    let again = one_pair_grid();
-    let e = with_test_root(&f.reference, || run_grid(&inputs, again, None)).unwrap_err();
-    assert!(
-        format!("{e:#}").contains("holds an export already"),
-        "{e:#}"
-    );
+    // another grid, another call (another run key)
+    let other = GridOpts {
+        heterogeneous: true,
+        ..one_pair_grid()
+    };
+    let e = with_test_root(&f.reference, || run_grid(&inputs, other, None)).unwrap_err();
+    assert!(format!("{e:#}").contains("another call's export"), "{e:#}");
+    // the same call again, over its finished export or one cut off before
+    // its record, writes it again
+    let runs_of = || {
+        let mut runs: Vec<_> = std::fs::read_dir(&export)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("run-"))
+            .collect();
+        runs.sort();
+        runs
+    };
+    let before = runs_of();
+    for cut_off in [false, true] {
+        if cut_off {
+            std::fs::remove_file(export.join("export.json")).unwrap();
+        }
+        with_test_root(&f.reference, || run_grid(&inputs, one_pair_grid(), None)).unwrap();
+        assert_eq!(
+            json(&export.join("export.json")),
+            record,
+            "cut off {cut_off}"
+        );
+        assert_eq!(runs_of(), before, "cut off {cut_off}");
+    }
+}
+
+/// A sharded call's shards write into one export folder and none records
+/// the call: the merge does, once every shard is in.
+#[test]
+fn a_sharded_export_is_recorded_by_the_merge() {
+    use crate::lr_activity::ligand_effect::pipeline::merge;
+    use crate::lr_activity::ligand_effect::shard::{sim_path, Shard};
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let m = manifest(dir.path());
+    let out = dir.path().join("sim").to_string_lossy().into_owned();
+    let export = dir.path().join("export");
+    let export_dir = export.to_string_lossy().into_owned();
+    let mut inputs = f.inputs(&out, &m, 42);
+    inputs.settings.simulate_export = Some(&export_dir);
+    let count = 2;
+    let files: Vec<String> = (0..count)
+        .map(|index| {
+            let s = Shard { index, count };
+            with_test_root(&f.reference, || run_grid(&inputs, one_pair_grid(), Some(s))).unwrap();
+            assert!(
+                !export.join("export.json").exists(),
+                "shard {index} records no call"
+            );
+            sim_path(&out, s)
+        })
+        .collect();
+    let merged = dir.path().join("merged").to_string_lossy().into_owned();
+    merge(&files, &merged).unwrap();
+    let record: serde_json::Value = json(&export.join("export.json"));
+    assert_eq!(record["seed"], 42);
 }

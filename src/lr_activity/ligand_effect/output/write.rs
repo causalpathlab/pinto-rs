@@ -156,8 +156,9 @@ pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>, read:
 /// one long-form melt reads them all; a method without a sampling SE has
 /// its `_se` and `_df` NaN by definition, on every line, not a failure to
 /// compute them. Each reads the line's stratum's cells (its receivers and
-/// their senders) as its whole input, and the ligand and receptor alone,
-/// never the response.
+/// their senders) as its whole input: in the published form the ligand and
+/// receptor alone, never the response; in the response form (the `_resp`
+/// columns) the ligand and the response in the receptor's place.
 /// - `cellphonedb_score`, `cellphonedb_p`: CellPhoneDB's mean
 ///   `(m_L(A) + m_R(B)) / 2` and its permutation p (1000 shuffles of the
 ///   cell-type labels; no +1, so it can be 0), detection over 10% in each

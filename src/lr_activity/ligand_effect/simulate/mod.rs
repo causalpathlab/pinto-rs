@@ -108,7 +108,7 @@ mod scenario;
 pub use calibrate::*;
 pub use communities::*;
 pub use draw::*;
-pub use export::Export;
+pub use export::{Export, ExportRecord};
 pub use fields::*;
 pub use row::*;
 pub use scenario::*;

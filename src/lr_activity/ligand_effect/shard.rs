@@ -230,6 +230,9 @@ pub struct SimShardFile {
     pub n_runs: usize,
     pub finish: SimFinish,
     pub runs: Vec<SimRun>,
+    /// `--export`'s record, written by the merge once every shard is in.
+    #[serde(default)]
+    pub export: Option<crate::lr_activity::ligand_effect::simulate::ExportRecord>,
 }
 
 /// How a simulate call ends once every run is in.
@@ -483,7 +486,7 @@ pub fn merge_lra(files: Vec<Contents>) -> anyhow::Result<Merged> {
 
 /// [`read_set`]'s files as one `pinto lra simulate` call: its run key, how
 /// it finishes, and every run in order.
-pub fn merge_sim(files: Vec<Contents>) -> anyhow::Result<(String, SimFinish, Vec<SimRun>)> {
+pub fn merge_sim(files: Vec<Contents>) -> anyhow::Result<SimMerged> {
     let files: Vec<SimShardFile> = files
         .into_iter()
         .map(|f| match f {
@@ -493,6 +496,11 @@ pub fn merge_sim(files: Vec<Contents>) -> anyhow::Result<(String, SimFinish, Vec
         .collect::<anyhow::Result<_>>()?;
     let run_key = files[0].header.run_key.clone();
     let (n_runs, finish) = (files[0].n_runs, files[0].finish.clone());
+    let export = files[0].export.clone();
+    anyhow::ensure!(
+        files.iter().all(|f| f.export == export),
+        "the shards exported to other folders or as other calls (--export)"
+    );
     let mut runs: Vec<SimRun> = files.into_iter().flat_map(|f| f.runs).collect();
     runs.sort_by_key(|r| r.index);
     anyhow::ensure!(
@@ -500,7 +508,22 @@ pub fn merge_sim(files: Vec<Contents>) -> anyhow::Result<(String, SimFinish, Vec
         "the shards hold {} of the call's {n_runs} runs, not each once",
         runs.len()
     );
-    Ok((run_key, finish, runs))
+    Ok(SimMerged {
+        run_key,
+        finish,
+        runs,
+        export,
+    })
+}
+
+/// Simulate shards put together.
+pub struct SimMerged {
+    pub run_key: String,
+    pub finish: SimFinish,
+    /// Every run of the call, in order.
+    pub runs: Vec<SimRun>,
+    /// `--export`'s record, the merge's to write.
+    pub export: Option<crate::lr_activity::ligand_effect::simulate::ExportRecord>,
 }
 
 #[cfg(test)]

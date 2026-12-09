@@ -238,57 +238,6 @@ pub fn run_simulate_one(
         }
         None => (0..labelled.len()).collect(),
     };
-    let export = super::sim_export(inp, &prep, shard.is_some())?;
-    let pb = Progress::new(mine.len(), "benchmark runs");
-    // Each run holds about a pair's worth of vectors, and its pair's counts.
-    // and the receivers' copula factors under reference data
-    let factors = reference_data.as_ref().map_or(0, |r| r.copula_rank());
-    let per_run = pair_memory(50 + 2 + factors, tissue);
-    let workers = pair_workers(per_run, tissue, prep.memory_budget);
-    let runs: Vec<anyhow::Result<shard::SimRun>> = run_bounded(&mine, workers, |&j| {
-        let l = &labelled[j];
-        let p = &prep.pairs[l.pair];
-        let pair = PairSim::new(&prep, eopts, p, reference_data.as_ref());
-        let base = pair.base(p, gene);
-        let shared = SimShared {
-            producers: simulate::calibrate_producers(tissue, base.ligand_counts),
-            gene_fields: &[],
-            field: Some(&field),
-            reference_data: reference_data.as_ref(),
-            communities: communities.as_ref(),
-            cell_types: cell_types.as_ref(),
-            effect_sign_mix: a.effect_sign_mix,
-            export: export.as_ref(),
-        };
-        let s = if l.planted {
-            scen
-        } else {
-            Scenario {
-                effect_pve: 0.0,
-                noise_effect_pve: Some(scen.effect_pve),
-                ..scen
-            }
-        };
-        let r = simulate::simulate(tissue, &base, &shared, &s, eopts, l.seed)
-            .with_context(|| format!("{}-{}", p.ligand, p.receptor))
-            .map(|row| {
-                let label = if l.planted { "planted" } else { "null" };
-                super::run_done(p, label, row.seconds);
-                shard::SimRun {
-                    index: j,
-                    row: Some(row),
-                    rank: l.rank,
-                    planted: l.planted,
-                    seed: l.seed,
-                }
-            });
-        pb.inc();
-        vec![r]
-    });
-    pb.finish();
-    let runs = runs.into_iter().collect::<anyhow::Result<Vec<_>>>()?;
-    export.map(simulate::Export::finish).transpose()?;
-
     let reference = prep
         .reference_record
         .as_deref()
@@ -340,18 +289,71 @@ pub fn run_simulate_one(
         record: serde_json::to_string(&record)?,
         cell_types: simulate::SimCellTypes::names(cell_types.as_ref()),
     };
+    // every run of the call, for the run key: its shards' and its export's
+    let described: Vec<String> = labelled
+        .iter()
+        .map(|l| {
+            let p = &prep.pairs[l.pair];
+            format!("{}:{}:{}:{}", p.ligand, p.receptor, l.planted, l.seed)
+        })
+        .collect();
+    let described = format!("{scen:?} {described:?}");
+    let run_key = shard::sim_run_key(&prep.tissue_key, &finish, &described);
+    let export = super::sim_export(inp, &prep, &run_key)?;
+    let pb = Progress::new(mine.len(), "benchmark runs");
+    // Each run holds about a pair's worth of vectors, and its pair's counts.
+    // and the receivers' copula factors under reference data
+    let factors = reference_data.as_ref().map_or(0, |r| r.copula_rank());
+    let per_run = pair_memory(50 + 2 + factors, tissue);
+    let workers = pair_workers(per_run, tissue, prep.memory_budget);
+    let runs: Vec<anyhow::Result<shard::SimRun>> = run_bounded(&mine, workers, |&j| {
+        let l = &labelled[j];
+        let p = &prep.pairs[l.pair];
+        let pair = PairSim::new(&prep, eopts, p, reference_data.as_ref());
+        let base = pair.base(p, gene);
+        let shared = SimShared {
+            producers: simulate::calibrate_producers(tissue, base.ligand_counts),
+            gene_fields: &[],
+            field: Some(&field),
+            reference_data: reference_data.as_ref(),
+            communities: communities.as_ref(),
+            cell_types: cell_types.as_ref(),
+            effect_sign_mix: a.effect_sign_mix,
+            export: export.as_ref(),
+        };
+        let s = if l.planted {
+            scen
+        } else {
+            Scenario {
+                effect_pve: 0.0,
+                noise_effect_pve: Some(scen.effect_pve),
+                ..scen
+            }
+        };
+        let r = simulate::simulate(tissue, &base, &shared, &s, eopts, l.seed)
+            .with_context(|| format!("{}-{}", p.ligand, p.receptor))
+            .map(|row| {
+                let label = if l.planted { "planted" } else { "null" };
+                super::run_done(p, label, row.seconds);
+                shard::SimRun {
+                    index: j,
+                    row: Some(row),
+                    rank: l.rank,
+                    planted: l.planted,
+                    seed: l.seed,
+                }
+            });
+        pb.inc();
+        vec![r]
+    });
+    pb.finish();
+    let runs = runs.into_iter().collect::<anyhow::Result<Vec<_>>>()?;
+    let export = export.map(simulate::Export::finish).transpose()?;
+
     if let Some(s) = shard {
-        let described: Vec<String> = labelled
-            .iter()
-            .map(|l| {
-                let p = &prep.pairs[l.pair];
-                format!("{}:{}:{}:{}", p.ligand, p.receptor, l.planted, l.seed)
-            })
-            .collect();
-        let described = format!("{scen:?} {described:?}");
-        return super::write_sim_shard(a.out, s, &prep, finish, labelled.len(), runs, &described);
+        return super::write_sim_shard(a.out, s, run_key, finish, export, labelled.len(), runs);
     }
-    super::finish_sim(a.out, &finish, runs)
+    super::finish_sim(a.out, &finish, runs, export.as_ref())
 }
 
 /// A single-scenario call's end, every run in (`runs`, in order): the
