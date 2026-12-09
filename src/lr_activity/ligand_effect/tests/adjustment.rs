@@ -153,6 +153,8 @@ fn pooled_effects(w: &World) -> Vec<EffectRow> {
             receptor: "R",
             ligand_counts: &w.ligand,
             receptor_counts: &w.receptor,
+            subunits: Default::default(),
+            shuffle_seed: 7,
             targets: &targets,
             reweighted: None,
             n_removed: 0,

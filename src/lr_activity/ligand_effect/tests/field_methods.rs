@@ -6,8 +6,8 @@
 use super::simulate::{base, fixture, opts, Fixture};
 use super::{lattice, rows_of, run_sim, type_names};
 use crate::lr_activity::ligand_effect::field_methods::{
-    cells_of, field_method_results, tile_clustered_log_odds, type_pair_z, within_section_z,
-    FieldMethodResults, Moments, PairExpression, Stratum, TypeLabels,
+    cells_of, field_method_results, spatialdm::Kernel, tile_clustered_log_odds, FieldMethodResults,
+    PairExpression, PairMethodInputs, Stratum, SubunitCounts, TypeLabels,
 };
 use crate::lr_activity::ligand_effect::simulate::{ConfounderKind, Scenario, SimBase};
 use crate::lr_activity::ligand_effect::tissue::{Tissue, TissueInputs, TissueOpts};
@@ -77,6 +77,16 @@ fn planted(t: &Tissue) -> (Vec<f64>, Vec<f64>) {
     (draw(0), draw(2))
 }
 
+/// What a pair brings: the tissue's cell types, a fixed seed, the secreted
+/// kernel.
+fn inputs(t: &Tissue) -> PairMethodInputs<'_> {
+    PairMethodInputs {
+        labels: TypeLabels::of(t),
+        seed: 7,
+        kernel: Kernel::Secreted,
+    }
+}
+
 /// Every field method on the whole tissue, or on its cell-type stratum
 /// `sender_receiver_type_pair` (every cell a receiver, the tissue's contacts).
 fn results_on(
@@ -90,147 +100,53 @@ fn results_on(
         receiver_rows: &rows_of(&receivers),
         sender_receiver_type_pair,
     };
-    let expression = PairExpression::new(t, l, r);
-    field_method_results(t, &stratum, &expression, &TypeLabels::of(t))
+    let expression = PairExpression::new(t, (l, r), SubunitCounts::default());
+    field_method_results(t, &stratum, &expression, &inputs(t))
 }
 
-/// The whole tissue tests every named sender type × receiver type pair (the
-/// unassigned cells never), and its p is the smallest pair's,
-/// Bonferroni-corrected over the nine: exactly nine times the p of the
-/// planted CT1 → CT3 stratum, which tests that pair alone. Another pair's
-/// stratum is far from significant; a receiver-type stratum tests every
-/// sender type into its receiver type.
+/// CellPhoneDB on the whole tissue reads every ordered cluster pair of the
+/// four labels (`unassigned` a cluster as in CellPhoneDB), and its one
+/// number is the pair of smallest p, the larger mean among equal p: here
+/// `unassigned` → `unassigned`, whose cells carry both genes. A sender type
+/// → receiver type stratum reads its own pair alone, its mean CellPhoneDB's
+/// `(m_L(A) + m_R(B)) / 2`; a receiver type's stratum every sender into it.
 #[test]
-fn the_cell_type_test_reads_its_stratum_type_pairs() {
+fn cellphonedb_reads_its_stratum_s_cluster_pairs() {
     let t = tissue(true);
     let (l, r) = planted(&t);
-    let whole = results_on(&t, (&l, &r), None);
-    assert_eq!(whole.cellphonedb_type_pairs_tested, 9);
-    let planted_pair = results_on(&t, (&l, &r), Some((Some(0), 2)));
-    assert_eq!(planted_pair.cellphonedb_type_pairs_tested, 1);
-    let (p_whole, p_pair) = (
-        whole.cellphonedb_celltype_test.p_value,
-        planted_pair.cellphonedb_celltype_test.p_value,
-    );
-    assert!(p_pair < 1e-6, "{p_pair}");
-    assert!((p_whole - (9.0 * p_pair).min(1.0)).abs() <= 1e-12 * p_whole.max(1e-300));
-    // the score of a single tested pair is its own mean product
     let sf = &t.size_factor;
     let mean_of = |x: &[f64], ty: u32| {
         let rows: Vec<usize> = (0..t.n()).filter(|&i| type_code(t.cell[i]) == ty).collect();
         rows.iter().map(|&i| (x[i] / sf[i]).ln_1p()).sum::<f64>() / rows.len() as f64
     };
-    let want = mean_of(&l, 0) * mean_of(&r, 2);
+    let whole = results_on(&t, (&l, &r), None);
+    assert_eq!(whole.cellphonedb_type_pairs_tested, 16);
+    assert_eq!(whole.cellphonedb_celltype_test.p_value, 0.0);
+    let both = (mean_of(&l, 3) + mean_of(&r, 3)) / 2.0;
+    assert!((whole.cellphonedb_celltype_test.statistic - both).abs() < 1e-12);
+    let planted_pair = results_on(&t, (&l, &r), Some((Some(0), 2)));
+    assert_eq!(planted_pair.cellphonedb_type_pairs_tested, 1);
+    assert_eq!(planted_pair.cellphonedb_celltype_test.p_value, 0.0);
+    let want = (mean_of(&l, 0) + mean_of(&r, 2)) / 2.0;
     let got = planted_pair.cellphonedb_celltype_test.statistic;
     assert!((got - want).abs() < 1e-12, "{got} {want}");
-    assert_eq!(whole.cellphonedb_celltype_test.statistic, got);
     let other = results_on(&t, (&l, &r), Some((Some(1), 0)));
     assert!(other.cellphonedb_celltype_test.p_value > 0.5);
     let into_ct3 = results_on(&t, (&l, &r), Some((None, 2)));
-    assert_eq!(into_ct3.cellphonedb_type_pairs_tested, 3);
-    assert!(
-        (into_ct3.cellphonedb_celltype_test.p_value - (3.0 * p_pair).min(1.0)).abs()
-            <= 1e-12 * p_pair.max(1e-300)
-    );
+    assert_eq!(into_ct3.cellphonedb_type_pairs_tested, 4);
 }
 
-/// Given cell types, the test groups cells by them; without, by the
-/// identity bins' leading bits.
+/// CellPhoneDB needs its clusters given: without cell types its columns
+/// are empty, never filled from another grouping.
 #[test]
-fn real_cell_types_are_used_when_given() {
+fn cellphonedb_needs_cell_types() {
     let (typed, bare) = (tissue(true), tissue(false));
-    let labels = TypeLabels::of(&typed);
-    assert_eq!(labels.names, type_names());
-    assert_eq!(labels.testable, [true, true, true, false]);
-    let bins = TypeLabels::of(&bare);
-    assert_eq!(&*bins.names[0], "bin0");
-    assert!(bins.testable.iter().all(|&b| b));
-}
-
-/// Every way of labelling `n` cells with `a` of type A, the rest B.
-fn labellings(n: usize, a: usize) -> Vec<Vec<bool>> {
-    (0u32..1 << n)
-        .filter(|m| m.count_ones() as usize == a)
-        .map(|m| (0..n).map(|i| m >> i & 1 == 1).collect())
-        .collect()
-}
-
-/// The cell-type test's null against every relabelling of seven cells
-/// (three of type A, four of B) enumerated: the score's mean is exact, for
-/// two types and for one (`same`); and where the receptor is constant the
-/// score is linear in one sample mean, whose without-replacement variance
-/// `σ² / a · (n − a) / (n − 1)` is then exact too.
-#[test]
-fn the_cell_type_null_matches_every_relabelling() {
-    let xl = [0.0, 2.0, 5.0, 1.0, 3.0, 0.0, 4.0];
-    let xr = [1.5, 0.5, 2.0, 0.0, 1.0, 3.0, 0.2];
-    let cells: Vec<usize> = (0..7).collect();
-    let mean_in = |x: &[f64], is: &[bool], want: bool| {
-        let v: Vec<f64> = (0..7).filter(|&i| is[i] == want).map(|i| x[i]).collect();
-        v.iter().sum::<f64>() / v.len() as f64
-    };
-    let moments_of = |xl: &[f64], xr: &[f64], same: bool| {
-        let scores: Vec<f64> = labellings(7, 3)
-            .iter()
-            .map(|is_a| mean_in(xl, is_a, true) * mean_in(xr, is_a, same))
-            .collect();
-        let mean = scores.iter().sum::<f64>() / scores.len() as f64;
-        let var = scores.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / scores.len() as f64;
-        (mean, var)
-    };
-    for same in [false, true] {
-        let b = if same { 3.0 } else { 4.0 };
-        let (mean, _) = moments_of(&xl, &xr, same);
-        let z = type_pair_z(&Moments::over(&cells, &xl, &xr), (3.0, b), same, mean);
-        assert!(z.abs() < 1e-12, "same {same}: z {z} at the exact mean");
-    }
-    let flat = [1.0; 7];
-    let (mean, var) = moments_of(&xl, &flat, false);
-    let m = Moments::over(&cells, &xl, &flat);
-    let z = type_pair_z(&m, (3.0, 4.0), false, mean + var.sqrt());
-    assert!((z - 1.0).abs() < 1e-12, "{z}");
-}
-
-/// Every ordering of `v`, by Heap's algorithm.
-fn orderings(v: &[f64]) -> Vec<Vec<f64>> {
-    fn heap(k: usize, a: &mut Vec<f64>, out: &mut Vec<Vec<f64>>) {
-        if k <= 1 {
-            out.push(a.clone());
-            return;
-        }
-        for i in 0..k {
-            heap(k - 1, a, out);
-            a.swap(if k.is_multiple_of(2) { i } else { 0 }, k - 1);
-        }
-    }
-    let mut out = Vec::new();
-    heap(v.len(), &mut v.to_vec(), &mut out);
-    out
-}
-
-/// Moran's I's and the contact score's z: the closed-form mean and variance
-/// of `x · v` under permutations of `x` within sections are those of every
-/// such permutation enumerated.
-#[test]
-fn the_within_section_z_matches_every_permutation() {
-    let x = [0.0, 2.0, 5.0, 1.0, 3.0, 0.0, 4.0];
-    let v = [1.5, -0.5, 2.0, 0.0, 1.0, 3.0, -1.0];
-    let rows = vec![vec![0, 1, 2, 3], vec![4, 5, 6]];
-    let dot = |x: &[f64]| x.iter().zip(&v).map(|(a, b)| a * b).sum::<f64>();
-    let (a, b) = (orderings(&x[..4]), orderings(&x[4..]));
-    let t: Vec<f64> = a
-        .iter()
-        .flat_map(|p| b.iter().map(move |q| [&p[..], &q[..]].concat()))
-        .map(|x| dot(&x))
-        .collect();
-    let mean = t.iter().sum::<f64>() / t.len() as f64;
-    let var = t.iter().map(|y| (y - mean).powi(2)).sum::<f64>() / t.len() as f64;
-    let obs = dot(&x);
-    let want = (obs - mean) / var.sqrt();
-    let got = within_section_z(&x, &v, &rows, obs);
-    assert!((got - want).abs() < 1e-9, "{got} {want}");
-    // nothing moves: no z
-    assert!(within_section_z(&[1.0; 7], &v, &rows, 7.0).is_nan());
+    assert!(TypeLabels::of(&typed).is_some());
+    assert!(TypeLabels::of(&bare).is_none());
+    let (l, r) = planted(&typed);
+    let none = results_on(&bare, (&l, &r), None);
+    assert!(none.cellphonedb_celltype_test.p_value.is_nan());
+    assert_eq!(none.cellphonedb_type_pairs_tested, 0);
 }
 
 /// The co-expression log odds' tile-clustered SE: with every instance a
@@ -316,14 +232,15 @@ fn a_planted_effect_leaves_the_field_methods_unchanged() {
     );
     // bit for bit: a method without an SE carries NaN there
     assert_eq!(format!("{a:?}"), format!("{z:?}"));
-    assert!(a.niches_contact_score.p_value.is_finite());
+    assert!(a.spatialdm_bivariate_moran.p_value.is_finite());
+    assert!(a.niches_contact_score.statistic.is_finite());
     assert!(a.coexpression_log_odds.standard_error > 0.0);
 }
 
 /// A stratum's cells are its receivers and the senders in contact with
 /// them: one receiver on the grid brings its four neighbours, the whole
-/// tissue every cell. A stratum whose cells are all one type has a null that
-/// cannot move: its one testable pair gets p = 1.
+/// tissue every cell. A stratum whose cells are all one type has shuffles
+/// that cannot move: none exceeds the real mean, so CellPhoneDB's p is 0.
 #[test]
 fn a_strata_cells_are_its_receivers_and_their_senders() {
     let t = tissue(true);
@@ -362,8 +279,245 @@ fn a_strata_cells_are_its_receivers_and_their_senders() {
         sender_receiver_type_pair: Some((Some(0), 0)),
         ..stratum
     };
-    let expression = PairExpression::new(&t, &l, &r);
-    let got = field_method_results(&t, &one_type, &expression, &TypeLabels::of(&t));
+    let expression = PairExpression::new(&t, (&l, &r), SubunitCounts::default());
+    let got = field_method_results(&t, &one_type, &expression, &inputs(&t));
     assert_eq!(got.cellphonedb_type_pairs_tested, 1);
-    assert_eq!(got.cellphonedb_celltype_test.p_value, 1.0);
+    // one cluster holds every cell: no shuffle exceeds the real mean
+    assert_eq!(got.cellphonedb_celltype_test.p_value, 0.0);
+}
+
+/// SpatialDM and NICHES read the stratum's cells as their whole input: the
+/// lra line's SpatialDM I and p are the global test on those cells' weights
+/// (the pair's kernel, l the median contact length, single-cell), and its
+/// NICHES score the mean over the stratum's receivers of NICHES's value on
+/// the neighbourhoods among those cells.
+#[test]
+fn spatialdm_and_niches_read_their_stratum_s_cells() {
+    use crate::lr_activity::ligand_effect::field_methods::{niches, spatialdm, CellRole};
+    let t = tissue(true);
+    // l is the median contact length: the lattice's spacing
+    let spacing = f64::from(t.coords[1].0 - t.coords[0].0).abs();
+    assert_eq!(t.field_methods.spatialdm_l, spacing);
+    assert!(t.field_methods.spatialdm_single_cell);
+    let (l, r) = planted(&t);
+    let band: Vec<bool> = (0..t.n())
+        .map(|i| (4..20).contains(&(t.cell[i] % SIDE)))
+        .collect();
+    let band_rows = rows_of(&band);
+    let stratum = Stratum {
+        exposure_contacts: &t.contacts,
+        receiver_rows: &band_rows,
+        sender_receiver_type_pair: None,
+    };
+    let roles = stratum.roles(t.n());
+    let cells = cells_of(&roles);
+    assert!(cells.len() > band_rows.len(), "the senders around the band");
+    let points: Vec<(f64, f64)> = (cells.iter())
+        .map(|&i| (f64::from(t.coords[i].0), f64::from(t.coords[i].1)))
+        .collect();
+    let group: Vec<u32> = cells.iter().map(|&i| t.section[i]).collect();
+    let expression = PairExpression::new(&t, (&l, &r), SubunitCounts::default());
+    let (ls, rs) = (expression.ligand_subunits(), expression.receptor_subunits());
+    for kernel in [Kernel::Secreted, Kernel::Contact] {
+        let got = field_method_results(
+            &t,
+            &stratum,
+            &expression,
+            &PairMethodInputs {
+                kernel,
+                ..inputs(&t)
+            },
+        );
+        let w = spatialdm::Weights::new(
+            &points,
+            &group,
+            spatialdm::WeightOpts::new(kernel, spacing, true),
+        );
+        let (i, _, p) = spatialdm::global_test(
+            &w,
+            &spatialdm::subunit_mean(&ls, &cells),
+            &spatialdm::subunit_mean(&rs, &cells),
+        )
+        .unwrap();
+        assert_eq!(got.spatialdm_bivariate_moran.statistic, i, "{kernel:?}");
+        assert_eq!(got.spatialdm_bivariate_moran.p_value, p, "{kernel:?}");
+        let n = niches::Neighbourhoods::new(&points, &group, niches::K);
+        let v = niches::neighborhood_to_cell(
+            &n,
+            &niches::subunit_product(&ls, &cells),
+            &niches::subunit_product(&rs, &cells),
+        );
+        let receivers: Vec<f64> = (cells.iter().zip(&v))
+            .filter(|(&i, _)| roles[i] == CellRole::Receiver)
+            .map(|(_, &x)| x)
+            .collect();
+        assert_eq!(receivers.len(), band_rows.len());
+        let want = receivers.iter().sum::<f64>() / receivers.len() as f64;
+        assert_eq!(got.niches_contact_score.statistic, want);
+        assert!(got.niches_contact_score.p_value.is_nan());
+    }
+    // the two kernels read different neighbours
+    let secreted = field_method_results(&t, &stratum, &expression, &inputs(&t));
+    let contact = field_method_results(
+        &t,
+        &stratum,
+        &expression,
+        &PairMethodInputs {
+            kernel: Kernel::Contact,
+            ..inputs(&t)
+        },
+    );
+    assert_ne!(
+        secreted.spatialdm_bivariate_moran.statistic,
+        contact.spatialdm_bivariate_moran.statistic
+    );
+}
+
+/// `--spatialdm-l`, `--spatialdm-spots` and `--spatialdm-categories` set
+/// SpatialDM as asked: each category picks SpatialDM's kernel for it, a
+/// pair not listed is secreted, and the record counts both. As in
+/// SpatialDM, every category but "Secreted Signaling" reads the contact
+/// kernel; a header row is skipped whatever its names.
+#[test]
+fn the_spatialdm_choices_are_set_and_recorded() {
+    use crate::lr_activity::ligand_effect::field_methods::{FieldMethodOptions, FieldMethodSetup};
+    let dir = tempfile::tempdir().unwrap();
+    let table = dir.path().join("categories.tsv");
+    std::fs::write(
+        &table,
+        "ligand\treceptor\tannotation\n\
+         GENE1\tGENE2\tCell-Cell Contact\n\
+         GENE3\tGENE4_GENE5\tECM-Receptor\n\
+         GENE6\tGENE7\tSecreted Signaling\n",
+    )
+    .unwrap();
+    let path = table.to_str().unwrap();
+    // a tissue's setup (l its median contact length) with the run's choices
+    let configured = |l: f64, opts: &FieldMethodOptions<'_>| {
+        let mut setup = FieldMethodSetup::new(l);
+        setup.configure(opts).map(|()| setup)
+    };
+    let opts = FieldMethodOptions {
+        spatialdm_l: Some(2.5),
+        spatialdm_categories: Some(path),
+        spatialdm_spots: true,
+    };
+    let setup = configured(1.0, &opts).unwrap();
+    assert_eq!(setup.spatialdm_l, 2.5);
+    assert!(!setup.spatialdm_single_cell);
+    assert_eq!(setup.kernel("GENE1", "GENE2"), Kernel::Contact);
+    assert_eq!(setup.kernel("GENE3", "GENE4_GENE5"), Kernel::Contact);
+    assert_eq!(setup.kernel("GENE6", "GENE7"), Kernel::Secreted);
+    assert_eq!(setup.kernel("GENE2", "GENE1"), Kernel::Secreted);
+    let pairs = [("GENE1", "GENE2"), ("GENE6", "GENE7"), ("GENE8", "GENE9")];
+    let record = setup.record(&opts, pairs.into_iter());
+    assert_eq!(record.version, 2);
+    assert_eq!(
+        (
+            record.spatialdm_contact_pairs,
+            record.spatialdm_unlisted_pairs
+        ),
+        (1, 1)
+    );
+    assert_eq!(record.spatialdm_l_given, Some(2.5));
+    assert!(!record.spatialdm_single_cell);
+
+    let default = configured(1.5, &FieldMethodOptions::default()).unwrap();
+    assert_eq!(default.spatialdm_l, 1.5);
+    assert!(default.spatialdm_single_cell);
+    let record = default.record(&FieldMethodOptions::default(), pairs.into_iter());
+    assert_eq!(
+        (
+            record.spatialdm_contact_pairs,
+            record.spatialdm_unlisted_pairs
+        ),
+        (0, 3)
+    );
+
+    std::fs::write(
+        &table,
+        "ligand.symbol\treceptor.symbol\tannotation\n\
+         GENE1\tGENE2\tNon-protein Signaling\n\
+         GENE6\tGENE7\tSecreted Signaling\n",
+    )
+    .unwrap();
+    let setup = configured(1.0, &opts).unwrap();
+    assert_eq!(setup.spatialdm_categories.len(), 2, "the header is no pair");
+    assert_eq!(setup.kernel("GENE1", "GENE2"), Kernel::Contact);
+    assert_eq!(setup.kernel("GENE6", "GENE7"), Kernel::Secreted);
+}
+
+/// A table's SpatialDM choices come back on its rerun's command line, and
+/// pinto parses them.
+#[cfg(feature = "view")]
+#[test]
+fn a_rerun_keeps_its_spatialdm_choices() {
+    use crate::lr_activity::args::LraMethod;
+    use crate::util::metadata::{FieldMethodsRecord, LraOptions};
+    use clap::Parser;
+    let o = LraOptions {
+        field_methods: Some(FieldMethodsRecord {
+            version: 2,
+            spatialdm_l: 2.5,
+            spatialdm_l_given: Some(2.5),
+            spatialdm_single_cell: false,
+            spatialdm_categories: Some("c.tsv".into()),
+            ..FieldMethodsRecord::default()
+        }),
+        ..LraOptions::default()
+    };
+    let argv = o.argv(Some("r.pinto.json"), None, LraMethod::default(), &[]);
+    for flag in [
+        "--spatialdm-spots",
+        "--spatialdm-l=2.5",
+        "--spatialdm-categories=c.tsv",
+    ] {
+        assert!(argv.iter().any(|a| a == flag), "{flag}: {argv:?}");
+    }
+    let cli = crate::Cli::try_parse_from(std::iter::once("pinto".to_string()).chain(argv));
+    assert!(cli.is_ok(), "{:?}", cli.err());
+    // a default run's line carries none
+    let plain = LraOptions {
+        field_methods: Some(FieldMethodsRecord {
+            spatialdm_single_cell: true,
+            ..FieldMethodsRecord::default()
+        }),
+        ..LraOptions::default()
+    };
+    let argv = plain.argv(Some("r.pinto.json"), None, LraMethod::default(), &[]);
+    assert!(
+        !argv.iter().any(|a| a.starts_with("--spatialdm")),
+        "{argv:?}"
+    );
+}
+
+/// Simulate shards made with other field methods never merge: their run
+/// keys differ.
+#[test]
+fn shards_of_other_field_methods_have_other_keys() {
+    use crate::lr_activity::ligand_effect::shard::{sim_run_key, SimFinish};
+    use crate::util::metadata::FieldMethodsRecord;
+    let finish = |l: f64| SimFinish::Grid {
+        manifest: "m.pinto.json".into(),
+        from_run: true,
+        abf_prior_scale: 10.0,
+        tile_width: 25.0,
+        plant_region: None,
+        reference_provenance: None,
+        cell_types: Vec::new(),
+        planted_groups: serde_json::Value::Null,
+        field_methods: Some(FieldMethodsRecord {
+            version: 2,
+            spatialdm_l: l,
+            ..FieldMethodsRecord::default()
+        }),
+    };
+    assert_eq!(
+        sim_run_key("t", &finish(1.0), "r"),
+        sim_run_key("t", &finish(1.0), "r")
+    );
+    assert_ne!(
+        sim_run_key("t", &finish(1.0), "r"),
+        sim_run_key("t", &finish(5.0), "r")
+    );
 }

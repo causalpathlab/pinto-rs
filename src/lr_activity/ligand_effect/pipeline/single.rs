@@ -329,10 +329,7 @@ pub fn run_simulate_one(
         "field_sha256": simulate::field_sha256(&field),
         "real_gene_confounder": confounder.as_ref().map(|(n, _)| &**n),
         "reference": reference,
-        "options": crate::util::metadata::LraOptions {
-            identity_excluded: prep.identity_excluded.clone(),
-            ..a.options()
-        },
+        "options": super::recorded_options(a, &prep),
     });
     let finish = shard::SimFinish::One {
         plant_region: a.plant_region.map(str::to_string),

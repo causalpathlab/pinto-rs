@@ -141,30 +141,36 @@ pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>) {
 /// Every field method's columns, read off each line's results by `of`
 /// ([`crate::lr_activity::ligand_effect::field_methods`]): each method's
 /// statistic, standard error, its degrees of freedom and its one-sided p,
-/// in f64 so a small p keeps its digits for a `-log10 p`; and the
-/// cell-type test's type pairs tested. Every method has the same four
-/// columns, so one long-form melt reads them all; a method tested on its
-/// permutation null's moments has no sampling SE, so its `_se` and `_df`
-/// are NaN by definition, on every line, not a failure to compute them.
-/// - `cellphonedb_score`, `cellphonedb_p` (`cellphonedb_se`,
-///   `cellphonedb_df` NaN by definition): the cell-type test. The score is
-///   CellChat's law-of-mass-action product, mean ligand in the sender type
-///   × mean receptor in the receiver type, not CellPhoneDB's mean of the
-///   two means, tested under CellPhoneDB's cell-type label permutation
-///   among the stratum's cells, over the type pairs that pass CellPhoneDB's
-///   10% detection threshold; the line's score and p are those of its most
-///   significant tested type pair, the p (a normal tail on the null's
-///   moments) Bonferroni-corrected over the `cellphonedb_type_pairs_tested`
-///   pairs;
-/// - `spatialdm_moran_i`, `spatialdm_p` (`spatialdm_se`, `spatialdm_df` NaN
-///   by definition): SpatialDM's bivariate Moran's I, its z on the moments
-///   of the ligand permuted within sections;
-/// - `niches_contact_score`, `niches_p` (`niches_se`, `niches_df` NaN by
-///   definition): the NICHES/COMMOT contact co-expression score, the same
-///   null and test;
+/// in f64 so a small p keeps its digits for a `-log10 p`; and the cluster
+/// pairs CellPhoneDB tested. Every method has the same four columns, so
+/// one long-form melt reads them all; a method without a sampling SE has
+/// its `_se` and `_df` NaN by definition, on every line, not a failure to
+/// compute them. Each reads the line's stratum's cells (its receivers and
+/// their senders) as its whole input, and the ligand and receptor alone,
+/// never the response.
+/// - `cellphonedb_score`, `cellphonedb_p`: CellPhoneDB's mean
+///   `(m_L(A) + m_R(B)) / 2` and its permutation p (1000 shuffles of the
+///   cell-type labels; no +1, so it can be 0), detection over 10% in each
+///   cluster, as CellPhoneDB 5 computes them. On a sender type → receiver
+///   type line, its own pair: CellPhoneDB's result. On any other line,
+///   pinto's reduction: the pair of smallest p among those it holds (the
+///   larger mean among equal p), uncorrected, so not a calibrated p for
+///   the line; `cellphonedb_type_pairs_tested` counts the pairs that
+///   passed the detection rule (p = 1 where none did). NaN without cell
+///   types;
+/// - `spatialdm_moran_i`, `spatialdm_p`: SpatialDM's global bivariate
+///   Moran's I and its z-score p (SpatialDM 0.3.1, `method='z-score'`),
+///   its kernel and length scale as the manifest records them
+///   (`field_methods`);
+/// - `niches_contact_score` (`niches_p` NaN by definition): NICHES's
+///   neighbourhood-to-cell value (receptor times the mean ligand over
+///   the receiver's 4 mutual nearest neighbours and itself), averaged
+///   over the line's receivers, the average pinto's; NICHES has no test;
 /// - `coexpression_log_odds`, `coexpression_se`, `coexpression_df`,
-///   `coexpression_p`: the co-expression Jeffreys log odds, its SE
-///   tile-clustered, its p on t; the one field method with a sampling SE.
+///   `coexpression_p`: pinto's own, the Jeffreys log odds of ligand
+///   detected in the sender and receptor in the receiver over the
+///   contacts, its SE tile-clustered, its p on t; the one field method
+///   with a sampling SE.
 pub(super) fn field_method_columns<'r, T>(
     c: &mut Columns<'r, T>,
     of: fn(&T) -> &FieldMethodResults,

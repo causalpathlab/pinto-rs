@@ -193,6 +193,7 @@ impl Fixture {
                 curve_quantiles: Default::default(),
                 tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
                 null_permutations: 0,
+                field_methods: Default::default(),
                 memory_budget: None,
             },
             data: &self.data,
@@ -265,6 +266,18 @@ fn the_smallest_grid_reproduces_bit_for_bit() {
         let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(a), bits(b), "{col}: one thread or two");
     }
+    // the check records what its field methods used, as a table does
+    let lra = crate::util::metadata::PintoMetadata::read(&m)
+        .unwrap()
+        .outputs
+        .lra;
+    let field = lra
+        .simulate_field_methods
+        .expect("the field methods' record");
+    assert_eq!(
+        field.version,
+        crate::lr_activity::ligand_effect::field_methods::FIELD_METHODS_VERSION
+    );
 }
 
 // * The single-scenario mode

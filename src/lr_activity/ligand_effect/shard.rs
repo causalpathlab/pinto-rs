@@ -253,6 +253,10 @@ pub enum SimFinish {
         /// otherwise never merge.
         #[serde(default)]
         planted_groups: serde_json::Value,
+        /// What the field methods used, so shards made with other field
+        /// methods never merge, and recorded beside the table.
+        #[serde(default)]
+        field_methods: Option<crate::util::metadata::FieldMethodsRecord>,
     },
     /// One scenario (`--one`): the scored table and the sidecar, `record`
     /// the sidecar's JSON but for its pairs and table.

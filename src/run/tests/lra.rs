@@ -483,12 +483,36 @@ fn recorded_run(dir: &Path, options: LraOptions) -> (String, Vec<PathBuf>) {
 /// the manifest records it: a call asking otherwise is refused, naming
 /// what differs, rather than answered with flags that never made the
 /// table. A table the manifest records nothing for is read back unchecked.
+/// A table whose field methods are of another version, or recorded none
+/// (made before them), is refused too: its columns are other methods.
 #[test]
 fn a_finished_table_answers_only_the_options_that_made_it() {
+    use crate::lr_activity::ligand_effect::field_methods::FIELD_METHODS_VERSION;
+    use crate::util::metadata::FieldMethodsRecord;
+    let field = |version: u32| FieldMethodsRecord {
+        version,
+        spatialdm_l: 10.0,
+        spatialdm_single_cell: true,
+        ..FieldMethodsRecord::default()
+    };
+    for (record, named) in [(None, "version 1"), (Some(field(1)), "version 1")] {
+        let dir = tempfile::tempdir().unwrap();
+        let options = LraOptions {
+            field_methods: record,
+            ..LraOptions::default()
+        };
+        let (run, made) = recorded_run(dir.path(), options);
+        let a = lra_args(json!({"run": run}));
+        let e = made_as_asked(&a, LraMethod::ContactEffect, Path::new(&run), &made)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(named) && e.contains("field methods"), "{e}");
+    }
     let dir = tempfile::tempdir().unwrap();
     let pairs = dir.path().join("pairs.tsv").to_string_lossy().into_owned();
     let options = LraOptions {
         lr_pairs: Some(shown_path(Path::new(&pairs))),
+        field_methods: Some(field(FIELD_METHODS_VERSION)),
         ..LraOptions::default()
     };
     let (run, made) = recorded_run(dir.path(), options);
@@ -519,6 +543,8 @@ fn a_finished_table_answers_only_the_options_that_made_it() {
         (json!({"species": "mouse"}), "species"),
         (json!({"region": "regions.tsv"}), "region"),
         (json!({"seed": 3}), "seed"),
+        (json!({"spatialdm_l": 5.0}), "spatialdm_l"),
+        (json!({"spatialdm_spots": true}), "spatialdm_spots"),
     ] {
         let e = made_as(extra.clone()).unwrap_err().to_string();
         assert!(

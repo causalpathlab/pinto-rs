@@ -186,6 +186,46 @@ pub struct LraInputArgs {
     pub tile_width: f64,
 
     #[arg(
+        long,
+        value_name = "LENGTH",
+        value_parser = positive_number,
+        help_heading = "Field methods",
+        help = "Length scale l of SpatialDM's kernel, in coordinate units [default: the median contact length]",
+        long_help = "The length scale l of SpatialDM's radial basis kernel exp(-d²/2l²), in\n\
+                     the coordinates' units. By default the median length of the run's\n\
+                     spatial contacts, recorded in the manifest (SpatialDM itself asks for\n\
+                     l by hand). Only the spatialdm_* columns read it."
+    )]
+    pub spatialdm_l: Option<f64>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        value_hint = ValueHint::FilePath,
+        help_heading = "Field methods",
+        help = "CellChatDB category per pair (ligand, receptor, category), choosing SpatialDM's kernel",
+        long_help = "A table (TSV or CSV) of ligand, receptor and annotation (CellChatDB's\n\
+                     category), the ligand and receptor named as in lra's table. As in\n\
+                     SpatialDM, a \"Secreted Signaling\" pair reads its secreted kernel\n\
+                     (186 nearest cells, weights under 0.1 cut) and any other category\n\
+                     (\"Cell-Cell Contact\", \"ECM-Receptor\", ...) its contact kernel\n\
+                     (each cell's 6 nearest). A pair not in the table, and every pair\n\
+                     without one, is read as secreted; the manifest counts them."
+    )]
+    pub spatialdm_categories: Option<Box<str>>,
+
+    #[arg(
+        long,
+        help_heading = "Field methods",
+        help = "SpatialDM as for spots: a cell's own ligand and receptor count (single_cell=False)",
+        long_help = "SpatialDM's weights keep their diagonal at 1, so a spot's own ligand\n\
+                     and receptor count as signalling: SpatialDM's default, made for spot\n\
+                     data. Without it pinto runs SpatialDM with single_cell=True (diagonal\n\
+                     0), as SpatialDM advises for single cells."
+    )]
+    pub spatialdm_spots: bool,
+
+    #[arg(
         long = "knn-spatial",
         short = 'k',
         default_value_t = 5,
@@ -197,6 +237,19 @@ pub struct LraInputArgs {
 
     #[arg(long, default_value_t = DEFAULT_SEED, help = crate::util::common::SEED_HELP)]
     pub seed: u64,
+}
+
+impl LraInputArgs {
+    /// `--spatialdm-l`, `--spatialdm-categories` and `--spatialdm-spots`.
+    pub fn field_method_options(
+        &self,
+    ) -> crate::lr_activity::ligand_effect::FieldMethodOptions<'_> {
+        crate::lr_activity::ligand_effect::FieldMethodOptions {
+            spatialdm_l: self.spatialdm_l,
+            spatialdm_categories: self.spatialdm_categories.as_deref(),
+            spatialdm_spots: self.spatialdm_spots,
+        }
+    }
 }
 
 // * lra

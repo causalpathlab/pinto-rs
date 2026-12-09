@@ -277,6 +277,13 @@ pub(super) fn run_row(
         receptor: base.receptor,
         ligand_counts: counts,
         receptor_counts: base.receptor_counts,
+        // the simulated ligand is one gene; the receptor is the real one
+        subunits: crate::lr_activity::ligand_effect::field_methods::SubunitCounts {
+            ligand: None,
+            receptor: base.receptor_subunits,
+        },
+        // each run its own shuffles, as its own draws
+        shuffle_seed: mix_seed(run.seed, 6),
         targets: &[],
         reweighted: None,
         n_removed: 0,

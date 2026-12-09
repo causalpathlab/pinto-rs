@@ -77,9 +77,8 @@ pub struct EffectRow {
     /// The threshold–response curve (pooled row only; empty elsewhere).
     pub curve: Vec<CurvePoint>,
     /// The field methods' results, estimated on this table line's stratum as
-    /// lra's estimators are ([`super::field_methods`]): the CellPhoneDB
-    /// cell-type test, SpatialDM's bivariate Moran's I, the NICHES contact
-    /// score and the co-expression log odds.
+    /// lra's estimators are ([`super::field_methods`]): CellPhoneDB,
+    /// SpatialDM, NICHES and the co-expression log odds.
     pub field_methods: FieldMethodResults,
     /// What the delete-one-tile jackknife did to `effects`' SEs, on every
     /// line alike ([`Jackknife`]): `effect_dr`'s and `effect_dr_vs_rest`'s

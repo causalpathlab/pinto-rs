@@ -885,6 +885,8 @@ fn with_run_pair<R>(
         // the tiles the table was fitted on, so the refit's folds are its
         tile_width: options.tile_width,
         null_permutations: 0,
+        // the refit draws the potential outcomes alone, no field method
+        field_methods: Default::default(),
         memory_budget: None,
     };
     f(&RunInputs {

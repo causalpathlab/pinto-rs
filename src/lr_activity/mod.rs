@@ -115,6 +115,10 @@ impl crate::util::metadata::LraOptions {
         if let Some(k) = self.null_permutations {
             argv.push(flag_value("--null-permutations", k));
         }
+        let field = self.field_methods.as_ref();
+        if field.is_some_and(|f| !f.spatialdm_single_cell) {
+            argv.push("--spatialdm-spots".into());
+        }
         // each value in its flag's word, so a negative one reaches lra's check
         let mut flag = |name: &str, value: String| argv.push(flag_value(name, value));
         if method != args::LraMethod::default() {
@@ -154,6 +158,12 @@ impl crate::util::metadata::LraOptions {
         }
         if let Some(k) = self.link_community {
             flag("--link-community", k.to_string());
+        }
+        if let Some(l) = field.and_then(|f| f.spatialdm_l_given) {
+            flag("--spatialdm-l", l.to_string());
+        }
+        if let Some(c) = field.and_then(|f| f.spatialdm_categories.clone()) {
+            flag("--spatialdm-categories", c);
         }
         if !only.is_empty() {
             flag("--only", only.join(","));
@@ -200,14 +210,26 @@ pub fn lra_long_about() -> String {
          Nothing is judged: each pair's effect, its effect in receptor-negative\n\
          receivers and their contrast are reported with SE, df and p (the effect's\n\
          and the contrast's SE from a tile jackknife, the receptor-negative\n\
-         effect's clustered). Every contact-effect table line also carries four\n\
-         field methods on its stratum, none needing an lc run: the cell-type\n\
-         test (CellChat's product score under CellPhoneDB's label permutation),\n\
-         SpatialDM's bivariate Moran's I, the NICHES/COMMOT contact score and the\n\
-         co-expression log odds, each with SE, df (NaN for the first three,\n\
-         tested on their permutation nulls' moments) and p, and the log odds'\n\
-         local fdr (coexpression_lfdr). These are not --method coexpression-test\n\
-         or coexpression-scores, which need an lc run.\n\
+         effect's clustered). Every contact-effect table line also carries the\n\
+         field methods on its stratum's cells, none needing an lc run, each its\n\
+         published tool's algorithm at its defaults. They read the ligand and\n\
+         receptor, never the response, and adjust for nothing:\n\
+         \x20 cellphonedb_score, _p   CellPhoneDB 5: mean of the two cluster means,\n\
+         \x20   permutation p over 1000 label shuffles (can be 0), clusters the cell\n\
+         \x20   types. A sender type -> receiver type line is CellPhoneDB's own result;\n\
+         \x20   any other line reports its type pair of smallest p, uncorrected\n\
+         \x20   (pinto's reduction, not a calibrated p for the line).\n\
+         \x20 spatialdm_moran_i, _p   SpatialDM 0.3.1: global bivariate Moran's I,\n\
+         \x20   z-score p (kernel and l: --spatialdm-l, --spatialdm-categories).\n\
+         \x20 niches_contact_score    NICHES 1.2 neighbourhood-to-cell value, averaged\n\
+         \x20   over the line's receivers (pinto's average); NICHES has no p.\n\
+         \x20 coexpression_log_odds, _se, _p   pinto's own: Jeffreys log odds of\n\
+         \x20   ligand and receptor detected across contacts, tile-clustered SE, and\n\
+         \x20   its local fdr (coexpression_lfdr).\n\
+         _se and _df are NaN by definition for the first three. The manifest\n\
+         records their settings (field_methods); a table without that record\n\
+         predates these methods. They are not --method coexpression-test or\n\
+         coexpression-scores, which need an lc run.\n\
          `warnings` names each estimator without an estimate and why.\n\
          Check what this tissue can detect with `pinto lra simulate`.\n\
          \n\

@@ -27,6 +27,9 @@ pub struct SimBase<'a> {
     /// per-bin mean calibrates the simulated receptor, and it is what the
     /// baselines read when the receptor is not simulated.
     pub receptor_counts: &'a [f64],
+    /// A complex receptor's subunits' counts per row, which the field
+    /// methods read each; `None` for a single gene.
+    pub receptor_subunits: Option<&'a [Vec<f64>]>,
     /// Counts per row of a real gene outside the benchmarked pairs, for
     /// [`super::ConfounderKind::RealGene`].
     pub confounder_gene: Option<&'a [f64]>,

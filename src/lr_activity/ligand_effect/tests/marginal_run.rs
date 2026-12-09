@@ -215,6 +215,7 @@ pub(super) fn with_test_tissue_inputs<R>(
                 abf_prior_scale: crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
                 curve_quantiles: Default::default(),
                 null_permutations,
+                field_methods: Default::default(),
                 memory_budget: None,
             },
             data: &data,
@@ -268,29 +269,44 @@ pub(super) fn assert_every_line_has_every_method(path: &str, stratum_columns: &[
     let lines = s[0].len();
     assert!(lines > 0, "{path}: no lines");
     let tested = column("cellphonedb_type_pairs_tested");
-    let methods = ["cellphonedb", "spatialdm", "niches", "coexpression"];
+    // each method, its statistic, and whether it has a test (NICHES none)
+    let methods = [
+        ("cellphonedb", "cellphonedb_score", true),
+        ("spatialdm", "spatialdm_moran_i", true),
+        ("niches", "niches_contact_score", false),
+        ("coexpression", "coexpression_log_odds", true),
+    ];
     let mut read_in: std::collections::BTreeMap<String, [bool; 4]> = Default::default();
     for i in 0..lines {
         let stratum: Vec<&str> = (0..stratum_columns.len()).map(|k| &*s[k][i]).collect();
         let read = read_in.entry(stratum.join("/")).or_default();
-        for (m, method) in methods.iter().enumerate() {
+        for (m, &(method, statistic, tested)) in methods.iter().enumerate() {
             let p = column(&format!("{method}_p"))[i];
             assert!(
-                p.is_nan() || (0.0..=1.0).contains(&p),
+                p.is_nan() || (tested && (0.0..=1.0).contains(&p)),
                 "{path}: line {i} {method}_p {p}"
             );
-            read[m] |= p.is_finite();
+            read[m] |= if tested {
+                p.is_finite()
+            } else {
+                column(statistic)[i].is_finite()
+            };
         }
+        // a tested pair carries a p; a line whose pairs all fail the
+        // detection rule carries CellPhoneDB's p = 1 for an untested pair
         let p = column("cellphonedb_p")[i];
-        assert_eq!(
-            tested[i] > 0.0,
-            p.is_finite(),
+        assert!(
+            if tested[i] > 0.0 {
+                p.is_finite()
+            } else {
+                p.is_nan() || p == 1.0
+            },
             "{path}: line {i}: {} tested, p {p}",
             tested[i]
         );
     }
     for (stratum, read) in read_in {
-        for (m, method) in methods.iter().enumerate() {
+        for (m, (method, ..)) in methods.iter().enumerate() {
             assert!(
                 read[m],
                 "{path}: stratum {stratum}: {method} read on no line"

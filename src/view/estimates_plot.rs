@@ -630,7 +630,7 @@ mod tests {
         let panel = |rows| Panel {
             title: "t".into(),
             table: "t".into(),
-            points: points(rows, 3),
+            points: points(rows, 3, (true, true)),
         };
         let mut plot = EstimatesPlot {
             title: String::new(),

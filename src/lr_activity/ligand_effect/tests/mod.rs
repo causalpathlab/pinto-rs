@@ -11,6 +11,7 @@ mod curve_quantiles;
 mod dose_response;
 mod exposure_thresholds;
 mod field_methods;
+mod field_methods_reference;
 mod interface;
 mod link_community;
 mod marginal_run;

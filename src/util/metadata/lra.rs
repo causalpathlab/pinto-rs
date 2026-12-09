@@ -24,6 +24,10 @@ pub struct LraFiles {
     /// The power and calibration check, `{out}.lra-simulate.parquet`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub simulate: Option<String>,
+    /// What the check's field methods used ([`FieldMethodsRecord`]); none
+    /// for a check made before them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub simulate_field_methods: Option<FieldMethodsRecord>,
     /// The reference record (`reference.json`: sources, download
     /// checksums, build date) behind the table's pairs and programs.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -167,6 +171,39 @@ pub struct LraOptions {
     /// stratified by cell type; `None` for any other table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell_type_stratum: Option<CellTypeStratumNames>,
+    /// What the field methods' columns were computed with. Absent in a
+    /// table from before 0.17.53, whose `cellphonedb_*`, `spatialdm_*` and
+    /// `niches_*` columns are pinto's earlier approximations, not the
+    /// published methods.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_methods: Option<FieldMethodsRecord>,
+}
+
+/// The field methods' record ([`crate::lr_activity::ligand_effect::field_methods`]):
+/// their version and SpatialDM's settings as the run used them.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct FieldMethodsRecord {
+    /// [`crate::lr_activity::ligand_effect::field_methods::FIELD_METHODS_VERSION`]:
+    /// 2 for the methods as their published tools compute them.
+    pub version: u32,
+    /// The length scale of SpatialDM's kernel, in coordinate units: the
+    /// median contact length, or `--spatialdm-l`.
+    pub spatialdm_l: f64,
+    /// `--spatialdm-l`, when given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spatialdm_l_given: Option<f64>,
+    /// SpatialDM's `single_cell` (its weights' diagonal 0); false under
+    /// `--spatialdm-spots`.
+    pub spatialdm_single_cell: bool,
+    /// `--spatialdm-categories`, when given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spatialdm_categories: Option<String>,
+    /// The run's pairs SpatialDM read with its contact kernel.
+    pub spatialdm_contact_pairs: usize,
+    /// The run's pairs absent from `--spatialdm-categories` (all of them
+    /// without it), read with the secreted kernel.
+    pub spatialdm_unlisted_pairs: usize,
 }
 
 /// A cell-type stratum by its types' names: the sending type (`*`, any)
@@ -240,6 +277,7 @@ impl Default for LraOptions {
             null_permutations: None,
             link_community: None,
             cell_type_stratum: None,
+            field_methods: None,
         }
     }
 }

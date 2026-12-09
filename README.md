@@ -445,53 +445,70 @@ tissue's `type:B` line and the `* -> B` stratum's `all` line are both
 `receiver_type`, the same receivers in two fits; `sender_type` and
 `receiver_type` (`*`, `*` for the whole tissue) tell them apart.
 
-Every table line also carries the accepted field methods, read on the same
-stratum as lra's estimators (its receivers and the contacts their exposure
-is read through) from the same detected ligand and receptor, as
-depth-normalized `log1p(x / sf)`. None adjusts for a confounder; each is
-one-sided (more co-expression than chance), with an analytic p from the
-exact moments of its published permutation null, so reading them costs one
-pass over the stratum's receivers and contacts:
+Every table line also carries the accepted field methods, each its
+published tool's algorithm at the tool's defaults, checked against the tool
+itself (scores equal to floating point, permutation p within its noise).
+Each reads the line's stratum's cells (its receivers and the senders in
+contact with them; every cell for the whole tissue) as its whole input,
+from the ligand and receptor counts (a complex its subunits) as
+`log1p(x / sf)`, `sf` a cell's depth over the median depth (scanpy's
+`normalize_total` then `log1p`). None adjusts for a confounder, and none
+reads the response: they score whether ligand and receptor are expressed
+together, which a ligand made by one cell type and a receptor carried by
+another satisfies whatever the receivers do. Each p is one-sided (more
+than chance).
 
 - `cellphonedb_score`, `cellphonedb_p`, `cellphonedb_type_pairs_tested`:
-  the cell-type test (CellPhoneDB v2, Efremova 2020) with CellChat's
-  law-of-mass-action score, mean ligand in the sender type times mean
-  receptor in the receiver type (Jin 2021), not CellPhoneDB's mean of the
-  two means, so its values and ranking differ from CellPhoneDB's output; a
-  type pair is tested when at least 10% of each side detects its gene. Its null permutes the cell-type labels
-  among the stratum's cells; each type pair's p is the normal tail at its z
-  from the score's exact null mean and variance, and the line's score and
-  p are its most significant type pair's, the p Bonferroni-corrected over
-  the tested type pairs (a sender type →
-  receiver type stratum tests its own pair alone, a receiver type stratum
-  every sender type into it). The types are the run's own (`--cell-types` or
-  the lupin round), `unassigned` permuted with the rest but never a tested
-  type; a run with none falls back to the identity bins coarsened to at most
-  8 types.
-- `spatialdm_moran_i`, `spatialdm_p`: bivariate Moran's I of ligand in
-  senders and receptor in the stratum's receivers over the row-standardized
-  contacts (SpatialDM, Li 2023), its p SpatialDM's z-score test on the exact
-  moments of the ligand permuted within sections.
-- `niches_contact_score`, `niches_p`: the contact co-expression score
-  `Σ L_i R_j` over the stratum's contacts (NICHES, Raredon 2022; COMMOT,
-  Cang 2023, without its optimal transport), the same null and test.
+  CellPhoneDB's statistical analysis (Efremova 2020; version 5). For each
+  ordered sender cluster A → receiver cluster B, the mean
+  `(m_L(A) + m_R(B)) / 2` (a complex its least subunit), tested where each
+  gene is detected in more than 10% of its cluster; p is the share of 1000
+  shuffles of the cell-type labels whose mean exceeds the real one (no +1,
+  so it can be 0, in steps of 0.001), and 1 where untested. Clusters are
+  the run's cell types (`--cell-types` or the lupin round), `unassigned`
+  among them as CellPhoneDB treats any label; without cell types these
+  columns are NaN. On a sender type → receiver type line the result is
+  CellPhoneDB's own for that pair. Any other line (the whole tissue, a
+  section, a region, a link community, a receiver type) reads every cluster
+  pair it holds and reports the one of smallest p (the larger mean among
+  equal p), uncorrected: pinto's reduction to one number per line, how
+  CellPhoneDB's output is commonly read, but not a calibrated p for the
+  line. `cellphonedb_type_pairs_tested` counts the pairs that passed the
+  detection rule.
+- `spatialdm_moran_i`, `spatialdm_p`: SpatialDM's global test (Li 2023;
+  version 0.3.1, `method='z-score'`): the global bivariate Moran's I of
+  ligand and receptor over a radial basis kernel `exp(-d²/2l²)`, its p the
+  normal tail of `I / σ`. A secreted pair reads each cell's 186 nearest
+  cells, weights under 0.1 cut; a pair of any other CellChatDB category
+  (cell-cell contact, ECM-receptor, ...) its 6 nearest, as in SpatialDM
+  (`--spatialdm-categories`, the category per pair; a pair not listed is
+  secreted). `l` is the median contact length unless
+  `--spatialdm-l` sets it. The weights' diagonal is 0 (SpatialDM's
+  `single_cell=True`, for cells); `--spatialdm-spots` sets SpatialDM's
+  own default, 1. Each section is its own block.
+- `niches_contact_score` (`niches_p` NaN): NICHES's neighbourhood-to-cell
+  value (Raredon 2022; version 1.2 at its defaults): a receiver's receptor
+  times the mean ligand over its 4 mutual nearest neighbours and itself (a
+  complex the product of its subunits). NICHES gives a value per cell and
+  no test; the line's value is their mean over its receivers, pinto's
+  summary.
 - `coexpression_log_odds`, `coexpression_se`, `coexpression_df`,
-  `coexpression_p`: the Jeffreys log odds of ligand detected in the sender
-  and receptor detected in the receiver, over the stratum's contacts, its SE
-  clustered by tile as every lra SE is, its p on t.
+  `coexpression_p`: pinto's own, the Jeffreys log odds of ligand detected
+  in the sender and receptor detected in the receiver over the stratum's
+  contacts, its SE clustered by tile as every lra SE is, its p on t.
 
 Each method has three columns beside its statistic, named by the method:
 `cellphonedb_se`, `cellphonedb_df`, `cellphonedb_p` (likewise `spatialdm_`,
 `niches_` and `coexpression_`), the same four for every method so one
-long-form melt reads them all. The cell-type test, Moran's I and the
-contact score are tested on their permutation nulls' moments and have no
-sampling SE: `cellphonedb_se`, `cellphonedb_df`, `spatialdm_se`,
-`spatialdm_df`, `niches_se` and `niches_df` are NaN on every line by
-definition, not a failure to compute them; only the co-expression log odds
-has an SE and df. They score co-expression, not response: a
-ligand made by one cell type and a receptor carried by another score as an
-interaction whatever the receivers do, which is what `lra-simulate` shows
-them doing. They are for comparison.
+long-form melt reads them all. Only the co-expression log odds has a
+sampling SE: the other methods' `_se` and `_df` are NaN on every line by
+definition, not a failure to compute them. The manifest records what the
+field methods used (`options.field_methods` of the table: its version,
+SpatialDM's `l`, `single_cell` and kernels, and how many pairs
+`--spatialdm-categories` left unlisted). A table without that record was
+made before these methods (pinto 0.17.52 or earlier): its `cellphonedb_*`,
+`spatialdm_*` and `niches_*` columns are pinto's earlier approximations,
+not the published methods, and should be remade before they are compared.
 
 These field methods, the co-expression log odds and its local fdr
 (`coexpression_lfdr`) among them, need no lc run. Two other methods, run
@@ -640,12 +657,11 @@ then points to it.
 The receptor stays the real one: the hidden field never touches it, so the
 receivers analyzed are a fixed set of cell types. Every run's lines also
 carry the field methods, which do not adjust for confounders, each with its
-statistic and p as `pinto lra` writes them: CellChat's product score under
-CellPhoneDB's cell-type label permutation (Efremova 2020; Jin 2021; over the
-run's cell types, or each cell's identity bin's 3 leading bits, 8 types,
-where the run has none; Bonferroni over the tested type pairs), bivariate
-Moran's I over contacts (SpatialDM, Li 2023), a contact co-expression score
-`Σ L_i R_j` (NICHES, Raredon 2022; COMMOT, Cang 2023), and lra's own
+statistic and p as `pinto lra` writes them: CellPhoneDB's mean and
+permutation p (Efremova 2020; over the run's cell types), SpatialDM's
+global bivariate Moran's I and z-score p (Li 2023), NICHES's
+neighbourhood-to-cell value averaged over the receivers (Raredon 2022; no
+p), and lra's own
 co-expression log odds. The summary gives, per scenario, the share of runs
 with an estimate and each view's mean estimate, truth, bias, SE and spread;
 every run's p values are in the tables.

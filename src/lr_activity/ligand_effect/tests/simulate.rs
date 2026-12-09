@@ -127,6 +127,7 @@ pub(super) fn base(f: &Fixture) -> SimBase<'_> {
         target_bin_means: &f.bin_means,
         competent: &f.competent,
         receptor_counts: &f.receptor,
+        receptor_subunits: None,
         confounder_gene: Some(&f.gene),
         reference_position_of_target: None,
     }

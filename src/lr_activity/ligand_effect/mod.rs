@@ -26,10 +26,10 @@
 //!   receivers are different cell types by construction and the contrast
 //!   conflates the receptor with cell type; it says whether the effect is
 //!   specific to receptor-carrying receivers;
-//! - beside them: the field methods ([`field_methods`]: the
-//!   CellPhoneDB/CellChat cell-type test, SpatialDM's bivariate Moran's I,
-//!   the NICHES/COMMOT contact score, the co-expression log odds) on the
-//!   same stratum; `marginal_cor`, the correlation of response and contact
+//! - beside them: the field methods ([`field_methods`]: CellPhoneDB's
+//!   mean and permutation p, SpatialDM's global Moran's I, NICHES's
+//!   neighbourhood-to-cell value, pinto's co-expression log odds) on the
+//!   same stratum's cells; `marginal_cor`, the correlation of response and contact
 //!   ligand; `effect_unadj`, the exposed minus unexposed difference in mean
 //!   response; `effect_ipw`, the competent effect by overlap weights alone,
 //!   `effect_dr`'s other half, consistent if the propensity is right (the
@@ -107,7 +107,7 @@ mod dose;
 pub mod dose_response;
 mod effects;
 mod estimate;
-mod field_methods;
+pub(crate) mod field_methods;
 mod fits;
 mod folds;
 #[cfg(feature = "view")]
@@ -149,6 +149,7 @@ mod tissue;
 #[cfg(test)]
 mod tests;
 
+pub use field_methods::FieldMethodOptions;
 pub use options::{CurveQuantiles, ABF_PRIOR_SCALE, CURVE_QUANTILES};
 
 /// Most quantiles `--curve-quantiles` takes, for the MCP schema.
@@ -278,6 +279,9 @@ pub struct Settings<'a> {
     /// again into the null table ([`null_draws`]); 0 for none, and always
     /// for `lra-simulate`.
     pub null_permutations: u32,
+    /// `--spatialdm-l`, `--spatialdm-categories` and `--spatialdm-spots`
+    /// ([`field_methods::FieldMethodOptions`]).
+    pub field_methods: field_methods::FieldMethodOptions<'a>,
     /// `--shard`: estimate only this shard's ligands and write their rows
     /// for `pinto lra merge` ([`shard`]); `None` for the whole run.
     pub shard: Option<shard::Shard>,
@@ -312,6 +316,8 @@ impl Settings<'_> {
             null_permutations: (self.null_permutations > 0).then_some(self.null_permutations),
             link_community: self.link_community,
             cell_type_stratum: self.cell_type_stratum.cloned(),
+            // filled in by the run, which knows the length scale it used
+            field_methods: None,
         }
     }
 

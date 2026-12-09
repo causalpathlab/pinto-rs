@@ -65,6 +65,12 @@ macro_rules! lra_tool_args {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub tile_width: Option<f64>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub spatialdm_l: Option<f64>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub spatialdm_categories: Option<String>,
+            #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+            pub spatialdm_spots: bool,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
             pub max_threads: Option<usize>,
             #[serde(default, skip_serializing)]
             pub atomic_outputs: Option<bool>,
@@ -88,6 +94,9 @@ macro_rules! lra_tool_args {
                     abf_prior_scale: self.abf_prior_scale,
                     curve_quantiles: self.curve_quantiles.as_deref(),
                     tile_width: self.tile_width,
+                    spatialdm_l: self.spatialdm_l,
+                    spatialdm_categories: self.spatialdm_categories.as_deref(),
+                    spatialdm_spots: self.spatialdm_spots,
                     max_threads: self.max_threads,
                     atomic_outputs: self.atomic_outputs,
                 }
@@ -498,6 +507,9 @@ struct Input<'a> {
     abf_prior_scale: Option<f64>,
     curve_quantiles: Option<&'a [f64]>,
     tile_width: Option<f64>,
+    spatialdm_l: Option<f64>,
+    spatialdm_categories: Option<&'a str>,
+    spatialdm_spots: bool,
     max_threads: Option<usize>,
     atomic_outputs: Option<bool>,
 }
@@ -585,6 +597,18 @@ impl Input<'_> {
         if let Some(w) = self.tile_width {
             argv.push(flag_value("--tile-width", w));
         }
+        if let Some(l) = self.spatialdm_l {
+            argv.push(flag_value("--spatialdm-l", l));
+        }
+        if let Some(c) = self.spatialdm_categories {
+            argv.push(flag_value(
+                "--spatialdm-categories",
+                shown_path(Path::new(c)),
+            ));
+        }
+        if self.spatialdm_spots {
+            argv.push("--spatialdm-spots".into());
+        }
         argv.extend(shared_flags(self.max_threads, self.atomic_outputs));
         argv
     }
@@ -627,6 +651,15 @@ impl Input<'_> {
         }
         if let Some(w) = self.tile_width {
             args["tile_width"] = w.into();
+        }
+        if let Some(l) = self.spatialdm_l {
+            args["spatialdm_l"] = l.into();
+        }
+        if let Some(c) = self.spatialdm_categories {
+            args["spatialdm_categories"] = c.into();
+        }
+        if self.spatialdm_spots {
+            args["spatialdm_spots"] = true.into();
         }
         args
     }
@@ -866,10 +899,10 @@ fn made_as_asked(
         _ => Map::new(),
     };
     let (was, asked) = (fields(&recorded), fields(&a.asked_options()));
-    let differ: Vec<String> = was
+    let mut differ: Vec<String> = was
         .keys()
         .chain(asked.keys())
-        .filter(|&k| k != "identity_excluded")
+        .filter(|&k| k != "identity_excluded" && k != "field_methods")
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .filter(|&k| was.get(k) != asked.get(k))
@@ -878,6 +911,7 @@ fn made_as_asked(
             format!("{k} {}, asked {}", show(&was), show(&asked))
         })
         .collect();
+    differ.extend(field_methods_differ(a, recorded.field_methods.as_ref()));
     anyhow::ensure!(
         differ.is_empty(),
         "{} was made with other options ({}); {NOT_WRITTEN_OVER}, or call with the options it \
@@ -886,6 +920,43 @@ fn made_as_asked(
         differ.join("; ")
     );
     Ok(a.data_files.is_empty())
+}
+
+/// How the field methods `a` asks differ from those the table records in
+/// `was`: a table without the record, or of another version, holds other
+/// field methods; else each SpatialDM choice that differs.
+fn field_methods_differ(
+    a: &LraToolArgs,
+    was: Option<&crate::util::metadata::FieldMethodsRecord>,
+) -> Vec<String> {
+    use crate::lr_activity::ligand_effect::field_methods::FIELD_METHODS_VERSION;
+    let version = was.map_or(1, |w| w.version);
+    let Some(was) = was.filter(|_| version == FIELD_METHODS_VERSION) else {
+        return vec![format!(
+            "field methods version {version}, asked {FIELD_METHODS_VERSION} (the published \
+             CellPhoneDB, SpatialDM and NICHES)"
+        )];
+    };
+    let shown = |v: Option<String>| v.unwrap_or_else(|| "none".into());
+    let l = |v: Option<f64>| shown(v.map(|x| x.to_string()));
+    let categories = (a.spatialdm_categories.as_ref()).map(|p| shown_path(Path::new(p)));
+    [
+        ("spatialdm_l", l(was.spatialdm_l_given), l(a.spatialdm_l)),
+        (
+            "spatialdm_categories",
+            shown(was.spatialdm_categories.clone()),
+            shown(categories),
+        ),
+        (
+            "spatialdm_spots",
+            (!was.spatialdm_single_cell).to_string(),
+            a.spatialdm_spots.to_string(),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, was, asked)| was != asked)
+    .map(|(name, was, asked)| format!("{name} {was}, asked {asked}"))
+    .collect()
 }
 
 /// `argv` checked as pinto parses it, and for the flags only the contact
@@ -1461,13 +1532,17 @@ const SIMULATE_READING: &str =
      no adjustment (effect_unadj_p); ipw the effect by overlap weights alone (effect_ipw_p: \
      the Hajek overlap-weighted contrast, the overlap population's effect, not \
      inverse-probability weighting despite its name); outcome by the outcome regression \
-     alone (effect_outcome_p), each with _se, _df and _p; the field methods cellphonedb (the \
-     cell-type test: CellChat's product score, mean ligand in the sender type times mean \
-     receptor in the receiver type, under CellPhoneDB's label permutation), spatialdm \
-     (bivariate Moran's I), niches (NICHES/COMMOT contact score) and coexpression \
-     (Jeffreys log odds), each with _se, _df and _p (one-sided), on the whole tissue here and \
-     on every stratum in the by-stratum table; cellphonedb, spatialdm and niches are tested \
-     on their permutation null's moments, so their _se and _df are NaN by definition; with a \
+     alone (effect_outcome_p), each with _se, _df and _p; the field methods, each its \
+     published tool's algorithm on the stratum's cells, reading ligand and receptor and never \
+     the response: cellphonedb (CellPhoneDB 5's mean of the two cluster means and its \
+     permutation p, 1000 label shuffles; on a sender type -> receiver type stratum that pair's \
+     own result, on any other the type pair of smallest p, uncorrected, not a calibrated p \
+     for the stratum), spatialdm (SpatialDM 0.3.1's global bivariate Moran's I and z-score \
+     p), niches (NICHES 1.2's neighbourhood-to-cell value averaged over the receivers; \
+     niches_p is NaN, NICHES has no test) and coexpression (pinto's own Jeffreys log odds, \
+     tile-clustered SE), each with _se, _df and _p (one-sided), on the whole tissue here and \
+     on every stratum in the by-stratum table; _se and _df are NaN by definition for all but \
+     coexpression; with a \
      planted region its region_* columns are lra's effect on the region; the nested \
      adjustment sets (effect_dr_section, effect_dr_spatial, effect_dr_identity) are on the \
      whole tissue's line of the by-stratum table. {out}.lra-simulate.by-stratum.parquet has one \

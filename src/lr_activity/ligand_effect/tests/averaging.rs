@@ -148,6 +148,8 @@ fn data<'a>(w: &'a World, targets: &'a [(f64, &'a [(u32, f32)])]) -> PairData<'a
         receptor: "R",
         ligand_counts: &w.ligand,
         receptor_counts: &w.receptor,
+        subunits: Default::default(),
+        shuffle_seed: 7,
         targets,
         reweighted: None,
         n_removed: 0,
@@ -764,6 +766,8 @@ fn a_ligands_shared_propensity_is_each_pairs_own() {
         PairData {
             receptor: "R2",
             receptor_counts: &other,
+            subunits: Default::default(),
+            shuffle_seed: 7,
             ..data(&w, &targets)
         },
     ];

@@ -2,7 +2,7 @@
 //!
 //! | Column | Estimand |
 //! |---|---|
-//! | `cellphonedb_score`, `spatialdm_moran_i`, `niches_contact_score`, `coexpression_log_odds` | the field methods on the same stratum (association; [`super::field_methods`]), each with its method's `cellphonedb_se`, `_df`, `_p` (`spatialdm_`, `niches_`, `coexpression_` likewise). `cellphonedb_score` is CellChat's law-of-mass-action product (mean ligand in the sender type × mean receptor in the receiver type), not CellPhoneDB's mean of the two means, tested under CellPhoneDB's cell-type label permutation; the first three are tested on their permutation null's moments, so their `_se` and `_df` are NaN by definition, only `coexpression_` has an SE |
+//! | `cellphonedb_score`, `spatialdm_moran_i`, `niches_contact_score`, `coexpression_log_odds` | the field methods on the same stratum's cells (co-expression of ligand and receptor, not an effect; [`super::field_methods`]), each with its method's `cellphonedb_se`, `_df`, `_p` (`spatialdm_`, `niches_`, `coexpression_` likewise): CellPhoneDB's mean and permutation p (a line other than a type pair's: its pair of smallest p, uncorrected), SpatialDM's global Moran's I and z-score p, NICHES's neighbourhood-to-cell value averaged over the receivers (no p), pinto's co-expression log odds; only `coexpression_` has an SE |
 //! | `marginal_cor` | Pearson correlation of the response and `log1p` contact ligand over competent receivers, on its own scale (association) |
 //! | `effect_unadj` | the unadjusted difference: mean response of the exposed minus mean response of the unexposed, over competent receivers, every receiver weighted 1 and nothing adjusted for (association) |
 //! | `effect_ipw` | the competent effect by overlap weights alone, no outcome model: the Hájek overlap-weighted contrast (exposed weighted `1 − e`, unexposed `e`, normalized within each arm), the overlap population's (ATO) effect as `effect_dr`'s, despite its name not inverse-probability weighting; consistent if the propensity is right; with `_se`, `_lo`, `_hi`, `_df`, `_p` |
@@ -136,7 +136,8 @@ use super::curve::threshold_curve;
 use super::dose::Exposure;
 use super::effects::{ScopeEffects, Sensitivity};
 use super::field_methods::{
-    field_method_results, FieldMethodResults, PairExpression, Stratum, TypeLabels,
+    field_method_results, FieldMethodResults, PairExpression, PairMethodInputs, Stratum,
+    SubunitCounts, TypeLabels,
 };
 use super::fits::{LigandShare, Rows};
 use super::inference::Estimate;
@@ -148,7 +149,7 @@ use super::rows::{stratum_kind, CurvePoint, EffectRow};
 use super::thresholds::{aligned, pair_exposure, thresholds};
 use super::timing;
 use super::tissue::{Scope, Tissue};
-use legume_numeric::matrix::rand_util::mix_seed;
+use legume_numeric::matrix::rand_util::{mix_seed, name_seed};
 
 /// A pair's raw data on the tissue's rows.
 pub struct PairData<'a> {
@@ -156,6 +157,13 @@ pub struct PairData<'a> {
     pub receptor: &'a str,
     pub ligand_counts: &'a [f64],
     pub receptor_counts: &'a [f64],
+    /// A complex ligand's or receptor's subunits' counts, which the field
+    /// methods read each.
+    pub subunits: SubunitCounts<'a>,
+    /// The seed of the field methods' shuffles: the pair's own under the
+    /// run's seed ([`field_method_seed`]), a simulated run's its own so its
+    /// replicates draw apart.
+    pub shuffle_seed: u64,
     /// `(weight, non-zero counts by row)` for each program gene.
     pub targets: &'a [(f64, &'a [(u32, f32)])],
     /// The program reweighted (hub targets down-weighted by
@@ -372,8 +380,10 @@ struct BesideEstimatorsInputs<'a> {
     sender_receiver_type_pair: Option<(Option<u32>, u32)>,
     /// The pair's ligand and receptor as the field methods read them.
     expression: PairExpression,
-    /// The cell types the cell-type test (`cellphonedb_*`) reads.
-    cell_types: TypeLabels<'a>,
+    /// The cell types CellPhoneDB reads as clusters, the seed of its
+    /// shuffles (the pair's own, [`field_method_seed`]) and SpatialDM's
+    /// kernel for the pair.
+    method_inputs: PairMethodInputs<'a>,
     /// The pair's responses, one per weighting of its program, and
     /// `log1p` of each receiver's dose: what `marginal_cor` correlates.
     responses: &'a [Response],
@@ -400,8 +410,16 @@ impl<'a> PairReads<'a> {
                 .map_or(tissue.exposure_contacts(), |c| &c.exposure_contacts),
             sender_receiver_type_pair: community
                 .and_then(super::link_community_scope::CommunityScope::sender_receiver_type_pair),
-            expression: PairExpression::new(tissue, pair.ligand_counts, pair.receptor_counts),
-            cell_types: TypeLabels::of(tissue),
+            expression: PairExpression::new(
+                tissue,
+                (pair.ligand_counts, pair.receptor_counts),
+                pair.subunits,
+            ),
+            method_inputs: PairMethodInputs {
+                labels: TypeLabels::of(tissue),
+                seed: pair.shuffle_seed,
+                kernel: tissue.field_methods.kernel(pair.ligand, pair.receptor),
+            },
             responses,
             log_dose: ex.dose.iter().map(|d| d.ln_1p()).collect(),
         });
@@ -478,7 +496,7 @@ impl BesideEstimatorsInputs<'_> {
                 .or(receiver_type.map(|t| (None, t))),
         };
         let field_methods =
-            field_method_results(tissue, &stratum, &self.expression, &self.cell_types);
+            field_method_results(tissue, &stratum, &self.expression, &self.method_inputs);
         let marginal_cor = combine(
             &self
                 .responses
@@ -488,6 +506,13 @@ impl BesideEstimatorsInputs<'_> {
         );
         (field_methods, marginal_cor)
     }
+}
+
+/// The seed of a pair's field-method shuffles under the run's `seed`: its
+/// names' ([`name_seed`]), so a pair draws the same shuffles whatever else
+/// a run holds and in whatever order its pairs run.
+pub(super) fn field_method_seed(seed: u64, ligand: &str, receptor: &str) -> u64 {
+    name_seed(seed, &format!("{ligand}\0{receptor}"))
 }
 
 /// The row regular `lra` writes for one stratum of a pair ([`PairReads::row`]):

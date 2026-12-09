@@ -199,6 +199,7 @@ fn region_run(t: &Tissue, p: &RegionPair, (effect_pve, region): (f64, Option<u32
         target_bin_means: &[3.0, 2.0, 2.5],
         competent: &p.competent,
         receptor_counts: &p.receptor,
+        receptor_subunits: None,
         confounder_gene: None,
         reference_position_of_target: None,
     };

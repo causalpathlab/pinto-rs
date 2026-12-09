@@ -1,6 +1,8 @@
 //! The commands from input to tables: `pinto lra` and `pinto lra simulate`.
 
+use super::estimate::field_method_seed;
 use super::estimate::{estimate_pair_shared, LinesFor, PairData};
+use super::field_methods::SubunitCounts;
 use super::fits::LigandShare;
 use super::genes::GeneStore;
 use super::ligand_propensities::ligand_shares;
@@ -68,6 +70,9 @@ impl Progress {
 pub(super) struct Prepared {
     pub(super) tissue: Tissue,
     pub(super) pairs: Vec<Pair>,
+    /// What the field methods used over every pair of the run, a shard's
+    /// too, for the manifest.
+    field_methods: crate::util::metadata::FieldMethodsRecord,
     /// Pairs the full analysis would estimate, of which `pairs` are kept.
     n_all: usize,
     /// Each kept pair's place among those `n_all`, and with `--shard` the
@@ -113,12 +118,12 @@ impl Prepared {
     /// `p` as the estimate reads it: on the ligand counts `lig` (its own,
     /// or a null draw's), its receptor counts `rec`, and its two program
     /// weightings ([`Prepared::program_weightings`]), the second read when
-    /// it keeps enough targets.
+    /// it keeps enough targets; a complex's subunits' counts `subunits`.
     pub(super) fn pair_data<'a>(
         &self,
         p: &'a Pair,
-        lig: &'a [f64],
-        rec: &'a [f64],
+        (lig, rec): (&'a [f64], &'a [f64]),
+        subunits: SubunitCounts<'a>,
         (plain, specific): (&'a Program<'_>, &'a Program<'_>),
     ) -> PairData<'a> {
         PairData {
@@ -126,6 +131,8 @@ impl Prepared {
             receptor: &p.receptor,
             ligand_counts: lig,
             receptor_counts: rec,
+            subunits,
+            shuffle_seed: field_method_seed(self.eopts.seed, &p.ligand, &p.receptor),
             targets: plain,
             reweighted: (specific.len() >= INTERNALS.min_targets).then_some(specific.as_slice()),
             n_removed: p.n_removed,
@@ -138,6 +145,17 @@ impl Prepared {
 
     pub(super) fn receptor_counts(&self, p: &Pair) -> Vec<f64> {
         self.complex_counts(&p.receptor_genes)
+    }
+
+    /// Each subunit's counts of a complex, `None` for a single gene.
+    pub(super) fn subunit_counts(&self, genes: &[usize]) -> Option<Vec<Vec<f64>>> {
+        let n = self.tissue.n();
+        (genes.len() > 1).then(|| {
+            genes
+                .iter()
+                .map(|g| self.store.dense(self.local[g], n))
+                .collect()
+        })
     }
 
     /// A complex is present to the extent its scarcest subunit is.
@@ -197,7 +215,7 @@ fn build_tissue(
         seed: inp.settings.seed,
         ..TissueOpts::default()
     };
-    Ok(Tissue::build(
+    let mut tissue = Tissue::build(
         &TissueInputs {
             coords: inp.coords,
             section: inp.cell_section,
@@ -211,7 +229,25 @@ fn build_tissue(
         },
         &topts,
     )?
-    .with_cell_type_names(inp.cell_type.map_or_else(Vec::new, |(_, n)| n.to_vec())))
+    .with_cell_type_names(inp.cell_type.map_or_else(Vec::new, |(_, n)| n.to_vec()));
+    tissue
+        .field_methods
+        .configure(&inp.settings.field_methods)?;
+    Ok(tissue)
+}
+
+/// The run's options as the manifest records them: the genes left out of
+/// the identity, so the viewer draws the receivers as they were without
+/// the files that decided them, and what the field methods used.
+pub(super) fn recorded_options(
+    a: &Settings<'_>,
+    prep: &Prepared,
+) -> crate::util::metadata::LraOptions {
+    crate::util::metadata::LraOptions {
+        identity_excluded: prep.identity_excluded.clone(),
+        field_methods: Some(prep.field_methods.clone()),
+        ..a.options()
+    }
 }
 
 /// The estimator's options: the fixed settings and the run's seed.
@@ -280,7 +316,12 @@ pub(super) fn prepare(inp: &RunInputs<'_>) -> anyhow::Result<Prepared> {
     let (identity, identity_bin) = identity_bins(inp.data, inp.axis, &excluded, inp.cell_section)?;
     let tissue = build_tissue(inp, &identity, &identity_bin, &log1p_depth)?;
     debug_assert_eq!(tissue.cell, receivers);
+    let field_methods = (tissue.field_methods).record(
+        &a.field_methods,
+        pairs.iter().map(|p| (&*p.ligand, &*p.receptor)),
+    );
     let mut prep = Prepared {
+        field_methods,
         tissue,
         pairs,
         n_all,
@@ -458,7 +499,19 @@ fn estimate_one(
 ) -> Vec<rows::EffectRow> {
     let rec = prep.receptor_counts(p);
     let (plain, specific) = prep.program_weightings(p);
-    let data = prep.pair_data(p, lig, &rec, (&plain, &specific));
+    // the field methods read a complex's subunits, on the lines that carry them
+    let parts = |genes: &[usize]| {
+        lines
+            .every_method()
+            .then(|| prep.subunit_counts(genes))
+            .flatten()
+    };
+    let (lig_parts, rec_parts) = (parts(&p.ligand_genes), parts(&p.receptor_genes));
+    let subunits = SubunitCounts {
+        ligand: lig_parts.as_deref(),
+        receptor: rec_parts.as_deref(),
+    };
+    let data = prep.pair_data(p, (lig, &rec), subunits, (&plain, &specific));
     estimate_pair_shared(&prep.tissue, &data, &prep.eopts, share, lines).unwrap_or_else(|e| {
         warn!(target: LOG_TARGET, "{}-{}: {e}", p.ligand, p.receptor);
         Vec::new()
@@ -503,12 +556,7 @@ fn table_record(a: &Settings<'_>, prep: &Prepared) -> TableRecord {
         manifest: std::path::absolute(a.manifest).unwrap_or_else(|_| a.manifest.to_path_buf()),
         from_run: a.from_run,
         abf_prior_scale: a.abf_prior_scale,
-        // The genes left out of the identity, so the viewer draws the
-        // receivers as they were without the files that decided them.
-        options: crate::util::metadata::LraOptions {
-            identity_excluded: prep.identity_excluded.clone(),
-            ..a.options()
-        },
+        options: recorded_options(a, prep),
         reference_record: prep.reference_record.clone(),
         n_all: prep.n_all,
         tissue: prep.tissue_key.clone(),
@@ -967,6 +1015,8 @@ fn fit_reference_program_genes(
 struct PairSim {
     ligand: Vec<f64>,
     receptor: Vec<f64>,
+    /// A complex receptor's subunits' counts, `None` for a single gene.
+    receptor_subunits: Option<Vec<Vec<f64>>>,
     competent: Vec<bool>,
     weights: Vec<f64>,
     bin_means: Vec<f64>,
@@ -994,6 +1044,7 @@ impl PairSim {
         Self {
             ligand,
             receptor,
+            receptor_subunits: prep.subunit_counts(&p.receptor_genes),
             competent,
             weights,
             bin_means: simulate::target_bin_means(tissue, &genes),
@@ -1015,6 +1066,7 @@ impl PairSim {
             target_bin_means: &self.bin_means,
             competent: &self.competent,
             receptor_counts: &self.receptor,
+            receptor_subunits: self.receptor_subunits.as_deref(),
             confounder_gene,
             reference_position_of_target: self.reference_position_of_target.as_deref(),
         }
@@ -1279,6 +1331,7 @@ pub(super) fn run_grid(
             .transpose()?,
         cell_types: simulate::SimCellTypes::names(cell_types.as_ref()),
         planted_groups: planted_groups(a),
+        field_methods: Some(prep.field_methods.clone()),
     };
     let mine: Vec<usize> = match shard {
         Some(s) => {
@@ -1449,6 +1502,7 @@ fn finish_sim(
             plant_region,
             reference_provenance,
             cell_types,
+            field_methods,
             ..
         } => {
             let rows: Vec<simulate::SimRow> = runs.into_iter().filter_map(|r| r.row).collect();
@@ -1466,8 +1520,10 @@ fn finish_sim(
                 None => {}
             }
             let table = crate::lr_activity::recorded(Path::new(&path));
+            let field_methods = field_methods.clone();
             record(manifest, (*abf_prior_scale, *tile_width), |o| {
-                o.simulate = Some(table)
+                o.simulate = Some(table);
+                o.simulate_field_methods = field_methods;
             })?;
             crate::util::staging::say(output::sim_summary(&rows, plant_region));
             crate::util::staging::say(format!(
