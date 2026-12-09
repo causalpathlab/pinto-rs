@@ -452,11 +452,14 @@ Each reads the line's stratum's cells (its receivers and the senders in
 contact with them; every cell for the whole tissue) as its whole input,
 from the ligand and receptor counts (a complex its subunits) as
 `log1p(x / sf)`, `sf` a cell's depth over the median depth (scanpy's
-`normalize_total` then `log1p`). None adjusts for a confounder, and none
-reads the response: they score whether ligand and receptor are expressed
-together, which a ligand made by one cell type and a receptor carried by
-another satisfies whatever the receivers do. Each p is one-sided (more
-than chance).
+`normalize_total` then `log1p`). None adjusts for a confounder. As
+published, none reads the response: they score whether ligand and receptor
+are expressed together, which a ligand made by one cell type and a
+receptor carried by another satisfies whatever the receivers do. Each p is
+one-sided (more than chance). The columns below are this published form
+(`--field-methods-read receptor`); by default each method reads the
+receivers' response instead, an adapted method in columns of its own
+(below the list).
 
 - `cellphonedb_score`, `cellphonedb_p`, `cellphonedb_type_pairs_tested`:
   CellPhoneDB's statistical analysis (Efremova 2020; version 5). For each
@@ -497,6 +500,33 @@ than chance).
   in the sender and receptor detected in the receiver over the stratum's
   contacts, its SE clustered by tile as every lra SE is, its p on t.
 
+By default (`--field-methods-read response`) each method reads the
+receivers' response program in the receptor's place: the published
+statistic on lra's response, an adapted method rather than the published
+one, labelled so wherever it is shown ("CellPhoneDB-style score on the
+target program", ...). Its columns are the published form's with `_resp`
+after the method's name: `cellphonedb_resp_score`, `cellphonedb_resp_p`,
+`cellphonedb_resp_type_pairs_tested`, `spatialdm_resp_moran_i`,
+`niches_resp_contact_score`, `coexpression_resp_log_odds`, and so on, with
+`coexpression_resp_lfdr`. The response is the program's own weighting as
+lra reads it, the signed weighted mean of its genes' `log1p(x / sf)`. It
+can be negative and is never undetected, so CellPhoneDB, SpatialDM and
+co-expression read it shifted by its least value on the stratum
+(SpatialDM's I and CellPhoneDB's p are unchanged by the shift), NICHES
+reads it as it is, and a receiver's shifted response counts as detected
+(CellPhoneDB's 10% rule, co-expression's table) above its median over the
+stratum's receivers. About
+half the receivers are so detected by construction: on a stratum of one
+receiver type CellPhoneDB's 10% rule always passes the receiving side, and
+`cellphonedb_resp_type_pairs_tested` tells little there. The response form
+tests whether ligand in contact goes with the receivers'
+program, which a confounder such as cell-type composition produces as
+well: lra's estimators adjust for it, these do not.
+`--field-methods-read receptor` writes the published methods alone,
+`response,receptor` both; the manifest records which
+(`options.field_methods.read`). A table made before the response form
+holds the published form alone.
+
 Each method has three columns beside its statistic, named by the method:
 `cellphonedb_se`, `cellphonedb_df`, `cellphonedb_p` (likewise `spatialdm_`,
 `niches_` and `coexpression_`), the same four for every method so one
@@ -516,9 +546,12 @@ expression over every cell) writes `cells.tsv` (each cell's section,
 coordinates, cell type and size factor), `settings.json`, and per run
 `run-<seed>/` with `run.json` (the pair, scenario, CellPhoneDB's shuffle
 seed and SpatialDM's kernel), `expression.tsv` (each ligand and receptor
-subunit as `log1p(x / sf)`), `members.tsv` (each stratum's receivers and
-senders) and `strata.tsv` (pinto's result of each method per stratum,
-under the table's column names), then `export.json` naming the call. DIR
+subunit as `log1p(x / sf)`, and the receivers' response the response form
+reads, `response`), `members.tsv` (each stratum's receivers and senders)
+and `strata.tsv` (pinto's result of each method per stratum in each form
+the run reads, under the table's column names, with the response form's
+`response_floor` and `response_detected_above` on the stratum), then
+`export.json` naming the call. DIR
 must be empty, or shared only by the call's shards. Each tool is then run
 on a stratum's cells, its sections laid far apart in one frame.
 

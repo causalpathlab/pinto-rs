@@ -31,6 +31,13 @@ pub enum EstimateColumn {
     SpatialdmMoranI,
     NichesContactScore,
     CoexpressionLogOdds,
+    /// The field methods' response form (`--field-methods-read
+    /// response`): each published statistic on the receivers' response
+    /// program in the receptor's place, an adapted method.
+    CellphonedbRespScore,
+    SpatialdmRespMoranI,
+    NichesRespContactScore,
+    CoexpressionRespLogOdds,
 }
 
 /// What the plot needs to know of an estimate.
@@ -134,6 +141,34 @@ impl EstimateColumn {
                 "co-expression",
                 false,
             ),
+            CellphonedbRespScore => (
+                "cellphonedb_resp_score",
+                "cellphonedb_resp_p",
+                "CellPhoneDB-style score on the target program (adapted)",
+                "CellPhoneDB on program",
+                false,
+            ),
+            SpatialdmRespMoranI => (
+                "spatialdm_resp_moran_i",
+                "spatialdm_resp_p",
+                "SpatialDM-style Moran's I on the target program (adapted)",
+                "SpatialDM on program",
+                false,
+            ),
+            NichesRespContactScore => (
+                "niches_resp_contact_score",
+                "niches_resp_p",
+                "NICHES-style score on the target program (adapted)",
+                "NICHES on program",
+                false,
+            ),
+            CoexpressionRespLogOdds => (
+                "coexpression_resp_log_odds",
+                "coexpression_resp_p",
+                "co-expression log odds on the target program (adapted)",
+                "co-expression on program",
+                false,
+            ),
         };
         About {
             column,
@@ -154,9 +189,30 @@ impl EstimateColumn {
         self.about().p
     }
 
+    /// The same field method in its other form (the published one reading
+    /// the receptor, the adapted one reading the response); `None` for
+    /// lra's estimators.
+    pub fn other_form(self) -> Option<Self> {
+        use EstimateColumn::*;
+        let pairs = [
+            (CellphonedbScore, CellphonedbRespScore),
+            (SpatialdmMoranI, SpatialdmRespMoranI),
+            (NichesContactScore, NichesRespContactScore),
+            (CoexpressionLogOdds, CoexpressionRespLogOdds),
+        ];
+        pairs.into_iter().find_map(|(a, b)| match self {
+            s if s == a => Some(b),
+            s if s == b => Some(a),
+            _ => None,
+        })
+    }
+
     /// Whether it has a test: NICHES gives none, its p NaN on every row.
     pub fn has_test(self) -> bool {
-        self != Self::NichesContactScore
+        !matches!(
+            self,
+            Self::NichesContactScore | Self::NichesRespContactScore
+        )
     }
 
     /// Its name in words, for its axis.
@@ -388,6 +444,22 @@ pub fn read_rows(
     use crate::lr_activity::ligand_effect::output::read_pooled_columns;
     use anyhow::Context;
     let wanted = [x.column(), x.p_column(), y.column(), y.p_column()];
+    // a field method's column in the form the table was not made with:
+    // named with the one it holds
+    let names = legume_numeric::matrix::parquet::peek_parquet_field_names(path)
+        .with_context(|| format!("reading {path} as a contact-effect table (pinto lra)"))?;
+    let has = |c: &str| names.iter().any(|n| &**n == c);
+    for (c, other) in [x, y].map(|e| (e.column(), e.other_form())) {
+        if let Some(other) = other
+            .map(EstimateColumn::column)
+            .filter(|o| !has(c) && has(o))
+        {
+            anyhow::bail!(
+                "{path} has no {c}: its field methods were read in the other form \
+                 (--field-methods-read); it holds {other}"
+            );
+        }
+    }
     let rows = read_pooled_columns(path, &wanted)
         .with_context(|| format!("reading {path} as a contact-effect table (pinto lra)"))?;
     Ok(rows

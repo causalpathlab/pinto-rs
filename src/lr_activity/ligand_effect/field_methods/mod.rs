@@ -18,9 +18,16 @@
 //! What pinto adds is stated as its own. [`FIELD_METHODS_VERSION`] is
 //! recorded in the manifest; a table without it predates these methods.
 //!
-//! None adjusts for a confounder, and none reads the receiver's response:
-//! each scores the co-expression or co-location of ligand and receptor,
-//! with a one-sided p (more than chance). Each reads the stratum's
+//! None adjusts for a confounder. As published, none reads the receiver's
+//! response: each scores the co-expression or co-location of ligand and
+//! receptor, with a one-sided p (more than chance). Each is also run on
+//! the receiver's response in the receptor's place
+//! (`--field-methods-read response`, [`FieldMethodsRead`]): an adapted
+//! method, the published statistic on lra's response (CellPhoneDB-style
+//! score on the target program, and so on), written to its own columns
+//! (`cellphonedb_resp_score`, ...). It tests whether the ligand in contact
+//! goes with the receivers' program, which a confounder such as cell-type
+//! composition produces as well ([`Reading::response`]). Each reads the stratum's
 //! **cells** ([`cells_of`]), its receivers and the senders in contact with
 //! them (every cell for the whole tissue), as its whole input: the
 //! ligand's and the receptor's counts (a complex its subunits) as
@@ -200,14 +207,54 @@ impl PairExpression {
         }
     }
 
+    /// The expression as the methods read it.
+    pub fn view(&self) -> PairView<'_> {
+        PairView {
+            ligand: &self.ligand,
+            receptor: &self.receptor,
+            ligand_parts: self.ligand_parts.as_deref(),
+            receptor_parts: self.receptor_parts.as_deref(),
+        }
+    }
+
     /// The ligand's subunits (itself for a single gene).
     pub fn ligand_subunits(&self) -> Vec<&[f64]> {
-        subunits(&self.ligand, self.ligand_parts.as_deref())
+        self.view().ligand_subunits()
     }
 
     /// The receptor's subunits (itself for a single gene).
     pub fn receptor_subunits(&self) -> Vec<&[f64]> {
-        subunits(&self.receptor, self.receptor_parts.as_deref())
+        self.view().receptor_subunits()
+    }
+}
+
+/// One pair's expression as a method reads it, borrowed: the ligand and
+/// the receiving side (the receptor, or the response in its place), each
+/// a value per row and, for a complex, its subunits'.
+#[derive(Clone, Copy)]
+pub struct PairView<'e> {
+    ligand: &'e [f64],
+    receptor: &'e [f64],
+    ligand_parts: Option<&'e [Vec<f64>]>,
+    receptor_parts: Option<&'e [Vec<f64>]>,
+}
+
+impl<'e> PairView<'e> {
+    /// The same ligand, `y` (a value per row) the receiving side.
+    pub fn receiving(self, y: &'e [f64]) -> Self {
+        Self {
+            receptor: y,
+            receptor_parts: None,
+            ..self
+        }
+    }
+
+    fn ligand_subunits(&self) -> Vec<&'e [f64]> {
+        subunits(self.ligand, self.ligand_parts)
+    }
+
+    fn receptor_subunits(&self) -> Vec<&'e [f64]> {
+        subunits(self.receptor, self.receptor_parts)
     }
 }
 
@@ -215,6 +262,143 @@ fn subunits<'a>(whole: &'a [f64], parts: Option<&'a [Vec<f64>]>) -> Vec<&'a [f64
     match parts {
         Some(p) => p.iter().map(Vec::as_slice).collect(),
         None => vec![whole],
+    }
+}
+
+/// What the field methods read on the receiving side
+/// (`--field-methods-read`): the receptor, as their published tools do,
+/// and the receiver's response in its place, which makes each an adapted
+/// method; at least one of them.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldMethodsRead {
+    pub response: bool,
+    pub receptor: bool,
+}
+
+impl FieldMethodsRead {
+    /// The forms `forms` names.
+    pub fn of(forms: &[FieldMethodsForm]) -> Self {
+        Self {
+            response: forms.contains(&FieldMethodsForm::Response),
+            receptor: forms.contains(&FieldMethodsForm::Receptor),
+        }
+    }
+
+    /// Whether `form` is read.
+    pub fn reads(self, form: FieldMethodsForm) -> bool {
+        match form {
+            FieldMethodsForm::Response => self.response,
+            FieldMethodsForm::Receptor => self.receptor,
+        }
+    }
+
+    /// The forms read, in [`FieldMethodsForm::ALL`]'s order.
+    pub fn forms(self) -> impl Iterator<Item = FieldMethodsForm> {
+        FieldMethodsForm::ALL
+            .into_iter()
+            .filter(move |&f| self.reads(f))
+    }
+
+    /// The default: the response alone.
+    pub const RESPONSE: Self = Self {
+        response: true,
+        receptor: false,
+    };
+    /// The published methods alone: what a table before the response form
+    /// was read with.
+    pub const RECEPTOR: Self = Self {
+        response: false,
+        receptor: true,
+    };
+    pub const BOTH: Self = Self {
+        response: true,
+        receptor: true,
+    };
+
+    /// The forms read, as `--field-methods-read` names them.
+    pub fn names(self) -> Vec<String> {
+        self.forms()
+            .map(|f| crate::util::cli::value_name(&f))
+            .collect()
+    }
+}
+
+/// One form of the field methods, as `--field-methods-read` names it.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldMethodsForm {
+    /// The receiver's response in the receptor's place: adapted methods.
+    Response,
+    /// The receptor: the methods as published.
+    Receptor,
+}
+
+impl FieldMethodsForm {
+    /// Every form, the default first.
+    pub const ALL: [Self; 2] = [Self::Response, Self::Receptor];
+
+    /// The prefix of `method`'s columns in this form: the method's name
+    /// (`cellphonedb`) as published, `_resp` after it (`cellphonedb_resp`)
+    /// for the response form.
+    pub fn method(self, method: &str) -> String {
+        match self {
+            Self::Receptor => method.into(),
+            Self::Response => format!("{method}_resp"),
+        }
+    }
+
+    /// A field method's column as this form names it ([`Self::method`],
+    /// [`response_column`]).
+    pub fn column(self, published: &str) -> String {
+        match self {
+            Self::Receptor => published.into(),
+            Self::Response => response_column(published),
+        }
+    }
+}
+
+impl Default for FieldMethodsRead {
+    fn default() -> Self {
+        Self::RESPONSE
+    }
+}
+
+/// How the response form reads the response on a stratum: CellPhoneDB,
+/// SpatialDM and co-expression read `y - floor`, detected (CellPhoneDB's
+/// share, co-expression's table) where it is above `detected_above`;
+/// NICHES reads `y`. The receptor is read as it is, detected above 0
+/// ([`Reading::RECEPTOR`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading {
+    pub floor: f64,
+    pub detected_above: f64,
+}
+
+impl Reading {
+    pub const RECEPTOR: Self = Self {
+        floor: 0.0,
+        detected_above: 0.0,
+    };
+
+    /// The response `y` (signed, never undetected) on a stratum whose
+    /// cells are `cells` and receivers `receivers`: shifted by its least
+    /// value over the cells, so CellPhoneDB's means and SpatialDM's sums
+    /// are of non-negative values (SpatialDM's I is unchanged by the shift,
+    /// CellPhoneDB's p too), and detected above the receivers' median of
+    /// the shifted values, so every stratum's receivers split into high and
+    /// low halves. `RECEPTOR` without receivers. So about half the
+    /// receivers count as detected by construction: on a stratum of one
+    /// receiver type CellPhoneDB's 10% rule always passes the receiving
+    /// side, and co-expression's receiving margin is near one half.
+    pub fn response(y: &[f64], cells: &[usize], receivers: &[u32]) -> Self {
+        let floor = cells.iter().map(|&i| y[i]).fold(f64::INFINITY, f64::min);
+        let mut shifted: Vec<f64> = receivers.iter().map(|&j| y[j as usize] - floor).collect();
+        match crate::util::common::median(&mut shifted) {
+            Some(detected_above) => Self {
+                floor,
+                detected_above,
+            },
+            None => Self::RECEPTOR,
+        }
     }
 }
 
@@ -236,6 +420,19 @@ pub const METHOD_COLUMNS: [(&str, &str, Pick); 4] = [
         f.coexpression_log_odds
     }),
 ];
+
+/// A field method's column (`cellphonedb_score`, `cellphonedb_p`,
+/// `coexpression_lfdr`, ...) as its response form names it: `_resp` after
+/// the method's name (`cellphonedb_resp_score`, `cellphonedb_resp_p`,
+/// `coexpression_resp_lfdr`). Any other column as it is.
+pub fn response_column(column: &str) -> String {
+    (METHOD_COLUMNS.iter())
+        .find_map(|(method, ..)| {
+            let rest = column.strip_prefix(method)?;
+            (rest.starts_with('_')).then(|| FieldMethodsForm::Response.method(method) + rest)
+        })
+        .unwrap_or_else(|| column.into())
+}
 
 /// The field methods' results on one stratum ([`field_method_results`]).
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -272,31 +469,61 @@ impl FieldMethodResults {
 }
 
 /// Every field method on one pair's `expression`, read on `stratum` with
-/// the cell types `labels`, at the cost of the stratum's cells and contacts.
-pub fn field_method_results(
+/// the cell types `labels`, at the cost of the stratum's cells and
+/// contacts, in each form asked: as published, on the receptor
+/// (`receptor`), and adapted, on the receivers' response `y` (a value per
+/// row, `Some`) in the receptor's place, read on the stratum as
+/// [`Reading::response`] says; each `NONE` where not asked. The stratum's
+/// cells and their geometry are read once for both.
+pub fn field_method_forms(
     tissue: &Tissue,
     stratum: &Stratum<'_>,
     expression: &PairExpression,
+    (receptor, response): (bool, Option<&[f64]>),
     pair: &PairMethodInputs<'_>,
-) -> FieldMethodResults {
+) -> (FieldMethodResults, FieldMethodResults) {
     let roles = stratum.roles(tissue.n());
     let cells = cells_of(&roles);
-    let (cellphonedb_celltype_test, cellphonedb_type_pairs_tested) =
-        cellphonedb_celltype_test(pair.labels.as_ref(), stratum, &cells, expression, pair.seed);
     let setup = &tissue.field_methods;
     let geometry = setup.geometry(tissue, &cells);
-    FieldMethodResults {
-        cellphonedb_celltype_test,
-        cellphonedb_type_pairs_tested,
-        spatialdm_bivariate_moran: spatialdm_global(
-            setup,
-            (&geometry, &cells),
-            pair.kernel,
-            expression,
-        ),
-        niches_contact_score: niches_neighborhood_to_cell((&geometry, &cells), &roles, expression),
-        coexpression_log_odds: coexpression(tissue, stratum, expression),
-    }
+    // `values` read by CellPhoneDB, SpatialDM and co-expression, the
+    // receiving side detected above `detected_above`; `raw` by NICHES
+    let on = |values: PairView<'_>, raw: PairView<'_>, detected_above: f64| {
+        let (cellphonedb_celltype_test, cellphonedb_type_pairs_tested) = cellphonedb_celltype_test(
+            pair.labels.as_ref(),
+            stratum,
+            &cells,
+            (values, detected_above),
+            pair.seed,
+        );
+        FieldMethodResults {
+            cellphonedb_celltype_test,
+            cellphonedb_type_pairs_tested,
+            spatialdm_bivariate_moran: spatialdm_global(
+                setup,
+                (&geometry, &cells),
+                pair.kernel,
+                values,
+            ),
+            niches_contact_score: niches_neighborhood_to_cell((&geometry, &cells), &roles, raw),
+            coexpression_log_odds: coexpression(tissue, stratum, (values, detected_above)),
+        }
+    };
+    let view = expression.view();
+    let published = match receptor {
+        true => on(view, view, Reading::RECEPTOR.detected_above),
+        false => FieldMethodResults::NONE,
+    };
+    let adapted = response.map_or(FieldMethodResults::NONE, |y| {
+        let reading = Reading::response(y, &cells, stratum.receiver_rows);
+        let shifted: Vec<f64> = y.iter().map(|x| x - reading.floor).collect();
+        on(
+            view.receiving(&shifted),
+            view.receiving(y),
+            reading.detected_above,
+        )
+    });
+    (published, adapted)
 }
 
 /// What the field methods read on one stratum of one pair: what
@@ -309,26 +536,30 @@ pub struct StratumInputs<'a> {
     /// `None` for any; what CellPhoneDB's cluster pairs are read for.
     pub sender_receiver_type_pair: Option<(Option<u32>, u32)>,
     /// The pair's expression and its other inputs (its shuffles' seed and
-    /// SpatialDM kernel), the same on every stratum of the pair.
+    /// SpatialDM kernel), the same on every stratum of the pair; where the
+    /// run reads the response form, the receivers' response (a value per
+    /// row) and how it is read on this stratum ([`Reading::response`]).
     pub expression: &'a PairExpression,
+    pub response: Option<(&'a [f64], Reading)>,
     pub pair: &'a PairMethodInputs<'a>,
 }
 
 impl<'a> StratumInputs<'a> {
-    /// What [`field_method_results`] reads given the same arguments.
+    /// What [`field_method_forms`] reads given the same arguments.
     pub fn new(
         tissue: &Tissue,
         stratum: &Stratum<'_>,
-        expression: &'a PairExpression,
+        (expression, response): (&'a PairExpression, Option<&'a [f64]>),
         pair: &'a PairMethodInputs<'a>,
     ) -> Self {
         let roles = stratum.roles(tissue.n());
+        let cells = cells_of(&roles);
+        let response = response.map(|y| (y, Reading::response(y, &cells, stratum.receiver_rows)));
         Self {
-            cells: (cells_of(&roles).into_iter())
-                .map(|i| (i, roles[i]))
-                .collect(),
+            cells: cells.into_iter().map(|i| (i, roles[i])).collect(),
             sender_receiver_type_pair: stratum.sender_receiver_type_pair,
             expression,
+            response,
             pair,
         }
     }
@@ -383,7 +614,7 @@ fn cellphonedb_celltype_test(
     labels: Option<&TypeLabels<'_>>,
     stratum: &Stratum<'_>,
     cells: &[usize],
-    expression: &PairExpression,
+    (expression, detected_above): (PairView<'_>, f64),
     seed: u64,
 ) -> (MethodResult, usize) {
     let Some(labels) = labels else {
@@ -399,7 +630,7 @@ fn cellphonedb_celltype_test(
         labels.codes,
         labels.k,
         cells,
-        (&l, &r),
+        (&l, &r, detected_above),
         in_pair,
         cellphonedb::PERMUTATIONS,
         seed,
@@ -421,7 +652,7 @@ fn spatialdm_global(
     setup: &FieldMethodSetup,
     (geometry, cells): (&StratumGeometry, &[usize]),
     kernel: spatialdm::Kernel,
-    expression: &PairExpression,
+    expression: PairView<'_>,
 ) -> MethodResult {
     let w = geometry.spatialdm(setup, kernel);
     let l = spatialdm::subunit_mean(&expression.ligand_subunits(), cells);
@@ -439,7 +670,7 @@ fn spatialdm_global(
 fn niches_neighborhood_to_cell(
     (geometry, cells): (&StratumGeometry, &[usize]),
     roles: &[CellRole],
-    expression: &PairExpression,
+    expression: PairView<'_>,
 ) -> MethodResult {
     let n = geometry.niches();
     let l = niches::subunit_product(&expression.ligand_subunits(), cells);
@@ -476,6 +707,8 @@ pub struct FieldMethodOptions<'a> {
     pub spatialdm_l: Option<f64>,
     pub spatialdm_categories: Option<&'a str>,
     pub spatialdm_spots: bool,
+    /// `--field-methods-read`.
+    pub read: FieldMethodsRead,
 }
 
 /// SpatialDM's kernel for a CellChatDB category, as its global test
@@ -540,6 +773,8 @@ pub struct FieldMethodSetup {
     pub spatialdm_l: f64,
     pub spatialdm_single_cell: bool,
     pub spatialdm_categories: Categories,
+    /// What the methods read on the receiving side.
+    pub read: FieldMethodsRead,
     geometry: Mutex<FxHashMap<Box<[usize]>, Arc<StratumGeometry>>>,
     /// About the most bytes the strata's geometry is kept in
     /// ([`FieldMethodSetup::keep_geometry_within`]).
@@ -547,12 +782,15 @@ pub struct FieldMethodSetup {
 }
 
 impl FieldMethodSetup {
-    /// SpatialDM at length scale `l`, single-cell, every pair secreted.
+    /// SpatialDM at length scale `l`, single-cell, every pair secreted;
+    /// both forms read until the run's choice is set
+    /// ([`FieldMethodSetup::configure`]).
     pub fn new(spatialdm_l: f64) -> Self {
         Self {
             spatialdm_l,
             spatialdm_single_cell: true,
             spatialdm_categories: HashMap::new(),
+            read: FieldMethodsRead::BOTH,
             geometry: Mutex::default(),
             geometry_cap: usize::MAX,
         }
@@ -565,6 +803,7 @@ impl FieldMethodSetup {
             self.spatialdm_l = l;
         }
         self.spatialdm_single_cell = !opts.spatialdm_spots;
+        self.read = opts.read;
         if let Some(path) = opts.spatialdm_categories {
             self.spatialdm_categories = read_categories(path)?;
         }
@@ -596,6 +835,7 @@ impl FieldMethodSetup {
                 .map(|p| crate::lr_activity::recorded(std::path::Path::new(p))),
             spatialdm_contact_pairs: contact,
             spatialdm_unlisted_pairs: unlisted,
+            read: self.read,
         }
     }
 
@@ -718,17 +958,19 @@ impl StratumGeometry {
 fn coexpression(
     tissue: &Tissue,
     stratum: &Stratum<'_>,
-    expression: &PairExpression,
+    (expression, detected_above): (PairView<'_>, f64),
 ) -> MethodResult {
     let contacts = stratum.exposure_contacts;
-    let (ligand, receptor) = (&expression.ligand, &expression.receptor);
+    let (ligand, receptor) = (expression.ligand, expression.receptor);
     // per tile, its 2 × 2 table: instances in each of [11, 10 (ligand only),
-    // 01, 00]; a gene is detected where its log1p is positive
+    // 01, 00]; the ligand is detected where its log1p is positive, the
+    // receiving side above `detected_above` (the receptor's 0, the shifted
+    // response's receivers' median)
     let tiles = tissue.cf.n_clusters();
     let mut tables = vec![[0usize; 4]; tiles];
     for &j in stratum.receiver_rows {
         let j = j as usize;
-        let r = receptor[j] > 0.0;
+        let r = receptor[j] > detected_above;
         let tile = &mut tables[tissue.cf.cluster[j] as usize];
         for &i in &contacts.adj[j] {
             // sender i, receiver j

@@ -398,3 +398,73 @@ fn view_export_draws_the_estimates_plot_as_asked() {
     .unwrap();
     assert!(open.export_still(&bad).is_err());
 }
+
+/// Each estimate is named on the command line as its column; a field
+/// method's response form is its published form's columns with `_resp`
+/// after the method's name, and each form names the other. A table holding
+/// one form, asked for the other, is refused naming the column it holds.
+#[test]
+fn the_response_form_s_estimates_are_their_own_columns() {
+    use crate::lr_activity::ligand_effect::field_methods::response_column;
+    use crate::view::estimates::{read_rows, EstimateColumn};
+    use clap::ValueEnum;
+    for &e in EstimateColumn::value_variants() {
+        assert_eq!(crate::util::cli::value_name(&e), e.column());
+        if let Some(other) = e.other_form() {
+            assert_eq!(other.other_form(), Some(e));
+            let (receptor, response) = if e.column().contains("_resp") {
+                (other, e)
+            } else {
+                (e, other)
+            };
+            assert_eq!(response_column(receptor.column()), response.column());
+            assert_eq!(response_column(receptor.p_column()), response.p_column());
+            assert!(
+                response.words().contains("target program (adapted)"),
+                "{}",
+                response.words()
+            );
+            assert_eq!(e.has_test(), other.has_test());
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resp.parquet");
+    let one = |v: f32| vec![v];
+    let (score, p, y, y_p) = (one(0.4), one(0.01), one(0.1), one(0.02));
+    let text = |s: &str| -> Vec<Box<str>> { vec![s.into()] };
+    let (section, ligand, receptor) = (text("all"), text("GENE1"), text("GENE2"));
+    write_named_table(
+        &path.to_string_lossy(),
+        "row",
+        &text("0"),
+        &[
+            ("section".into(), Column::Str(&section)),
+            ("ligand".into(), Column::Str(&ligand)),
+            ("receptor".into(), Column::Str(&receptor)),
+            ("cellphonedb_resp_score".into(), Column::F32(&score)),
+            ("cellphonedb_resp_p".into(), Column::F32(&p)),
+            ("effect_outcome".into(), Column::F32(&y)),
+            ("effect_outcome_p".into(), Column::F32(&y_p)),
+        ],
+    )
+    .unwrap();
+    let path = path.to_string_lossy();
+    let rows = read_rows(
+        &path,
+        EstimateColumn::CellphonedbRespScore,
+        EstimateColumn::EffectOutcome,
+    )
+    .unwrap();
+    assert_eq!(rows[0].2[0], 0.4f32 as f64);
+    let e = read_rows(
+        &path,
+        EstimateColumn::CellphonedbScore,
+        EstimateColumn::EffectOutcome,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("has no cellphonedb_score") && e.contains("holds cellphonedb_resp_score"),
+        "{e}"
+    );
+}

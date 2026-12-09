@@ -1,7 +1,7 @@
 //! Writing the `lra` and `lra-simulate` tables.
 
 use super::columns::Columns;
-use crate::lr_activity::ligand_effect::field_methods::FieldMethodResults;
+use crate::lr_activity::ligand_effect::field_methods::{FieldMethodsRead, METHOD_COLUMNS};
 use crate::lr_activity::ligand_effect::null_draws::NullRow;
 use crate::lr_activity::ligand_effect::rows::{CurvePoint, EffectRow};
 use crate::lr_activity::ligand_effect::simulate::{GroupKind, SimRow, StratumRead};
@@ -69,9 +69,14 @@ pub fn refuse_q_value_columns<'a>(mut names: impl Iterator<Item = &'a str>) -> a
 /// `warnings` names, by column, each estimator of the competent effect
 /// without an estimate and why, and each estimator the tile jackknife left
 /// without an SE ([`crate::lr_activity::ligand_effect::report::report`]).
-pub fn write_effects(path: &str, rows: &[EffectRow], q_scope: &str) -> anyhow::Result<()> {
+pub fn write_effects(
+    path: &str,
+    rows: &[EffectRow],
+    q_scope: &str,
+    read: FieldMethodsRead,
+) -> anyhow::Result<()> {
     let mut c = Columns::new(rows);
-    effect_columns(&mut c);
+    effect_columns(&mut c, read);
     c.s("q_scope", |_| q_scope);
     c.write(path)
 }
@@ -88,8 +93,9 @@ impl CarriesEffect for EffectRow {
 }
 
 /// The columns of an effect row, as [`write_effects`] writes them; with
-/// every field method's after them ([`field_method_columns`]).
-pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>) {
+/// every field method's after them in each form `read`
+/// ([`field_method_columns`]).
+pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>, read: FieldMethodsRead) {
     c.s("section", |x| &x.effect().section)
         .s("stratum_kind", |x| &x.effect().stratum_kind)
         .s("ligand", |x| &x.effect().ligand)
@@ -104,9 +110,13 @@ pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>) {
         .method("effect_unadj", |x| x.effect().effects.unadj)
         .method("effect_ipw", |x| x.effect().effects.ipw)
         .method("effect_outcome", |x| x.effect().effects.outcome)
-        .method("effect_dr", |x| x.effect().effects.competent)
-        .f("coexpression_lfdr", |x| x.effect().coexpression_lfdr)
-        .est("effect_dr_section", |x| x.effect().effects.steps[0])
+        .method("effect_dr", |x| x.effect().effects.competent);
+    for form in read.forms() {
+        c.f(&form.column("coexpression_lfdr"), move |x| {
+            x.effect().coexpression_lfdr_in(form)
+        });
+    }
+    c.est("effect_dr_section", |x| x.effect().effects.steps[0])
         .est("effect_dr_spatial", |x| x.effect().effects.steps[1])
         .est("effect_dr_identity", |x| x.effect().effects.steps[2])
         .est("effect_dr_nospill", |x| x.effect().effects.nospill)
@@ -135,7 +145,7 @@ pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>) {
         .f("effect_outcome_hi", |x| {
             x.effect().effects.outcome.interval().1
         });
-    field_method_columns(c, |x| &x.effect().field_methods);
+    field_method_columns(c, read, |x| x.effect());
 }
 
 /// Every field method's columns, read off each line's results by `of`
@@ -171,16 +181,26 @@ pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>) {
 ///   detected in the sender and receptor in the receiver over the
 ///   contacts, its SE tile-clustered, its p on t; the one field method
 ///   with a sampling SE.
+///
+/// Each in the forms `read`: reading the receptor, the published methods,
+/// under these names; reading the response, the adapted methods, under the
+/// same names with `_resp` after the method's ([`FieldMethodsForm::column`](crate::lr_activity::ligand_effect::field_methods::FieldMethodsForm::column):
+/// `cellphonedb_resp_score`, `cellphonedb_resp_se`, ...).
 pub(super) fn field_method_columns<'r, T>(
     c: &mut Columns<'r, T>,
-    of: fn(&T) -> &FieldMethodResults,
+    read: FieldMethodsRead,
+    of: fn(&T) -> &EffectRow,
 ) {
-    for (method, statistic, pick) in super::super::field_methods::METHOD_COLUMNS {
-        c.method_result((method, statistic), move |x| pick(of(x)));
+    for form in read.forms() {
+        for (method, statistic, pick) in METHOD_COLUMNS {
+            c.method_result((&form.method(method), &form.column(statistic)), move |x| {
+                pick(of(x).field_methods_in(form))
+            });
+        }
+        c.i(&form.column("cellphonedb_type_pairs_tested"), move |x| {
+            of(x).field_methods_in(form).cellphonedb_type_pairs_tested
+        });
     }
-    c.i("cellphonedb_type_pairs_tested", move |x| {
-        of(x).cellphonedb_type_pairs_tested
-    });
 }
 
 /// `{table}.null.parquet` ([`super::null_beside`]): one row per pair,
@@ -300,8 +320,13 @@ pub(super) mod sim_cols {
 /// `jackknife_ratio`, `jackknife_vs_rest_ratio`. Every other method on the
 /// planted region (the field methods among them) is on that line alone.
 /// `planted` names the region every run's effect was planted in, if one.
-pub fn write_sim(path: &str, rows: &[SimRow], planted: Option<&str>) -> anyhow::Result<()> {
-    sim_columns(rows, planted).write(path)
+pub fn write_sim(
+    path: &str,
+    rows: &[SimRow],
+    planted: Option<&str>,
+    read: FieldMethodsRead,
+) -> anyhow::Result<()> {
+    sim_columns(rows, planted, read).write(path)
 }
 
 /// A single-scenario call's table: [`write_sim`]'s columns, then `planted`
@@ -316,10 +341,11 @@ pub fn write_sim_scored(
     rows: &[SimRow],
     region: Option<&str>,
     planted: &[bool],
+    read: FieldMethodsRead,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(planted.len() == rows.len(), "a label per row");
     let label: Vec<usize> = planted.iter().map(|&p| usize::from(p)).collect();
-    let mut c = sim_columns(rows, region);
+    let mut c = sim_columns(rows, region, read);
     c.v("planted", label);
     c.write(path)
 }
@@ -388,6 +414,7 @@ pub fn write_sim_strata(
     out: &str,
     (rows, planted): (&[SimRow], Option<&[bool]>),
     names: &[(i64, String)],
+    read: FieldMethodsRead,
 ) -> anyhow::Result<String> {
     use crate::lr_activity::ligand_effect::{report::report, INTERNALS};
     let name = |code: i64| {
@@ -462,13 +489,17 @@ pub fn write_sim_strata(
         .f("sign", |x| x.read.sign)
         .f("truth", |x| x.read.truth)
         .f("truth_exposed", |x| x.read.truth_exposed);
-    effect_columns(&mut c);
+    effect_columns(&mut c, read);
     c.write(&path)?;
     Ok(path)
 }
 
 /// The columns of [`write_sim`].
-fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, SimRow> {
+fn sim_columns<'r>(
+    rows: &'r [SimRow],
+    planted: Option<&'r str>,
+    read: FieldMethodsRead,
+) -> Columns<'r, SimRow> {
     use sim_cols::*;
     let mut c = Columns::new(rows);
     c.s("ligand", |r| &r.ligand)
@@ -500,7 +531,7 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
         .f("misclassified", |r| r.misclassified)
         .f("seconds", |r| r.seconds);
     // the whole tissue's field methods, as its line of the by-stratum table
-    field_method_columns(&mut c, |r| &r.whole().row.field_methods);
+    field_method_columns(&mut c, read, |r| &r.whole().row);
     // the planted region's line of the by-stratum table, NaN without one
     let g = |f: fn(&StratumRead) -> f64| move |r: &SimRow| r.planted_region().map_or(f64::NAN, f);
     c.f(REGION, |r| r.scenario.region.map_or(f64::NAN, f64::from))

@@ -165,6 +165,12 @@ impl crate::util::metadata::LraOptions {
         if let Some(c) = field.and_then(|f| f.spatialdm_categories.clone()) {
             flag("--spatialdm-categories", c);
         }
+        // the forms the table holds, so a rerun's columns are its own
+        if let Some(f) =
+            field.filter(|f| f.read != ligand_effect::field_methods::FieldMethodsRead::default())
+        {
+            flag("--field-methods-read", f.read.names().join(","));
+        }
         if !only.is_empty() {
             flag("--only", only.join(","));
         }
@@ -212,8 +218,9 @@ pub fn lra_long_about() -> String {
          and the contrast's SE from a tile jackknife, the receptor-negative\n\
          effect's clustered). Every contact-effect table line also carries the\n\
          field methods on its stratum's cells, none needing an lc run, each its\n\
-         published tool's algorithm at its defaults. They read the ligand and\n\
-         receptor, never the response, and adjust for nothing:\n\
+         published tool's algorithm at its defaults. As published\n\
+         (--field-methods-read receptor) they read the ligand and receptor,\n\
+         never the response, and adjust for nothing:\n\
          \x20 cellphonedb_score, _p   CellPhoneDB 5: mean of the two cluster means,\n\
          \x20   permutation p over 1000 label shuffles (can be 0), clusters the cell\n\
          \x20   types. A sender type -> receiver type line is CellPhoneDB's own result;\n\
@@ -226,6 +233,14 @@ pub fn lra_long_about() -> String {
          \x20 coexpression_log_odds, _se, _p   pinto's own: Jeffreys log odds of\n\
          \x20   ligand and receptor detected across contacts, tile-clustered SE, and\n\
          \x20   its local fdr (coexpression_lfdr).\n\
+         By default (--field-methods-read response) each reads the receivers'\n\
+         response program in the receptor's place instead, an adapted method\n\
+         in its own columns, _resp after the method: cellphonedb_resp_score, ...,\n\
+         coexpression_resp_lfdr. CellPhoneDB, SpatialDM and co-expression read\n\
+         the response shifted by its least value on the stratum, detected above\n\
+         its median over the stratum's receivers; NICHES reads it as it is. It\n\
+         tests ligand\n\
+         in contact with the program, which composition confounding produces too.\n\
          _se and _df are NaN by definition for the first three. The manifest\n\
          records their settings (field_methods); a table without that record\n\
          predates these methods. They are not --method coexpression-test or\n\

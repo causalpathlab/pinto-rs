@@ -3,6 +3,7 @@
 use super::summary::PooledEffect;
 use super::write::{refuse_q_value_columns, sim_cols, COEXPRESSION_LFDR_BEFORE_0_17_44};
 use super::Estimator;
+use crate::lr_activity::ligand_effect::field_methods::FieldMethodsForm;
 use crate::lr_activity::ligand_effect::simulate::{ConfoundShape, ConfounderKind, Scenario};
 
 /// The effect against one negative control: the effect minus the
@@ -43,8 +44,12 @@ pub struct PairRow {
     /// sorts by.
     pub key: (Box<str>, Box<str>),
     pub warnings: Box<str>,
-    /// Co-expression's local fdr (under the null fitted to the bulk).
-    pub coexpression_lfdr: f64,
+    /// Co-expression's local fdr (under the null fitted to the bulk), in
+    /// the published form (reading the receptor) and in the response form
+    /// (`coexpression_resp_lfdr`); `None` where the table does not hold
+    /// that form (`--field-methods-read`).
+    pub coexpression_lfdr: Option<f64>,
+    pub coexpression_resp_lfdr: Option<f64>,
     /// The pair's own exposure threshold τ (`exposure_threshold`): the one
     /// the counts and the sensitivity fits read.
     pub threshold: f64,
@@ -144,17 +149,7 @@ pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
     let strings = ["section", "ligand", "receptor", "warnings", "q_scope"];
     let names = legume_numeric::matrix::parquet::peek_parquet_field_names(path)?;
     refuse_q_value_columns(names.iter().map(|n| &**n))?;
-    // a table before 0.17.44 names it as it was
-    let lfdr = if names
-        .iter()
-        .any(|n| &**n == COEXPRESSION_LFDR_BEFORE_0_17_44)
-    {
-        COEXPRESSION_LFDR_BEFORE_0_17_44
-    } else {
-        "coexpression_lfdr"
-    };
     let numbers = [
-        lfdr,
         "exposure_threshold",
         "n_receivers",
         "n_competent",
@@ -169,20 +164,34 @@ pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
         .chain(CONTROLS.iter().flat_map(|c| [c.column, c.column_p]))
         .collect();
     let (s, mut x) = read_table_columns(path, &strings, &numbers)?;
+    // each form's co-expression lfdr where the table holds it (a table
+    // before 0.17.44 names the receptor's as it was)
+    let has = |c: &str| names.iter().any(|n| &**n == c);
+    let receptor_name = ["coexpression_lfdr", COEXPRESSION_LFDR_BEFORE_0_17_44]
+        .into_iter()
+        .find(|c| has(c));
+    let response_name =
+        Some(FieldMethodsForm::Response.column("coexpression_lfdr")).filter(|c| has(c));
     // every estimator alike, each with its SE, p and interval, read where
-    // the table has them
+    // the table has them, and those lfdr
     const READ: [Estimator; 3] = [Estimator::Dr, Estimator::Outcome, Estimator::Ipw];
     const SUFFIXES: [&str; 5] = ["", "_se", "_p", "_lo", "_hi"];
     let estimator_columns: Vec<String> = READ
         .iter()
         .flat_map(|e| SUFFIXES.map(|s| format!("{}{s}", e.column())))
         .collect();
-    let present: Vec<&str> = estimator_columns
-        .iter()
+    let present: Vec<&str> = (estimator_columns.iter())
         .map(String::as_str)
-        .filter(|c| names.iter().any(|n| &**n == *c))
+        .filter(|c| has(c))
+        .chain(receptor_name)
+        .chain(response_name.as_deref())
         .collect();
     let (_, estimates) = read_table_columns(path, &[], &present)?;
+    let column = |c: Option<&str>| {
+        let at = present.iter().position(|p| Some(*p) == c)?;
+        Some(&estimates[at])
+    };
+    let (receptor_lfdr, response_lfdr) = (column(receptor_name), column(response_name.as_deref()));
     // each estimator column's place among those read, once: none where absent
     let read_at: Vec<Option<usize>> = estimator_columns
         .iter()
@@ -215,11 +224,12 @@ pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
             receptor: s[2][i].clone(),
             key: (s[1][i].to_uppercase().into(), s[2][i].to_uppercase().into()),
             warnings: s[3][i].clone(),
-            coexpression_lfdr: x[0][i],
-            threshold: x[1][i],
-            n_receivers: count(x[2][i]),
-            n_competent: count(x[3][i]),
-            n_exposed: count(x[4][i]),
+            coexpression_lfdr: receptor_lfdr.map(|v| v[i]),
+            coexpression_resp_lfdr: response_lfdr.map(|v| v[i]),
+            threshold: x[0][i],
+            n_receivers: count(x[1][i]),
+            n_competent: count(x[2][i]),
+            n_exposed: count(x[3][i]),
             tau_top: tau_top[i],
             tau_top_weight: tau_top_weight[i],
             controls: std::array::from_fn(|c| Control {

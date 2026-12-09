@@ -1,7 +1,7 @@
 //! One row of the `lra` tables, in memory: a pair and section with its estimates.
 
 use super::effects::ScopeEffects;
-use super::field_methods::FieldMethodResults;
+use super::field_methods::{FieldMethodResults, FieldMethodsForm};
 use super::inference::Estimate;
 use super::jackknife::Jackknife;
 use super::link_community_scope::StratumKind;
@@ -78,8 +78,14 @@ pub struct EffectRow {
     pub curve: Vec<CurvePoint>,
     /// The field methods' results, estimated on this table line's stratum as
     /// lra's estimators are ([`super::field_methods`]): CellPhoneDB,
-    /// SpatialDM, NICHES and the co-expression log odds.
+    /// SpatialDM, NICHES and the co-expression log odds, reading the
+    /// receptor as their published tools do; `NONE` unless the run read it
+    /// ([`super::field_methods::FieldMethodsRead`]).
     pub field_methods: FieldMethodResults,
+    /// The same methods reading the receivers' response in the receptor's
+    /// place: the adapted methods ([`super::field_methods::field_method_forms`]);
+    /// `NONE` unless the run read it.
+    pub field_methods_response: FieldMethodResults,
     /// What the delete-one-tile jackknife did to `effects`' SEs, on every
     /// line alike ([`Jackknife`]): `effect_dr`'s and `effect_dr_vs_rest`'s
     /// reported SE over their SE before it, the tiles deleted, and which
@@ -91,6 +97,9 @@ pub struct EffectRow {
     /// signal above the null only ([`super::report::report`]); NaN in a
     /// stratum too small to fit.
     pub coexpression_lfdr: f64,
+    /// The same of the response form's co-expression log odds (its p in
+    /// [`Self::field_methods_response`]).
+    pub coexpression_resp_lfdr: f64,
     /// Which estimators of the competent effect have no estimate and why,
     /// and which estimators the tile jackknife left without an SE, each
     /// warning naming the columns it is about ([`super::report::report`]).
@@ -98,6 +107,30 @@ pub struct EffectRow {
 }
 
 impl EffectRow {
+    /// The field methods in `form`.
+    pub fn field_methods_in(&self, form: FieldMethodsForm) -> &FieldMethodResults {
+        match form {
+            FieldMethodsForm::Receptor => &self.field_methods,
+            FieldMethodsForm::Response => &self.field_methods_response,
+        }
+    }
+
+    /// The co-expression log odds' local fdr in `form`.
+    pub fn coexpression_lfdr_in(&self, form: FieldMethodsForm) -> f64 {
+        match form {
+            FieldMethodsForm::Receptor => self.coexpression_lfdr,
+            FieldMethodsForm::Response => self.coexpression_resp_lfdr,
+        }
+    }
+
+    /// Set the co-expression log odds' local fdr in `form` to `lfdr`.
+    pub fn set_coexpression_lfdr(&mut self, form: FieldMethodsForm, lfdr: f64) {
+        match form {
+            FieldMethodsForm::Receptor => self.coexpression_lfdr = lfdr,
+            FieldMethodsForm::Response => self.coexpression_resp_lfdr = lfdr,
+        }
+    }
+
     /// A row holding the estimands and the field methods, the rest blank
     /// for the estimate to fill: the whole tissue's pooled line until it
     /// sets the line's section and stratum kind.
@@ -117,8 +150,10 @@ impl EffectRow {
             effects,
             curve: Vec::new(),
             field_methods,
+            field_methods_response: FieldMethodResults::NONE,
             jackknife: Jackknife::NONE,
             coexpression_lfdr: f64::NAN,
+            coexpression_resp_lfdr: f64::NAN,
             warnings: String::new(),
         }
     }

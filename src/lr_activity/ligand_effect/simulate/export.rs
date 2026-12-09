@@ -11,14 +11,22 @@
 //!   the seed of its CellPhoneDB shuffles and its SpatialDM kernel;
 //! - `run-<seed>/expression.tsv`: per row, each ligand and receptor subunit
 //!   as the methods read it, `log1p(x / sf)` (`ligand_1`, …, `receptor_1`,
-//!   …);
+//!   …), and where the run reads the response form the receivers'
+//!   response (`response`) the adapted methods read in the receptor's
+//!   place;
 //! - `run-<seed>/members.tsv`: per stratum, its cells (`row`) and each
 //!   one's `role` (`receiver` or `sender`);
 //! - `run-<seed>/strata.tsv`: per stratum, its CellPhoneDB (sender,
 //!   receiver) type codes (empty for any) and pinto's result of each
-//!   method, under the table's column names (`cellphonedb_score`,
-//!   `cellphonedb_se`, `cellphonedb_df`, `cellphonedb_p`, …,
-//!   `cellphonedb_type_pairs_tested`);
+//!   method in each form the run reads (`settings.json`'s
+//!   `field_methods_read`), under the table's column names
+//!   (`cellphonedb_score`, `cellphonedb_se`, `cellphonedb_df`,
+//!   `cellphonedb_p`, …, `cellphonedb_type_pairs_tested`; the response
+//!   form's `cellphonedb_resp_score`, …), and the response form's reading
+//!   of the response on the stratum: `response_floor` (its least value on
+//!   the stratum's cells, taken off for CellPhoneDB, SpatialDM and
+//!   co-expression) and `response_detected_above` (the shifted response's
+//!   median over the stratum's receivers, above which it is detected);
 //! - `export.json`, written last: the call ([`call_record`]).
 //!
 //! Numbers are written in Rust's shortest form that reads back exactly; a
@@ -27,10 +35,11 @@
 
 use super::scenario::Scenario;
 use crate::lr_activity::ligand_effect::field_methods::{
-    cellphonedb, niches, spatialdm, CellRole, FieldMethodResults, StratumInputs,
+    cellphonedb, niches, spatialdm, CellRole, FieldMethodsRead, StratumInputs,
     FIELD_METHODS_VERSION, METHOD_COLUMNS,
 };
 use crate::lr_activity::ligand_effect::reference::{push_row, write_atomic};
+use crate::lr_activity::ligand_effect::rows::EffectRow;
 use crate::lr_activity::ligand_effect::tissue::Tissue;
 use anyhow::Context;
 use std::collections::HashSet;
@@ -38,11 +47,13 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// Where `--export` writes, the call it records, the runs it has begun,
-/// and the first error any run met writing there.
+/// Where `--export` writes, the call it records, the forms of the field
+/// methods the run reads, the runs it has begun, and the first error any
+/// run met writing there.
 pub struct Export {
     dir: PathBuf,
     call: serde_json::Value,
+    read: FieldMethodsRead,
     begun: Mutex<HashSet<u64>>,
     failed: Mutex<Option<anyhow::Error>>,
 }
@@ -126,6 +137,7 @@ impl Export {
         let setup = &tissue.field_methods;
         let settings = serde_json::json!({
             "field_methods_version": FIELD_METHODS_VERSION,
+            "field_methods_read": setup.read.names(),
             "cellphonedb": {
                 "permutations": cellphonedb::PERMUTATIONS,
                 "threshold": cellphonedb::THRESHOLD,
@@ -146,23 +158,24 @@ impl Export {
         Ok(Self {
             dir,
             call,
+            read: setup.read,
             begun: Mutex::default(),
             failed: Mutex::default(),
         })
     }
 
     /// Write one stratum `name` of `run`: what its field methods read
-    /// (`inputs`) and pinto's `results`. A run's strata come one after
-    /// another, its first writing the run's own files; an error is kept
-    /// for [`Export::finish`].
+    /// (`inputs`) and pinto's results in its `row`. A run's strata come one
+    /// after another, its first writing the run's own files; an error is
+    /// kept for [`Export::finish`].
     pub(super) fn stratum(
         &self,
         run: &ExportRun<'_>,
         name: &str,
         inputs: &StratumInputs<'_>,
-        results: &FieldMethodResults,
+        row: &EffectRow,
     ) {
-        if let Err(e) = self.write_stratum(run, name, inputs, results) {
+        if let Err(e) = self.write_stratum(run, name, inputs, row) {
             let mut failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
             failed.get_or_insert(e.context(format!("--export {}", self.dir.display())));
         }
@@ -173,7 +186,7 @@ impl Export {
         run: &ExportRun<'_>,
         name: &str,
         inputs: &StratumInputs<'_>,
-        results: &FieldMethodResults,
+        row: &EffectRow,
     ) -> anyhow::Result<()> {
         let dir = self.dir.join(format!("run-{:016x}", run.seed));
         let first = (self.begun.lock().unwrap_or_else(|e| e.into_inner())).insert(run.seed);
@@ -209,26 +222,35 @@ impl Export {
             "receiver_type_code".into(),
         ];
         let mut line = vec![name.to_string(), sender, receiver];
-        for (method, statistic, pick) in METHOD_COLUMNS {
-            let m = pick(results);
-            header.extend([
-                statistic.into(),
-                format!("{method}_se"),
-                format!("{method}_df"),
-                format!("{method}_p"),
-            ]);
-            line.extend(
-                [
-                    m.statistic,
-                    m.standard_error,
-                    m.degrees_of_freedom,
-                    m.p_value,
-                ]
-                .map(|x| x.to_string()),
-            );
+        // each form the run reads, under the table's names
+        for form in self.read.forms() {
+            let results = row.field_methods_in(form);
+            for (method, statistic, pick) in METHOD_COLUMNS {
+                let m = pick(results);
+                let prefix = form.method(method);
+                header.extend([
+                    form.column(statistic),
+                    format!("{prefix}_se"),
+                    format!("{prefix}_df"),
+                    format!("{prefix}_p"),
+                ]);
+                line.extend(
+                    [
+                        m.statistic,
+                        m.standard_error,
+                        m.degrees_of_freedom,
+                        m.p_value,
+                    ]
+                    .map(|x| x.to_string()),
+                );
+            }
+            header.push(form.column("cellphonedb_type_pairs_tested"));
+            line.push(results.cellphonedb_type_pairs_tested.to_string());
         }
-        header.push("cellphonedb_type_pairs_tested".into());
-        line.push(results.cellphonedb_type_pairs_tested.to_string());
+        if let Some((_, r)) = inputs.response {
+            header.extend(["response_floor".into(), "response_detected_above".into()]);
+            line.extend([r.floor.to_string(), r.detected_above.to_string()]);
+        }
         let mut text = String::new();
         if first {
             push_row(&mut text, header.iter().map(String::as_str));
@@ -278,11 +300,14 @@ fn write_run(dir: &Path, run: &ExportRun<'_>, inputs: &StratumInputs<'_>) -> any
             .collect()
     }
     let e = inputs.expression;
-    let columns = [
+    let mut columns = [
         named("ligand", e.ligand_subunits()),
         named("receptor", e.receptor_subunits()),
     ]
     .concat();
+    if let Some((y, _)) = inputs.response {
+        columns.push(("response".into(), y));
+    }
     let mut text = String::new();
     push_row(
         &mut text,

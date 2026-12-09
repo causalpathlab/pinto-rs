@@ -11,6 +11,7 @@
 //! pair, also gets Efron's local fdr within its section, under the null
 //! fitted to the bulk of the section's pairs.
 
+use super::field_methods::FieldMethodsForm;
 use super::inference::{normal_score_of_upper_p, ONE_CLUSTER_DF};
 use super::jackknife::{slot, ESTIMATORS};
 use super::options::thin_arm;
@@ -33,19 +34,39 @@ pub fn report(rows: &mut [EffectRow], min_arm: usize) {
         by_section.entry(r.section.clone()).or_default().push(i);
     }
     for (section, idx) in &by_section {
-        // each log odds' p (on t with its df) put on the normal's scale for
-        // the two-group model
-        let coexpression_z: Vec<f64> = idx
-            .iter()
-            .map(|&i| normal_score_of_upper_p(rows[i].field_methods.coexpression_log_odds.p_value))
-            .collect();
-        let coexpression_lfdr = coexpression_local_fdr(section, &coexpression_z);
-        for (k, &i) in idx.iter().enumerate() {
-            let r = &mut rows[i];
-            r.coexpression_lfdr = coexpression_lfdr[k];
-            r.warnings = warnings(r, min_arm);
+        for form in FieldMethodsForm::ALL {
+            let lfdr = form_local_fdr(section, idx, rows, form);
+            for (&i, x) in idx.iter().zip(lfdr) {
+                rows[i].set_coexpression_lfdr(form, x);
+            }
+        }
+        for &i in idx {
+            rows[i].warnings = warnings(&rows[i], min_arm);
         }
     }
+}
+
+/// Co-expression's local fdr over the section's rows `idx` in one `form`
+/// of the field methods: NaN throughout for a form the run did not read
+/// (no p at all), without fitting.
+fn form_local_fdr(
+    section: &str,
+    idx: &[usize],
+    rows: &[EffectRow],
+    form: FieldMethodsForm,
+) -> Vec<f64> {
+    // each log odds' p (on t with its df) put on the normal's scale for the
+    // two-group model
+    let z: Vec<f64> = (idx.iter())
+        .map(|&i| {
+            let p = rows[i].field_methods_in(form).coexpression_log_odds.p_value;
+            normal_score_of_upper_p(p)
+        })
+        .collect();
+    if z.iter().all(|x| x.is_nan()) {
+        return z;
+    }
+    coexpression_local_fdr(section, &z)
 }
 
 /// Co-expression's local fdr over one section's scores `z` (one-sided,

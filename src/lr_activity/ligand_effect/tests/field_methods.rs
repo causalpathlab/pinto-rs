@@ -6,14 +6,36 @@
 use super::simulate::{base, fixture, opts, Fixture};
 use super::{lattice, rows_of, run_sim, type_names};
 use crate::lr_activity::ligand_effect::field_methods::{
-    cells_of, field_method_results, spatialdm::Kernel, tile_clustered_log_odds, FieldMethodResults,
-    PairExpression, PairMethodInputs, Stratum, SubunitCounts, TypeLabels,
+    cells_of, field_method_forms, spatialdm::Kernel, tile_clustered_log_odds, FieldMethodResults,
+    FieldMethodsRead, PairExpression, PairMethodInputs, Reading, Stratum, SubunitCounts,
+    TypeLabels,
 };
 use crate::lr_activity::ligand_effect::simulate::{ConfounderKind, Scenario, SimBase};
 use crate::lr_activity::ligand_effect::tissue::{Tissue, TissueInputs, TissueOpts};
 use crate::util::common::Mat;
 
 const SIDE: usize = 30;
+
+/// The field methods as published, on the receptor.
+fn field_method_results(
+    tissue: &Tissue,
+    stratum: &Stratum<'_>,
+    expression: &PairExpression,
+    pair: &PairMethodInputs<'_>,
+) -> FieldMethodResults {
+    field_method_forms(tissue, stratum, expression, (true, None), pair).0
+}
+
+/// The field methods' response form, on the response `y`.
+fn response_form_results(
+    tissue: &Tissue,
+    stratum: &Stratum<'_>,
+    expression: &PairExpression,
+    y: &[f64],
+    pair: &PairMethodInputs<'_>,
+) -> FieldMethodResults {
+    field_method_forms(tissue, stratum, expression, (false, Some(y)), pair).1
+}
 
 /// Each cell's type code: CT1, CT2 and CT3 in vertical bands of eight
 /// columns, the last six columns unassigned.
@@ -235,6 +257,188 @@ fn a_planted_effect_leaves_the_field_methods_unchanged() {
     assert!(a.spatialdm_bivariate_moran.p_value.is_finite());
     assert!(a.niches_contact_score.statistic.is_finite());
     assert!(a.coexpression_log_odds.standard_error > 0.0);
+    // the response form reads the program the effect is planted on
+    let (a, z) = (
+        none.whole().row.field_methods_response,
+        some.whole().row.field_methods_response,
+    );
+    for (m, (x, y)) in [
+        (
+            "spatialdm",
+            (a.spatialdm_bivariate_moran, z.spatialdm_bivariate_moran),
+        ),
+        ("niches", (a.niches_contact_score, z.niches_contact_score)),
+        (
+            "coexpression",
+            (a.coexpression_log_odds, z.coexpression_log_odds),
+        ),
+    ] {
+        assert!(
+            x.statistic.is_finite() && y.statistic > x.statistic,
+            "{m}: {x:?} {y:?}"
+        );
+    }
+}
+
+/// A signed response over the fixture: high in half of CT3's cells,
+/// negative in CT1's, a ramp elsewhere.
+fn signed_response(t: &Tissue) -> Vec<f64> {
+    (t.cell.iter())
+        .map(|&c| match (type_code(c), c % 2 == 0) {
+            (2, true) => 1.5,
+            (0, _) => -0.5 - 0.01 * (c % 7) as f64,
+            _ => 0.02 * (c % 11) as f64 - 0.1,
+        })
+        .collect()
+}
+
+/// The response form on the whole tissue or a cell-type stratum (every
+/// cell a receiver), the response `y` in the receptor's place.
+fn response_on(
+    t: &Tissue,
+    l: &[f64],
+    y: &[f64],
+    pair: Option<(Option<u32>, u32)>,
+) -> FieldMethodResults {
+    let receivers = vec![true; t.n()];
+    let stratum = Stratum {
+        exposure_contacts: &t.contacts,
+        receiver_rows: &rows_of(&receivers),
+        sender_receiver_type_pair: pair,
+    };
+    let zeros = vec![0.0; t.n()];
+    let expression = PairExpression::new(t, (l, &zeros), SubunitCounts::default());
+    response_form_results(t, &stratum, &expression, y, &inputs(t))
+}
+
+/// The response's reading on a stratum: its least value over the cells,
+/// the shifted response detected above its receivers' median.
+#[test]
+fn the_response_is_floored_at_its_least_value_and_detected_above_the_median() {
+    let y = [3.0, -1.0, 2.0, 0.5, 9.0];
+    // shifted by -1: the receivers' 4, 3 and 1.5
+    let r = Reading::response(&y, &[0, 1, 2, 3, 4], &[0, 2, 3]);
+    assert_eq!(
+        r,
+        Reading {
+            floor: -1.0,
+            detected_above: 3.0
+        }
+    );
+    // an even count's median is the mean of its middle two: shifted by
+    // 2, the receivers' 1, 0, -1.5 and 7
+    let r = Reading::response(&y, &[0, 2], &[0, 2, 3, 4]);
+    assert_eq!(
+        r,
+        Reading {
+            floor: 2.0,
+            detected_above: 0.5
+        }
+    );
+    assert_eq!(Reading::response(&y, &[0], &[]), Reading::RECEPTOR);
+}
+
+/// The response form's co-expression is the published form's with a
+/// receptor detected exactly where the shifted response is above the
+/// receivers' median.
+#[test]
+fn the_response_form_s_coexpression_reads_the_response_above_its_median() {
+    let t = tissue(true);
+    let (l, _) = planted(&t);
+    let y = signed_response(&t);
+    let got = response_on(&t, &l, &y, None).coexpression_log_odds;
+    // every cell a receiver: shifted by its least value, the median of all
+    let floor = y.iter().copied().fold(f64::INFINITY, f64::min);
+    let shifted: Vec<f64> = y.iter().map(|v| v - floor).collect();
+    let mut sorted = shifted.clone();
+    sorted.sort_by(f64::total_cmp);
+    let median = (sorted[t.n() / 2 - 1] + sorted[t.n() / 2]) / 2.0;
+    let above: Vec<f64> = (shifted.iter())
+        .map(|&v| f64::from(u8::from(v > median)))
+        .collect();
+    let want = results_on(&t, (&l, &above), None).coexpression_log_odds;
+    assert!(got.statistic.is_finite());
+    assert_eq!(format!("{got:?}"), format!("{want:?}"));
+}
+
+/// CellPhoneDB's mean on a type pair is `(m_L(A) + m_Y(B) - floor) / 2`,
+/// the response's least value over the stratum's cells taken off, and a
+/// receiving type whose response is below the median in all but a tenth
+/// of its cells is not tested.
+#[test]
+fn the_response_form_s_cellphonedb_reads_the_floored_response() {
+    let t = tissue(true);
+    let (l, _) = planted(&t);
+    let y = signed_response(&t);
+    let sf = &t.size_factor;
+    let rows =
+        |ty: u32| -> Vec<usize> { (0..t.n()).filter(|&i| type_code(t.cell[i]) == ty).collect() };
+    let mean = |v: &dyn Fn(usize) -> f64, ty: u32| {
+        rows(ty).iter().map(|&i| v(i)).sum::<f64>() / rows(ty).len() as f64
+    };
+    let floor = y.iter().copied().fold(f64::INFINITY, f64::min);
+    let got = response_on(&t, &l, &y, Some((Some(0), 2)));
+    let want = (mean(&|i| (l[i] / sf[i]).ln_1p(), 0) + mean(&|i| y[i] - floor, 2)) / 2.0;
+    assert_eq!(got.cellphonedb_type_pairs_tested, 1);
+    assert!(
+        (got.cellphonedb_celltype_test.statistic - want).abs() < 1e-12,
+        "{got:?} {want}"
+    );
+    // CT1 is below the median throughout: as a receiver it is not tested
+    let low = response_on(&t, &l, &y, Some((Some(2), 0)));
+    assert_eq!(low.cellphonedb_type_pairs_tested, 0);
+    assert_eq!(low.cellphonedb_celltype_test.p_value, 1.0);
+}
+
+/// Shifting the response leaves CellPhoneDB, SpatialDM and co-expression
+/// as they were (a response below zero throughout is still read), and
+/// moves NICHES, which reads the response as it is, by the shift times its
+/// value on a constant response.
+#[test]
+fn a_shifted_response_moves_niches_alone() {
+    let t = tissue(true);
+    let (l, _) = planted(&t);
+    let y = signed_response(&t);
+    let base = response_on(&t, &l, &y, None);
+    let ones = response_on(&t, &l, &vec![1.0; t.n()], None)
+        .niches_contact_score
+        .statistic;
+    assert!(ones > 0.0);
+    for c in [-40.0, 3.0] {
+        let shifted: Vec<f64> = y.iter().map(|v| v + c).collect();
+        let got = response_on(&t, &l, &shifted, None);
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * (1.0 + b.abs());
+        let (x, z) = (
+            got.cellphonedb_celltype_test,
+            base.cellphonedb_celltype_test,
+        );
+        assert!(
+            close(x.statistic, z.statistic) && x.p_value == z.p_value,
+            "{c}: {x:?} {z:?}"
+        );
+        assert_eq!(
+            got.cellphonedb_type_pairs_tested,
+            base.cellphonedb_type_pairs_tested
+        );
+        let (x, z) = (
+            got.spatialdm_bivariate_moran,
+            base.spatialdm_bivariate_moran,
+        );
+        assert!(z.p_value.is_finite(), "{z:?}");
+        assert!(
+            close(x.statistic, z.statistic) && close(x.p_value, z.p_value),
+            "{c}: {x:?} {z:?}"
+        );
+        assert_eq!(
+            format!("{:?}", got.coexpression_log_odds),
+            format!("{:?}", base.coexpression_log_odds)
+        );
+        let (x, z) = (
+            got.niches_contact_score.statistic,
+            base.niches_contact_score.statistic,
+        );
+        assert!(close(x, z + c * ones), "{c}: {x} {z} {ones}");
+    }
 }
 
 /// A stratum's cells are its receivers and the senders in contact with
@@ -401,8 +605,10 @@ fn the_spatialdm_choices_are_set_and_recorded() {
         spatialdm_l: Some(2.5),
         spatialdm_categories: Some(path),
         spatialdm_spots: true,
+        read: FieldMethodsRead::BOTH,
     };
     let setup = configured(1.0, &opts).unwrap();
+    assert_eq!(setup.read, FieldMethodsRead::BOTH);
     assert_eq!(setup.spatialdm_l, 2.5);
     assert!(!setup.spatialdm_single_cell);
     assert_eq!(setup.kernel("GENE1", "GENE2"), Kernel::Contact);
@@ -462,6 +668,7 @@ fn a_rerun_keeps_its_spatialdm_choices() {
             spatialdm_l_given: Some(2.5),
             spatialdm_single_cell: false,
             spatialdm_categories: Some("c.tsv".into()),
+            read: FieldMethodsRead::RECEPTOR,
             ..FieldMethodsRecord::default()
         }),
         ..LraOptions::default()
@@ -471,11 +678,29 @@ fn a_rerun_keeps_its_spatialdm_choices() {
         "--spatialdm-spots",
         "--spatialdm-l=2.5",
         "--spatialdm-categories=c.tsv",
+        "--field-methods-read=receptor",
     ] {
         assert!(argv.iter().any(|a| a == flag), "{flag}: {argv:?}");
     }
     let cli = crate::Cli::try_parse_from(std::iter::once("pinto".to_string()).chain(argv));
     assert!(cli.is_ok(), "{:?}", cli.err());
+    // the flag as lra reads it: each form once, in any order
+    let read = |given: &[&str]| {
+        let args = crate::lr_activity::SrtLrActivityArgs::try_parse_from(
+            ["lra", "--from", "r.pinto.json"].iter().chain(given),
+        )
+        .unwrap();
+        args.input.field_method_options().read
+    };
+    assert_eq!(read(&[]), FieldMethodsRead::RESPONSE);
+    assert_eq!(
+        read(&["--field-methods-read", "receptor"]),
+        FieldMethodsRead::RECEPTOR
+    );
+    assert_eq!(
+        read(&["--field-methods-read", "receptor,response"]),
+        FieldMethodsRead::BOTH
+    );
     // a default run's line carries none
     let plain = LraOptions {
         field_methods: Some(FieldMethodsRecord {
@@ -486,7 +711,9 @@ fn a_rerun_keeps_its_spatialdm_choices() {
     };
     let argv = plain.argv(Some("r.pinto.json"), None, LraMethod::default(), &[]);
     assert!(
-        !argv.iter().any(|a| a.starts_with("--spatialdm")),
+        !argv
+            .iter()
+            .any(|a| a.starts_with("--spatialdm") || a.starts_with("--field-methods")),
         "{argv:?}"
     );
 }

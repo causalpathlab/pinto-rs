@@ -74,7 +74,13 @@ fn the_table_gives_ipw_and_the_regression_each_an_interval() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("o.lra.parquet");
     let path = path.to_str().unwrap();
-    write_effects(path, &[row], Q_SCOPE_ALL).unwrap();
+    write_effects(
+        path,
+        &[row],
+        Q_SCOPE_ALL,
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
 
     let names = [
         "effect_ipw",

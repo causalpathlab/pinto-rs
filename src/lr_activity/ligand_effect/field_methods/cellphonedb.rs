@@ -3,7 +3,9 @@
 //! expression it is given, per ordered (sender cluster, receiver cluster)
 //! pair:
 //!
-//! - each gene's cluster mean, and its detection share (`x > 0`);
+//! - each gene's cluster mean, and its detection share (`x > 0`; the
+//!   receiving side's above the threshold it is given, 0 for the
+//!   receptor, the response form's its receivers' median);
 //! - a complex's cluster mean is the least of its subunits' cluster means,
 //!   its detection share the least of theirs;
 //! - the mean of the pair, `(m_L(A) + m_R(B)) / 2`, set to 0 where either
@@ -103,14 +105,15 @@ fn pair_mean(l: f64, r: f64) -> f64 {
 /// Every ordered cluster pair `wanted` admits (`wanted(sender, receiver)`
 /// on the codes), among the clusters present on `cells` (rows of the
 /// tissue) under the labels `codes` (a code per row, `k` codes), for the
-/// ligand and receptor `(ligand, receptor)`, its p from `permutations`
-/// shuffles drawn from `seed`. `None` where CellPhoneDB would not test the
+/// ligand and receptor `(ligand, receptor)`, the receptor detected where
+/// it is above `detected_above` (0 as published), its p from
+/// `permutations` shuffles drawn from `seed`. `None` where CellPhoneDB would not test the
 /// interaction: no cells, or a subunit zero in every cell.
 pub fn cluster_pairs(
     codes: &[u32],
     k: usize,
     cells: &[usize],
-    (ligand, receptor): (Subunits<'_>, Subunits<'_>),
+    (ligand, receptor, detected_above): (Subunits<'_>, Subunits<'_>, f64),
     wanted: impl Fn(u32, u32) -> bool,
     permutations: usize,
     seed: u64,
@@ -124,13 +127,14 @@ pub fn cluster_pairs(
     let ((mut real_l, mut real_r), (mut det_l, mut det_r)) = (zeros(), zeros());
     let value = |x: f64| x;
     let detected = |x: f64| f64::from(u8::from(x > 0.0));
+    let detected_r = |x: f64| f64::from(u8::from(x > detected_above));
     for &i in cells {
         let c = codes[i] as usize;
         size[c] += 1;
         real_l.add(ligand, i, c, value);
         real_r.add(receptor, i, c, value);
         det_l.add(ligand, i, c, detected);
-        det_r.add(receptor, i, c, detected);
+        det_r.add(receptor, i, c, detected_r);
     }
     let present: Vec<u32> = (0..k as u32).filter(|&c| size[c as usize] > 0).collect();
     let mut pairs: Vec<ClusterPair> = Vec::new();

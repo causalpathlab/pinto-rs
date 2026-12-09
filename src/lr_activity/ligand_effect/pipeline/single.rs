@@ -14,6 +14,7 @@ use crate::lr_activity::ligand_effect::simulate::{
 };
 use crate::lr_activity::ligand_effect::{output, reference, shard, RunInputs, LOG_TARGET};
 use crate::util::common::*;
+use crate::util::metadata::FieldMethodsRecord;
 use anyhow::Context;
 use legume_numeric::matrix::rand_util::mix_seed;
 use serde_json::json;
@@ -368,6 +369,10 @@ pub(super) fn finish_one(
     // an earlier call's sidecar would mark this one complete before it is
     clear_single_outputs(out)?;
     let mut record: serde_json::Value = serde_json::from_str(record)?;
+    // the forms the field methods read: the columns the tables hold
+    let options: crate::util::metadata::LraOptions =
+        serde_json::from_value(record["options"].clone())?;
+    let read = FieldMethodsRecord::read_of(options.field_methods.as_ref());
     let planted: Vec<bool> = runs.iter().map(|r| r.planted).collect();
     let mut rows: Vec<SimRow> = Vec::with_capacity(runs.len());
     let mut pairs: Vec<serde_json::Value> = Vec::with_capacity(runs.len());
@@ -391,8 +396,8 @@ pub(super) fn finish_one(
         }));
         rows.push(r);
     }
-    output::write_sim_scored(&table, &rows, plant_region, &planted)?;
-    let strata = output::write_sim_strata(out, (&rows[..], Some(&planted[..])), cell_types)?;
+    output::write_sim_scored(&table, &rows, plant_region, &planted, read)?;
+    let strata = output::write_sim_strata(out, (&rows[..], Some(&planted[..])), cell_types, read)?;
     record["strata_table"] = crate::lr_activity::recorded(Path::new(&strata)).into();
     let (n1, n0) = (record["planted"].clone(), record["null"].clone());
     record["pairs"] = pairs.into();

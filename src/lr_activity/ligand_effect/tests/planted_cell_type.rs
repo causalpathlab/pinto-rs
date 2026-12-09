@@ -177,7 +177,13 @@ fn the_by_stratum_table_counts_each_types_runs() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("t").to_string_lossy().into_owned();
     let names = SimCellTypes::names(Some(&c));
-    let path = write_sim_strata(&out, (&rows, None), &names).unwrap();
+    let path = write_sim_strata(
+        &out,
+        (&rows, None),
+        &names,
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
     let rates = read_group_numbers(&path)
         .unwrap()
         .into_iter()
@@ -337,7 +343,13 @@ fn the_by_stratum_rows_are_regular_lra_rows() {
     let rows: Vec<SimRow> = (0..2).map(|seed| run(&f, &c, 0.1, 0.0, seed)).collect();
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("t").to_string_lossy().into_owned();
-    let path = write_sim_strata(&out, (&rows, None), &SimCellTypes::names(Some(&c))).unwrap();
+    let path = write_sim_strata(
+        &out,
+        (&rows, None),
+        &SimCellTypes::names(Some(&c)),
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
     super::marginal_run::assert_every_line_has_every_method(
         &path,
         &["link_community", "receiver_type", "section"],
@@ -355,7 +367,13 @@ fn the_by_stratum_rows_are_regular_lra_rows() {
         .join("r.lra.parquet")
         .to_string_lossy()
         .into_owned();
-    write_effects(&regular, &[rows[0].whole().row.clone()], "all").unwrap();
+    write_effects(
+        &regular,
+        &[rows[0].whole().row.clone()],
+        "all",
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
     let columns = |p: &str| -> Vec<String> {
         let file = std::fs::File::open(p).unwrap();
         let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file);

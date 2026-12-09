@@ -337,7 +337,7 @@ fn a_simulate_call_becomes_its_command_line() {
     for (seed, ok) in [(5, true), (6, false)] {
         let record = json!({"out": out, "seed": seed});
         std::fs::write(exp.join("export.json"), record.to_string()).unwrap();
-        let made = a.check_made(&out);
+        let made = a.check_made(&out, Path::new("none.pinto.json"));
         assert_eq!(made.is_ok(), ok, "seed {seed}: {made:?}");
     }
     // The tile width passes through as given, so a power check cuts the
@@ -565,7 +565,8 @@ fn a_finished_table_answers_only_the_options_that_made_it() {
     };
     assert!(made_as(json!({})).unwrap(), "the call that made it");
     assert!(
-        made_as(json!({"species": "auto", "seed": 42})).unwrap(),
+        made_as(json!({"species": "auto", "seed": 42, "field_methods_read": ["response"]}))
+            .unwrap(),
         "its defaults spelled out"
     );
     for (extra, named) in [
@@ -574,6 +575,14 @@ fn a_finished_table_answers_only_the_options_that_made_it() {
         (json!({"seed": 3}), "seed"),
         (json!({"spatialdm_l": 5.0}), "spatialdm_l"),
         (json!({"spatialdm_spots": true}), "spatialdm_spots"),
+        (
+            json!({"field_methods_read": ["receptor"]}),
+            "field_methods_read response, asked receptor",
+        ),
+        (
+            json!({"field_methods_read": ["response", "receptor"]}),
+            "field_methods_read response, asked response,receptor",
+        ),
     ] {
         let e = made_as(extra.clone()).unwrap_err().to_string();
         assert!(
@@ -939,7 +948,7 @@ fn a_finished_single_scenario_is_read_back_for_its_own_call_alone() {
     let call = |v: Value| -> LraSimulateToolArgs { crate::mcp::parse(v).unwrap() };
     let a = call(json!({"run": "r", "set": ["effect_pve=0.02"], "pairs": 4}));
     let grid = call(json!({"run": "r"}));
-    grid.check_made(&out).unwrap();
+    grid.check_made(&out, Path::new("none.pinto.json")).unwrap();
     let sets = vec!["effect_pve=0.02".to_string()];
     let sidecar = json!({
         "scenario": ScenarioKeys::default().with_overrides(&sets).unwrap(),
@@ -949,7 +958,7 @@ fn a_finished_single_scenario_is_read_back_for_its_own_call_alone() {
         "assignment": "interleaved-rank",
     });
     std::fs::write(output::lra_simulate_sidecar_path(&out), sidecar.to_string()).unwrap();
-    a.check_made(&out).unwrap();
+    a.check_made(&out, Path::new("none.pinto.json")).unwrap();
     for other in [
         json!({"run": "r", "set": ["effect_pve=0.05"], "pairs": 4}),
         json!({"run": "r", "set": ["effect_pve=0.02"], "pairs": 5}),
@@ -958,12 +967,15 @@ fn a_finished_single_scenario_is_read_back_for_its_own_call_alone() {
         json!({"run": "r", "set": ["effect_pve=0.02"], "pairs": 4, "pair_assignment": "random"}),
     ] {
         let e = call(other.clone())
-            .check_made(&out)
+            .check_made(&out, Path::new("none.pinto.json"))
             .unwrap_err()
             .to_string();
         assert!(e.contains(NOT_WRITTEN_OVER), "{other}: {e}");
     }
-    let e = grid.check_made(&out).unwrap_err().to_string();
+    let e = grid
+        .check_made(&out, Path::new("none.pinto.json"))
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("single scenario"), "{e}");
 }
 
@@ -1006,4 +1018,87 @@ fn asked_curve_quantiles_are_compared_as_the_run_records_them() {
         b.asked_options().curve_quantiles,
         LraOptions::default().curve_quantiles
     );
+}
+
+/// A finished power check is read back only for a call asking the field
+/// methods that made it: another form read or another SpatialDM choice is
+/// refused, naming it, a grid's as the manifest records it and a single
+/// scenario's as its sidecar does. A manifest recording another table's
+/// check says nothing of this one.
+#[test]
+fn a_finished_power_check_answers_only_its_field_methods() {
+    use crate::lr_activity::ligand_effect::simulate::ScenarioKeys;
+    use crate::util::metadata::FieldMethodsRecord;
+    // made reading the default form, SpatialDM at its defaults for cells
+    let record = FieldMethodsRecord {
+        spatialdm_single_cell: true,
+        ..FieldMethodsRecord::default()
+    };
+    let call = |base: Value, extra: &Value| -> LraSimulateToolArgs {
+        let mut v = base;
+        (v.as_object_mut().unwrap()).extend(extra.as_object().unwrap().clone());
+        crate::mcp::parse(v).unwrap()
+    };
+    let otherwise = [
+        (
+            json!({"field_methods_read": ["receptor"]}),
+            "field_methods_read",
+        ),
+        (
+            json!({"field_methods_read": ["receptor", "response"]}),
+            "field_methods_read",
+        ),
+        (json!({"spatialdm_l": 30.0}), "spatialdm_l"),
+        (json!({"spatialdm_spots": true}), "spatialdm_spots"),
+    ];
+    let refused = |a: LraSimulateToolArgs, out: &str, manifest: &Path, named: &str| {
+        let e = a.check_made(out, manifest).unwrap_err().to_string();
+        assert!(
+            e.contains(NOT_WRITTEN_OVER) && e.contains(named),
+            "{named}: {e}"
+        );
+    };
+    // the grid, by its manifest
+    let dir = tempfile::tempdir().unwrap();
+    let out = shown_path(&dir.path().join("o"));
+    let manifest = dir.path().join("r.pinto.json");
+    let grid = json!({"run": "r"});
+    let mut m = PintoMetadata::default();
+    m.outputs.lra.simulate = Some(crate::lr_activity::recorded(Path::new(&lra_simulate_path(
+        &out,
+    ))));
+    m.outputs.lra.simulate_field_methods = Some(record.clone());
+    m.write(&manifest).unwrap();
+    call(grid.clone(), &json!({}))
+        .check_made(&out, &manifest)
+        .unwrap();
+    let defaults = json!({"field_methods_read": ["response"], "spatialdm_spots": false});
+    call(grid.clone(), &defaults)
+        .check_made(&out, &manifest)
+        .unwrap();
+    for (extra, named) in &otherwise {
+        refused(call(grid.clone(), extra), &out, &manifest, named);
+    }
+    let elsewhere = shown_path(&dir.path().join("elsewhere"));
+    call(grid.clone(), &otherwise[0].0)
+        .check_made(&elsewhere, &manifest)
+        .unwrap();
+    // a single scenario, by its sidecar
+    let one = json!({"run": "r", "pairs": 4});
+    let sidecar = json!({
+        "scenario": ScenarioKeys::default(),
+        "asked": {"planted": 4, "null": 10},
+        "seed": 42,
+        "plant_region": null,
+        "assignment": "interleaved-rank",
+        "options": {"field_methods": record},
+    });
+    std::fs::write(output::lra_simulate_sidecar_path(&out), sidecar.to_string()).unwrap();
+    let none = dir.path().join("none.pinto.json");
+    call(one.clone(), &json!({}))
+        .check_made(&out, &none)
+        .unwrap();
+    for (extra, named) in &otherwise {
+        refused(call(one.clone(), extra), &out, &none, named);
+    }
 }

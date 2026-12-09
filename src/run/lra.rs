@@ -71,6 +71,8 @@ macro_rules! lra_tool_args {
             #[serde(default, skip_serializing_if = "std::ops::Not::not")]
             pub spatialdm_spots: bool,
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub field_methods_read: Option<Vec<String>>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
             pub max_threads: Option<usize>,
             #[serde(default, skip_serializing)]
             pub atomic_outputs: Option<bool>,
@@ -97,6 +99,7 @@ macro_rules! lra_tool_args {
                     spatialdm_l: self.spatialdm_l,
                     spatialdm_categories: self.spatialdm_categories.as_deref(),
                     spatialdm_spots: self.spatialdm_spots,
+                    field_methods_read: self.field_methods_read.as_deref(),
                     max_threads: self.max_threads,
                     atomic_outputs: self.atomic_outputs,
                 }
@@ -435,10 +438,11 @@ impl LraSimulateToolArgs {
 
     /// Whether the finished outputs under `out` can be this call's: a single
     /// scenario's sidecar records this call's point, pair counts, seed and
-    /// planted region, a grid's table is no single scenario's, and an
-    /// export asked for was this call's (its output prefix and seed). An
-    /// error says what differs.
-    pub(super) fn check_made(&self, out: &str) -> anyhow::Result<()> {
+    /// planted region, a grid's table is no single scenario's, an export
+    /// asked for was this call's (its output prefix and seed), and the
+    /// field methods were those asked, as the sidecar records them or, for
+    /// a grid, the manifest at `manifest`. An error says what differs.
+    pub(super) fn check_made(&self, out: &str, manifest: &Path) -> anyhow::Result<()> {
         use crate::lr_activity::ligand_effect::simulate::{ScenarioKeys, SingleScenario};
         if let Some(record) = self.export_record() {
             let made: Value = serde_json::from_str(&std::fs::read_to_string(&record)?)?;
@@ -461,7 +465,12 @@ impl LraSimulateToolArgs {
                 lra_simulate_path(out),
                 shown_path(&sidecar)
             );
-            return Ok(());
+            let lra = PintoMetadata::read(manifest).map(|m| m.outputs.lra);
+            let table = crate::lr_activity::recorded(Path::new(&lra_simulate_path(out)));
+            let recorded = lra
+                .ok()
+                .filter(|l| l.simulate.as_deref() == Some(table.as_str()));
+            return self.check_field_methods(out, recorded.and_then(|l| l.simulate_field_methods));
         }
         let text = std::fs::read_to_string(&sidecar)?;
         let made: Value = serde_json::from_str(&text)?;
@@ -512,6 +521,25 @@ impl LraSimulateToolArgs {
                 .collect::<Vec<_>>()
                 .join("; ")
         );
+        let recorded = made["options"].get("field_methods").cloned();
+        self.check_field_methods(out, recorded.and_then(|f| serde_json::from_value(f).ok()))
+    }
+
+    /// That the field methods `recorded` for the table under `out` (none
+    /// for a table made before they were recorded) are those asked.
+    fn check_field_methods(
+        &self,
+        out: &str,
+        recorded: Option<crate::util::metadata::FieldMethodsRecord>,
+    ) -> anyhow::Result<()> {
+        let differ =
+            recorded.map_or_else(Vec::new, |was| field_methods_differ(&self.input(), &was));
+        anyhow::ensure!(
+            differ.is_empty(),
+            "{} was made with other field methods ({}); {NOT_WRITTEN_OVER}",
+            lra_simulate_path(out),
+            differ.join("; ")
+        );
         Ok(())
     }
 }
@@ -534,6 +562,7 @@ struct Input<'a> {
     spatialdm_l: Option<f64>,
     spatialdm_categories: Option<&'a str>,
     spatialdm_spots: bool,
+    field_methods_read: Option<&'a [String]>,
     max_threads: Option<usize>,
     atomic_outputs: Option<bool>,
 }
@@ -633,6 +662,9 @@ impl Input<'_> {
         if self.spatialdm_spots {
             argv.push("--spatialdm-spots".into());
         }
+        if let Some(forms) = self.field_methods_read {
+            argv.push(flag_value("--field-methods-read", forms.join(",")));
+        }
         argv.extend(shared_flags(self.max_threads, self.atomic_outputs));
         argv
     }
@@ -684,6 +716,9 @@ impl Input<'_> {
         }
         if self.spatialdm_spots {
             args["spatialdm_spots"] = true.into();
+        }
+        if let Some(forms) = self.field_methods_read {
+            args["field_methods_read"] = forms.into();
         }
         args
     }
@@ -951,7 +986,7 @@ fn made_as_asked(
         })
         .collect();
     if let Some(f) = &recorded.field_methods {
-        differ.extend(spatialdm_differ(a, f));
+        differ.extend(field_methods_differ(&a.input(), f));
     }
     anyhow::ensure!(
         differ.is_empty(),
@@ -963,15 +998,30 @@ fn made_as_asked(
     Ok(a.data_files.is_empty())
 }
 
-/// Each SpatialDM choice `a` asks that differs from the one the table's
-/// field methods record in `was`.
-fn spatialdm_differ(
-    a: &LraToolArgs,
+/// Each field-method choice `a` asks (SpatialDM's, the forms read) that
+/// differs from the one a table's field methods record in `was`.
+fn field_methods_differ(
+    a: &Input<'_>,
     was: &crate::util::metadata::FieldMethodsRecord,
 ) -> Vec<String> {
+    use crate::lr_activity::args::FieldMethodsForm;
+    use crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead;
+    use clap::ValueEnum;
     let shown = |v: Option<String>| v.unwrap_or_else(|| "none".into());
     let l = |v: Option<f64>| shown(v.map(|x| x.to_string()));
-    let categories = (a.spatialdm_categories.as_ref()).map(|p| shown_path(Path::new(p)));
+    let categories = a.spatialdm_categories.map(|p| shown_path(Path::new(p)));
+    // the forms as the run reads them (in its order), a name it would
+    // refuse as given
+    let read = match a.field_methods_read {
+        None => FieldMethodsRead::default().names().join(","),
+        Some(given) => (given.iter())
+            .map(|f| FieldMethodsForm::from_str(f, false).ok())
+            .collect::<Option<Vec<_>>>()
+            .map_or_else(
+                || given.join(","),
+                |f| FieldMethodsRead::of(&f).names().join(","),
+            ),
+    };
     [
         ("spatialdm_l", l(was.spatialdm_l_given), l(a.spatialdm_l)),
         (
@@ -984,6 +1034,7 @@ fn spatialdm_differ(
             (!was.spatialdm_single_cell).to_string(),
             a.spatialdm_spots.to_string(),
         ),
+        ("field_methods_read", was.read.names().join(","), read),
     ]
     .into_iter()
     .filter(|(_, was, asked)| was != asked)
@@ -1409,12 +1460,13 @@ pub(super) fn lra_simulate(
         let o = shown_path(Path::new(o));
         let made = a.outputs(&o);
         checked(cli, &lra_simulate_argv(&a, run, &o))?;
-        // lra-simulate records no options for its table; a single scenario's
-        // sidecar records its point, which must be this call's.
+        // a single scenario's sidecar records its point and field methods,
+        // the manifest a grid's field methods: each must be this call's
+        let manifest = PathBuf::from(run.map_or_else(|| manifest_path(&o), str::to_string));
         if let Some(reply) = read_finished(
             cx,
             &made,
-            || a.check_made(&o).map(|()| false),
+            || a.check_made(&o, &manifest).map(|()| false),
             |_| simulate_reply(None, &made),
         ) {
             return reply;
@@ -1565,8 +1617,8 @@ const SIMULATE_READING: &str =
      the Hajek overlap-weighted contrast, the overlap population's effect, not \
      inverse-probability weighting despite its name); outcome by the outcome regression \
      alone (effect_outcome_p), each with _se, _df and _p; the field methods, each its \
-     published tool's algorithm on the stratum's cells, reading ligand and receptor and never \
-     the response: cellphonedb (CellPhoneDB 5's mean of the two cluster means and its \
+     published tool's algorithm on the stratum's cells, as published reading ligand and \
+     receptor and never the response (field_methods_read receptor): cellphonedb (CellPhoneDB 5's mean of the two cluster means and its \
      permutation p, 1000 label shuffles; on a sender type -> receiver type stratum that pair's \
      own result, on any other the type pair of smallest p, uncorrected, not a calibrated p \
      for the stratum), spatialdm (SpatialDM 0.3.1's global bivariate Moran's I and z-score \
@@ -1574,7 +1626,15 @@ const SIMULATE_READING: &str =
      niches_p is NaN, NICHES has no test) and coexpression (pinto's own Jeffreys log odds, \
      tile-clustered SE), each with _se, _df and _p (one-sided), on the whole tissue here and \
      on every stratum in the by-stratum table; _se and _df are NaN by definition for all but \
-     coexpression; with a \
+     coexpression. By default (field_methods_read response) each reads the receivers' \
+     response program in the receptor's place instead: an adapted method, not the published \
+     one, in its own columns with _resp after the method (cellphonedb_resp_score, \
+     spatialdm_resp_moran_i, niches_resp_contact_score, coexpression_resp_log_odds, each \
+     with its _resp_se, _resp_df, _resp_p), the response shifted by its least value on the \
+     stratum for cellphonedb, spatialdm and coexpression and detected above its median over \
+     the receivers; it \
+     scores ligand in contact with the program, which a confounder such as composition \
+     produces as well, with a \
      planted region its region_* columns are lra's effect on the region; the nested \
      adjustment sets (effect_dr_section, effect_dr_spatial, effect_dr_identity) are on the \
      whole tissue's line of the by-stratum table. {out}.lra-simulate.by-stratum.parquet has one \

@@ -273,7 +273,8 @@ impl Open {
                 "effect_dr": opt_finite(r.dr.effect),
                 "effect_dr_se": opt_finite(r.dr.se),
                 "effect_dr_p": opt_finite(r.dr.p),
-                "coexpression_lfdr": opt_finite(r.coexpression_lfdr),
+                "coexpression_lfdr": opt_finite(r.coexpression_lfdr.unwrap_or(f64::NAN)),
+                "coexpression_resp_lfdr": opt_finite(r.coexpression_resp_lfdr.unwrap_or(f64::NAN)),
                 "subset_fitted": table.subset_fitted(),
                 "threshold": opt_finite(r.threshold),
                 "tau_top": opt_finite(r.tau_top),
@@ -372,7 +373,10 @@ impl Open {
                         p: the two-sided p of the estimate shown, its SE its delete-one-tile \
                         jackknife's; coexpression_lfdr: co-expression's local false discovery \
                         rate under the null fitted to the table's pairs (q_scope), null \
-                        when too few pairs to fit it; warnings: each estimator without an \
+                        when too few pairs to fit it or when the table holds only the \
+                        response form; coexpression_resp_lfdr: the same of the adapted \
+                        co-expression on the response program (--field-methods-read \
+                        response, the default), null where the table lacks it; warnings: each estimator without an \
                         estimate, named by its column, and why. lra judges nothing; the \
                         reader decides. With \
                         a pair, view_map draws it: senders (ligand+), receivers exposed or not \

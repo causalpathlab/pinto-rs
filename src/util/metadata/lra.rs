@@ -1,5 +1,6 @@
 //! The record of a run's `pinto lra` outputs and options.
 
+use crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead;
 use crate::util::cli::value_name;
 use serde::{Deserialize, Serialize};
 
@@ -204,6 +205,24 @@ pub struct FieldMethodsRecord {
     /// The run's pairs absent from `--spatialdm-categories` (all of them
     /// without it), read with the secreted kernel.
     pub spatialdm_unlisted_pairs: usize,
+    /// `--field-methods-read`: whether the methods read the receivers'
+    /// response (the adapted methods, `*_resp_*` columns), the receptor
+    /// (the published ones), or both. Absent in a table from before the
+    /// response form, which read the receptor alone.
+    #[serde(default = "receptor_only")]
+    pub read: FieldMethodsRead,
+}
+
+fn receptor_only() -> FieldMethodsRead {
+    FieldMethodsRead::RECEPTOR
+}
+
+impl FieldMethodsRecord {
+    /// The forms a table's field methods `record` says were read, the
+    /// default's without a record.
+    pub fn read_of(record: Option<&Self>) -> FieldMethodsRead {
+        record.map_or_else(FieldMethodsRead::default, |f| f.read)
+    }
 }
 
 /// A cell-type stratum by its types' names: the sending type (`*`, any)

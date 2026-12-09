@@ -194,7 +194,12 @@ impl Fixture {
                 curve_quantiles: Default::default(),
                 tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
                 null_permutations: 0,
-                field_methods: Default::default(),
+                // both forms, so every test reads the published methods
+                // and their response form alike
+                field_methods: crate::lr_activity::ligand_effect::FieldMethodOptions {
+                    read: crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+                    ..Default::default()
+                },
                 memory_budget: None,
             },
             data: &self.data,
@@ -456,7 +461,13 @@ fn scenario_keys_are_the_table_columns() {
     let names = serde_json::to_value(ScenarioKeys::default()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t.parquet").to_string_lossy().into_owned();
-    crate::lr_activity::ligand_effect::output::write_sim(&path, &[], None).unwrap();
+    crate::lr_activity::ligand_effect::output::write_sim(
+        &path,
+        &[],
+        None,
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
     let columns = legume_numeric::matrix::parquet::peek_parquet_field_names(&path).unwrap();
     for key in names.as_object().unwrap().keys() {
         assert!(columns.iter().any(|c| &**c == key), "{key}");
@@ -857,7 +868,14 @@ fn each_method_s_p_column_is_its_own() {
     ];
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t.parquet").to_string_lossy().into_owned();
-    super::super::output::write_sim_scored(&path, &rows, None, &[true, false]).unwrap();
+    super::super::output::write_sim_scored(
+        &path,
+        &rows,
+        None,
+        &[true, false],
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
     type Method = fn(&SimRow) -> Estimate;
     let methods: [(&str, Method); 4] = [
         ("effect_dr_p", |r| r.estimate()),
@@ -944,7 +962,14 @@ fn scores_are_written_as_doubles() {
     }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t.parquet").to_string_lossy().into_owned();
-    super::super::output::write_sim_scored(&path, &rows, None, &[true, false]).unwrap();
+    super::super::output::write_sim_scored(
+        &path,
+        &rows,
+        None,
+        &[true, false],
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
 
     let names: Vec<&str> = scores.iter().map(|s| s.0).collect();
     let (_, cols) = read_table_columns(&path, &[], &names).unwrap();
@@ -1190,7 +1215,9 @@ fn tsv(path: &Path) -> (Vec<String>, Vec<Vec<String>>) {
 /// over its own).
 #[test]
 fn the_export_holds_what_the_field_methods_read() {
-    use crate::lr_activity::ligand_effect::field_methods::{cellphonedb, niches, spatialdm};
+    use crate::lr_activity::ligand_effect::field_methods::{
+        cellphonedb, niches, response_column, spatialdm, Reading,
+    };
     let dir = tempfile::tempdir().unwrap();
     let f = fixture(dir.path());
     let m = manifest(dir.path());
@@ -1227,9 +1254,14 @@ fn the_export_holds_what_the_field_methods_read() {
     let settings: serde_json::Value = json(&export.join("settings.json"));
     let l = settings["spatialdm"]["l"].as_f64().unwrap();
     let single_cell = settings["spatialdm"]["single_cell"].as_bool().unwrap();
+    // the test runs read both forms
+    assert_eq!(
+        settings["field_methods_read"],
+        serde_json::json!(["response", "receptor"])
+    );
 
     let same = |a: f64, b: f64| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
-    let (mut runs, mut typed, mut tested) = (0, 0, 0);
+    let (mut runs, mut typed, mut tested) = (0, 0, [0, 0]);
     for entry in std::fs::read_dir(&export).unwrap() {
         let run_dir = entry.unwrap().path();
         if !run_dir.is_dir() {
@@ -1250,6 +1282,7 @@ fn the_export_holds_what_the_field_methods_read() {
                 .collect()
         };
         let (lig, rec) = (gene("ligand_"), gene("receptor_"));
+        let response = gene("response").remove(0);
         let lig: Vec<&[f64]> = lig.iter().map(Vec::as_slice).collect();
         let rec: Vec<&[f64]> = rec.iter().map(Vec::as_slice).collect();
         let (_, members) = tsv(&run_dir.join("members.tsv"));
@@ -1270,56 +1303,94 @@ fn the_export_holds_what_the_field_methods_read() {
             let wanted = |a: u32, b: u32| {
                 pair.is_none_or(|(sender, receiver)| b == receiver && sender.is_none_or(|s| a == s))
             };
-            let found = cellphonedb::cluster_pairs(
-                &type_code,
-                k as usize,
-                &cells,
-                (&lig, &rec),
-                wanted,
-                cellphonedb::PERMUTATIONS,
-                seed,
-            )
-            .as_deref()
-            .and_then(cellphonedb::smallest_p);
-            let (mean, p, passed) = found.unwrap_or((f64::NAN, f64::NAN, 0));
-            tested += usize::from(p.is_finite());
+            // the response form's reading: its least value on the cells and
+            // its receivers' median of the shifted response, as written and
+            // as computed here
+            let reading = Reading {
+                floor: at(s, "response_floor"),
+                detected_above: at(s, "response_detected_above"),
+            };
+            let floor = (cells.iter())
+                .map(|&i| response[i])
+                .fold(f64::INFINITY, f64::min);
+            let shifted: Vec<f64> = response.iter().map(|v| v - floor).collect();
+            let mut on: Vec<f64> = (cells.iter().zip(&receiver))
+                .filter(|c| *c.1)
+                .map(|c| shifted[*c.0])
+                .collect();
+            on.sort_by(f64::total_cmp);
+            let median = match on.len() % 2 {
+                1 => on[on.len() / 2],
+                _ => (on[on.len() / 2 - 1] + on[on.len() / 2]) / 2.0,
+            };
             assert!(
-                same(mean, at(s, "cellphonedb_score")),
-                "{name}: CellPhoneDB mean"
-            );
-            assert!(same(p, at(s, "cellphonedb_p")), "{name}: CellPhoneDB p");
-            assert_eq!(
-                passed as f64,
-                at(s, "cellphonedb_type_pairs_tested"),
+                same(reading.floor, floor) && same(reading.detected_above, median),
                 "{name}"
             );
-            // SpatialDM and NICHES over the stratum's cells, by section
-            let pts: Vec<(f64, f64)> = cells.iter().map(|&i| points[i]).collect();
-            let grp: Vec<u32> = cells.iter().map(|&i| section[i]).collect();
-            let w = spatialdm::Weights::new(
-                &pts,
-                &grp,
-                spatialdm::WeightOpts::new(kernel, l, single_cell),
-            );
-            let moran = spatialdm::global_test(
-                &w,
-                &spatialdm::subunit_mean(&lig, &cells),
-                &spatialdm::subunit_mean(&rec, &cells),
-            );
-            let (i, _, p) = moran.unwrap_or((f64::NAN, f64::NAN, f64::NAN));
-            assert!(same(i, at(s, "spatialdm_moran_i")), "{name}: SpatialDM I");
-            assert!(same(p, at(s, "spatialdm_p")), "{name}: SpatialDM p");
-            let v = niches::neighborhood_to_cell(
-                &niches::Neighbourhoods::new(&pts, &grp, niches::K),
-                &niches::subunit_product(&lig, &cells),
-                &niches::subunit_product(&rec, &cells),
-            );
-            let on: Vec<f64> = (v.iter().zip(&receiver))
-                .filter(|p| *p.1)
-                .map(|p| *p.0)
-                .collect();
-            let mean = on.iter().sum::<f64>() / on.len() as f64;
-            assert!(same(mean, at(s, "niches_contact_score")), "{name}: NICHES");
+            // each form: its columns' names, what CellPhoneDB, SpatialDM
+            // and co-expression read and its detection threshold, and what
+            // NICHES reads
+            type Form<'v> = (fn(&str) -> String, Vec<&'v [f64]>, f64, Vec<&'v [f64]>);
+            let forms: [Form<'_>; 2] = [
+                (str::to_string, rec.clone(), 0.0, rec.clone()),
+                (
+                    response_column,
+                    vec![&shifted[..]],
+                    median,
+                    vec![&response[..]],
+                ),
+            ];
+            for (form, (named, values, detected_above, nic)) in forms.into_iter().enumerate() {
+                let at = |name: &str| at(s, &named(name));
+                let found = cellphonedb::cluster_pairs(
+                    &type_code,
+                    k as usize,
+                    &cells,
+                    (&lig, &values, detected_above),
+                    wanted,
+                    cellphonedb::PERMUTATIONS,
+                    seed,
+                )
+                .as_deref()
+                .and_then(cellphonedb::smallest_p);
+                let (mean, p, passed) = found.unwrap_or((f64::NAN, f64::NAN, 0));
+                tested[form] += usize::from(p.is_finite());
+                let m = named("cellphonedb");
+                assert!(same(mean, at("cellphonedb_score")), "{name}: {m} mean");
+                assert!(same(p, at("cellphonedb_p")), "{name}: {m} p");
+                assert_eq!(
+                    passed as f64,
+                    at("cellphonedb_type_pairs_tested"),
+                    "{name}: {m}"
+                );
+                // SpatialDM and NICHES over the stratum's cells, by section
+                let pts: Vec<(f64, f64)> = cells.iter().map(|&i| points[i]).collect();
+                let grp: Vec<u32> = cells.iter().map(|&i| section[i]).collect();
+                let w = spatialdm::Weights::new(
+                    &pts,
+                    &grp,
+                    spatialdm::WeightOpts::new(kernel, l, single_cell),
+                );
+                let moran = spatialdm::global_test(
+                    &w,
+                    &spatialdm::subunit_mean(&lig, &cells),
+                    &spatialdm::subunit_mean(&values, &cells),
+                );
+                let (i, _, p) = moran.unwrap_or((f64::NAN, f64::NAN, f64::NAN));
+                assert!(same(i, at("spatialdm_moran_i")), "{name}: {m} SpatialDM I");
+                assert!(same(p, at("spatialdm_p")), "{name}: {m} SpatialDM p");
+                let v = niches::neighborhood_to_cell(
+                    &niches::Neighbourhoods::new(&pts, &grp, niches::K),
+                    &niches::subunit_product(&lig, &cells),
+                    &niches::subunit_product(&nic, &cells),
+                );
+                let on: Vec<f64> = (v.iter().zip(&receiver))
+                    .filter(|p| *p.1)
+                    .map(|p| *p.0)
+                    .collect();
+                let mean = on.iter().sum::<f64>() / on.len() as f64;
+                assert!(same(mean, at("niches_contact_score")), "{name}: {m} NICHES");
+            }
         }
     }
     assert_eq!(runs, 2, "no effect and one planted");
@@ -1327,7 +1398,10 @@ fn the_export_holds_what_the_field_methods_read() {
         typed > 0,
         "a receiver type's stratum reads its own type pair"
     );
-    assert!(tested > 0, "CellPhoneDB tests some stratum");
+    assert!(
+        tested.iter().all(|&t| t > 0),
+        "CellPhoneDB tests some stratum in each form: {tested:?}"
+    );
     // the call recorded last; another call refused the folder, so no two
     // calls' runs mix in it
     let record: serde_json::Value = json(&export.join("export.json"));

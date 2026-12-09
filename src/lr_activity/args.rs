@@ -226,6 +226,30 @@ pub struct LraInputArgs {
     pub spatialdm_spots: bool,
 
     #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        default_value = "response",
+        value_name = "FORMS",
+        help_heading = "Field methods",
+        help = "What the field methods read on the receiving side: response (adapted methods), receptor (as published), or response,receptor",
+        long_help = "response: each field method reads the receiver's response program in\n\
+                     the receptor's place, an adapted method (CellPhoneDB-style score on\n\
+                     the target program, and so on), in its own columns: cellphonedb_resp_*,\n\
+                     spatialdm_resp_*, niches_resp_*, coexpression_resp_*. It tests whether\n\
+                     ligand in contact goes with the receivers' program, which a confounder\n\
+                     such as cell-type composition produces too; lra's estimators adjust\n\
+                     for it. CellPhoneDB, SpatialDM and co-expression read the response\n\
+                     shifted by its least value on the stratum, detected above its median\n\
+                     over the stratum's receivers; NICHES reads it as it is.\n\
+                     receptor: the methods as their published tools run them, on the\n\
+                     receptor (cellphonedb_*, spatialdm_*, niches_*, coexpression_*): they\n\
+                     score co-expression of ligand and receptor.\n\
+                     response,receptor writes both. Recorded in the manifest."
+    )]
+    pub field_methods_read: Vec<FieldMethodsForm>,
+
+    #[arg(
         long = "knn-spatial",
         short = 'k',
         default_value_t = 5,
@@ -248,9 +272,14 @@ impl LraInputArgs {
             spatialdm_l: self.spatialdm_l,
             spatialdm_categories: self.spatialdm_categories.as_deref(),
             spatialdm_spots: self.spatialdm_spots,
+            read: crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::of(
+                &self.field_methods_read,
+            ),
         }
     }
 }
+
+pub use crate::lr_activity::ligand_effect::field_methods::FieldMethodsForm;
 
 // * lra
 
@@ -795,9 +824,11 @@ pub struct LraSimulateArgs {
                      themselves can be run on the same inputs: cells.tsv (each cell's\n\
                      section, coordinates, cell type and size factor), settings.json, and\n\
                      per run run-<seed>/ with run.json, expression.tsv (each ligand and\n\
-                     receptor subunit as log1p(x / sf)), members.tsv (each stratum's\n\
-                     receivers and senders) and strata.tsv (pinto's result of each method\n\
-                     per stratum, under the table's column names), then export.json\n\
+                     receptor subunit as log1p(x / sf), and the response the response\n\
+                     form reads), members.tsv (each stratum's receivers and senders) and\n\
+                     strata.tsv (pinto's result of each method per stratum in each form\n\
+                     read, under the table's column names, with the response's floor and\n\
+                     detection threshold on the stratum), then export.json\n\
                      naming the call. DIR must be empty, or shared only by the call's\n\
                      shards. For small scenarios: every run writes its expression over\n\
                      every cell."

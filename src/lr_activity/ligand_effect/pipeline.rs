@@ -637,7 +637,9 @@ fn write_tables(
         Some(s) => format!("co-expression lfdr fitted within {}", s.label()),
         None => super::link_community_scope::q_scope(only, n_pairs, record.n_all, link_community),
     };
-    output::write_effects(&path, rows, &q_scope)?;
+    let read =
+        crate::util::metadata::FieldMethodsRecord::read_of(record.options.field_methods.as_ref());
+    output::write_effects(&path, rows, &q_scope, read)?;
     output::write_thresholds(&thresholds_path, rows)?;
     // an older run's tables beside the table no longer match it
     for retired in output::retired_beside(&path) {
@@ -1534,8 +1536,9 @@ fn finish_sim(
             let rows: Vec<simulate::SimRow> = runs.into_iter().filter_map(|r| r.row).collect();
             let plant_region = plant_region.as_deref();
             let path = output::lra_simulate_path(out);
-            output::write_sim(&path, &rows, plant_region)?;
-            output::write_sim_strata(out, (&rows, None), cell_types)?;
+            let read = crate::util::metadata::FieldMethodsRecord::read_of(field_methods.as_ref());
+            output::write_sim(&path, &rows, plant_region, read)?;
+            output::write_sim_strata(out, (&rows, None), cell_types, read)?;
             // the reference data the program genes were drawn with, beside
             // the table
             // (an earlier run's is removed when this one used none)

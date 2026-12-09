@@ -201,7 +201,7 @@ fn cellphonedb_on_fixture(ligand: &str, receptor: &str, shuffles: usize) -> Vec<
     let (l, r) = (find(ligand), find(receptor));
     let codes: Vec<u32> = (0..N).map(cell_type).collect();
     let cells: Vec<usize> = (0..N).collect();
-    cluster_pairs(&codes, 4, &cells, (&l, &r), |_, _| true, shuffles, 5).unwrap()
+    cluster_pairs(&codes, 4, &cells, (&l, &r, 0.0), |_, _| true, shuffles, 5).unwrap()
 }
 
 /// Every cluster pair's mean equals CellPhoneDB's (to its float32), its
@@ -262,7 +262,15 @@ fn an_unexpressed_gene_is_not_tested() {
     let l = expression(0);
     let codes: Vec<u32> = (0..N).map(cell_type).collect();
     let cells: Vec<usize> = (0..N).collect();
-    let none = cluster_pairs(&codes, 4, &cells, (&[&l], &[&zero]), |_, _| true, 10, 1);
+    let none = cluster_pairs(
+        &codes,
+        4,
+        &cells,
+        (&[&l], &[&zero], 0.0),
+        |_, _| true,
+        10,
+        1,
+    );
     assert!(none.is_none());
 }
 
@@ -304,7 +312,7 @@ fn the_shuffles_draw_every_relabelling_alike() {
         &codes,
         2,
         &cells,
-        (&[&l], &[&r]),
+        (&[&l], &[&r], 0.0),
         |a, b| (a, b) == (0, 1),
         shuffles,
         3,
@@ -335,7 +343,7 @@ fn a_share_of_exactly_the_threshold_is_not_tested() {
             &codes,
             2,
             &cells,
-            (&[&l], &[&r]),
+            (&[&l], &[&r], 0.0),
             |a, b| (a, b) == (0, 1),
             10,
             1,

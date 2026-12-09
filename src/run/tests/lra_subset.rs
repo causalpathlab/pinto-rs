@@ -16,6 +16,7 @@ fn a_subset_run_passes_what_the_terminal_passes() {
             spatialdm_l_given: Some(25.0),
             spatialdm_categories: Some("/data/categories.tsv".into()),
             spatialdm_single_cell: false,
+            read: crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
             ..Default::default()
         }),
         ..LraOptions::default()
@@ -33,6 +34,10 @@ fn a_subset_run_passes_what_the_terminal_passes() {
     );
     mcp.sort();
     tui.sort();
+    assert!(
+        tui.contains(&"--field-methods-read=response,receptor".to_string()),
+        "{tui:?}"
+    );
     assert_eq!(mcp, tui);
 }
 

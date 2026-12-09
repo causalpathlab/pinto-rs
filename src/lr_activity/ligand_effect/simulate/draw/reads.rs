@@ -298,7 +298,7 @@ pub(super) fn run_row(
     let name = stratum.map_or(line.0, |c| &*c.name);
     let mut write = run.export.map(|export| {
         move |inputs: &StratumInputs<'_>, row: &EffectRow| {
-            export.stratum(&at, name, inputs, &row.field_methods);
+            export.stratum(&at, name, inputs, row);
         }
     });
     let row = stratum_row(

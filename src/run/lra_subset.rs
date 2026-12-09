@@ -63,6 +63,10 @@ fn subset_args(manifest: &Path, prefix: &str, options: &LraOptions, only: &[Stri
         if !f.spatialdm_single_cell {
             a["spatialdm_spots"] = true.into();
         }
+        // the forms the table holds, so the subset's columns are its own
+        if f.read != crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::default() {
+            a["field_methods_read"] = f.read.names().into();
+        }
     }
     // a --link-community table: its community, with any number of
     // receivers, as the table was fitted

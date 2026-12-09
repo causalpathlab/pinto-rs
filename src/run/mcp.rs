@@ -1125,6 +1125,7 @@ fn with_lra_input(cli: &clap::Command, command: &str, mut schema: Value) -> Valu
         "spatialdm_l": flag("spatialdm_l", json!({"type": "number", "exclusiveMinimum": 0})),
         "spatialdm_categories": flag("spatialdm_categories", json!({"type": "string"})),
         "spatialdm_spots": flag("spatialdm_spots", json!({"type": "boolean"})),
+        "field_methods_read": flag("field_methods_read", json!({"type": "array", "items": {"enum": choices::<crate::lr_activity::args::FieldMethodsForm>()}, "minItems": 1, "uniqueItems": true})),
         "max_threads": max_threads_arg(cli),
         "atomic_outputs": atomic_outputs_arg(cli),
     });
