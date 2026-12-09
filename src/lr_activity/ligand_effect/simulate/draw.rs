@@ -12,7 +12,8 @@ use crate::lr_activity::ligand_effect::dose::{
     choose_threshold, exposed, receiver_doses, Exposure,
 };
 use crate::lr_activity::ligand_effect::effects::{ScopeEffects, Sensitivity};
-use crate::lr_activity::ligand_effect::estimate::{stratum_row, PairData};
+use crate::lr_activity::ligand_effect::estimate::{stratum_row, InputsSink, PairData};
+use crate::lr_activity::ligand_effect::field_methods::StratumInputs;
 use crate::lr_activity::ligand_effect::fits::Rows;
 use crate::lr_activity::ligand_effect::jackknife::{
     over_thresholds_jackknifed, Jackknife, PairFit,
@@ -135,6 +136,8 @@ struct Run<'a> {
     /// under reference data with `V` > 0; else log-mean noise does.
     noise_var: f64,
     mixtures_carry_noise: bool,
+    /// `--export` ([`SimShared::export`]).
+    export: Option<&'a super::Export>,
 }
 
 /// Where a run's effect is planted: which receivers respond, and through
@@ -639,6 +642,7 @@ pub fn simulate(
         log_mean_variance,
         noise_var: noise_share * log_mean_variance,
         mixtures_carry_noise,
+        export: shared.export,
     };
 
     // The ligand and the program draw from this one stream, ligand first.

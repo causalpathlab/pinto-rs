@@ -237,6 +237,7 @@ pub fn run_simulate_one(
         }
         None => (0..labelled.len()).collect(),
     };
+    let export = super::sim_export(inp, &prep, shard.is_some())?;
     let pb = Progress::new(mine.len(), "benchmark runs");
     // Each run holds about a pair's worth of vectors, and its pair's counts.
     // and the receivers' copula factors under reference data
@@ -256,6 +257,7 @@ pub fn run_simulate_one(
             communities: communities.as_ref(),
             cell_types: cell_types.as_ref(),
             effect_sign_mix: a.effect_sign_mix,
+            export: export.as_ref(),
         };
         let s = if l.planted {
             scen
@@ -284,6 +286,7 @@ pub fn run_simulate_one(
     });
     pb.finish();
     let runs = runs.into_iter().collect::<anyhow::Result<Vec<_>>>()?;
+    export.map(simulate::Export::finish).transpose()?;
 
     let reference = prep
         .reference_record

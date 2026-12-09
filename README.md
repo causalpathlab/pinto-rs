@@ -510,6 +510,18 @@ made before these methods (pinto 0.17.52 or earlier): its `cellphonedb_*`,
 `spatialdm_*` and `niches_*` columns are pinto's earlier approximations,
 not the published methods, and should be remade before they are compared.
 
+To run CellPhoneDB, SpatialDM and NICHES themselves on what pinto read,
+`pinto lra simulate --export DIR` (a small scenario: every run writes its
+expression over every cell) writes `cells.tsv` (each cell's section,
+coordinates, cell type and size factor), `settings.json`, and per run
+`run-<seed>/` with `run.json` (the pair, scenario, CellPhoneDB's shuffle
+seed and SpatialDM's kernel), `expression.tsv` (each ligand and receptor
+subunit as `log1p(x / sf)`), `members.tsv` (each stratum's receivers and
+senders) and `strata.tsv` (pinto's result of each method per stratum,
+under the table's column names), then `export.json` naming the call. DIR
+must be empty, or shared only by the call's shards. Each tool is then run
+on a stratum's cells, its sections laid far apart in one frame.
+
 These field methods, the co-expression log odds and its local fdr
 (`coexpression_lfdr`) among them, need no lc run. Two other methods, run
 instead of the contact effect, test co-expression within link communities

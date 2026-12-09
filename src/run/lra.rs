@@ -377,6 +377,9 @@ lra_tool_args!(LraSimulateToolArgs {
     /// `--shard`: shard `I` (0-based) of `N` of the runs, `I/N`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shard: Option<String>,
+    /// `--export`: the folder each run's field-method inputs are written to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<String>,
 });
 
 impl LraSimulateToolArgs {
@@ -419,15 +422,36 @@ impl LraSimulateToolArgs {
         if self.single() {
             made.push(output::lra_simulate_sidecar_path(out).into());
         }
+        // an export asked of a finished call is not there until it runs
+        made.extend(self.export_record());
         made
+    }
+
+    /// The record `--export` writes last, naming its call.
+    fn export_record(&self) -> Option<PathBuf> {
+        use crate::lr_activity::ligand_effect::simulate::export::EXPORT_RECORD;
+        (self.export.as_deref()).map(|d| Path::new(&shown_path(Path::new(d))).join(EXPORT_RECORD))
     }
 
     /// Whether the finished outputs under `out` can be this call's: a single
     /// scenario's sidecar records this call's point, pair counts, seed and
-    /// planted region, and a grid's table is no single scenario's. An error
-    /// says what differs.
+    /// planted region, a grid's table is no single scenario's, and an
+    /// export asked for was this call's (its output prefix and seed). An
+    /// error says what differs.
     pub(super) fn check_made(&self, out: &str) -> anyhow::Result<()> {
         use crate::lr_activity::ligand_effect::simulate::{ScenarioKeys, SingleScenario};
+        if let Some(record) = self.export_record() {
+            let made: Value = serde_json::from_str(&std::fs::read_to_string(&record)?)?;
+            let want = crate::lr_activity::ligand_effect::simulate::export::call_record(
+                out,
+                self.seed.unwrap_or(crate::lr_activity::args::DEFAULT_SEED),
+            );
+            anyhow::ensure!(
+                made == want,
+                "{} records another call ({made}); {NOT_WRITTEN_OVER}",
+                shown_path(&record)
+            );
+        }
         let sidecar = PathBuf::from(output::lra_simulate_sidecar_path(out));
         if !self.single() {
             anyhow::ensure!(
@@ -813,6 +837,9 @@ pub(super) fn lra_simulate_argv(
     if let Some(s) = &a.shard {
         argv.push(flag_value("--shard", s));
     }
+    if let Some(d) = &a.export {
+        argv.push(flag_value("--export", shown_path(Path::new(d))));
+    }
     argv
 }
 
@@ -894,6 +921,18 @@ fn made_as_asked(
     let Some(recorded) = recorded_options(manifest, &made[0]) else {
         return Ok(false);
     };
+    // a table of earlier field methods answers no call: no option asks
+    // for them
+    use crate::lr_activity::ligand_effect::field_methods::FIELD_METHODS_VERSION;
+    let version = recorded.field_methods.as_ref().map_or(1, |f| f.version);
+    anyhow::ensure!(
+        version == FIELD_METHODS_VERSION,
+        "{} was made with field methods version {version}, pinto's earlier approximations of \
+         CellPhoneDB, SpatialDM and NICHES; this pinto computes version \
+         {FIELD_METHODS_VERSION}, the published tools. {NOT_WRITTEN_OVER}, or remove the table \
+         to remake it there",
+        shown_path(&made[0])
+    );
     let fields = |o: &LraOptions| match serde_json::to_value(o) {
         Ok(Value::Object(m)) => m,
         _ => Map::new(),
@@ -911,7 +950,9 @@ fn made_as_asked(
             format!("{k} {}, asked {}", show(&was), show(&asked))
         })
         .collect();
-    differ.extend(field_methods_differ(a, recorded.field_methods.as_ref()));
+    if let Some(f) = &recorded.field_methods {
+        differ.extend(spatialdm_differ(a, f));
+    }
     anyhow::ensure!(
         differ.is_empty(),
         "{} was made with other options ({}); {NOT_WRITTEN_OVER}, or call with the options it \
@@ -922,21 +963,12 @@ fn made_as_asked(
     Ok(a.data_files.is_empty())
 }
 
-/// How the field methods `a` asks differ from those the table records in
-/// `was`: a table without the record, or of another version, holds other
-/// field methods; else each SpatialDM choice that differs.
-fn field_methods_differ(
+/// Each SpatialDM choice `a` asks that differs from the one the table's
+/// field methods record in `was`.
+fn spatialdm_differ(
     a: &LraToolArgs,
-    was: Option<&crate::util::metadata::FieldMethodsRecord>,
+    was: &crate::util::metadata::FieldMethodsRecord,
 ) -> Vec<String> {
-    use crate::lr_activity::ligand_effect::field_methods::FIELD_METHODS_VERSION;
-    let version = was.map_or(1, |w| w.version);
-    let Some(was) = was.filter(|_| version == FIELD_METHODS_VERSION) else {
-        return vec![format!(
-            "field methods version {version}, asked {FIELD_METHODS_VERSION} (the published \
-             CellPhoneDB, SpatialDM and NICHES)"
-        )];
-    };
     let shown = |v: Option<String>| v.unwrap_or_else(|| "none".into());
     let l = |v: Option<f64>| shown(v.map(|x| x.to_string()));
     let categories = (a.spatialdm_categories.as_ref()).map(|p| shown_path(Path::new(p)));

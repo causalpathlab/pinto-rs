@@ -24,6 +24,8 @@
 //! are in its own section. A section of fewer than [`NEIGHBORS`] cells
 //! gives each cell all of them, where SpatialDM would refuse.
 
+use super::nearest::Rows;
+
 /// SpatialDM's `cutoff`: the least secreted-kernel weight kept.
 pub const CUTOFF: f64 = 0.1;
 
@@ -37,7 +39,8 @@ pub const NEIGHBORS: usize = NEIGHBOR_LAYERS * 31;
 
 /// Which of SpatialDM's two weight matrices a pair reads, by its
 /// CellChatDB annotation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kernel {
     /// `Secreted Signaling`: SpatialDM's `weight`.
     Secreted,
@@ -48,7 +51,7 @@ pub enum Kernel {
 /// SpatialDM's weights over `N` cells, by row (the receptor's cell), and
 /// the null SD of `I` they give.
 pub struct Weights {
-    rows: Vec<Vec<(u32, f64)>>,
+    rows: Rows<(u32, f64)>,
     sd: f64,
 }
 
@@ -124,15 +127,21 @@ impl Weights {
         for r in &mut rows {
             r.sort_unstable_by_key(|&(b, _)| b);
         }
+        let rows = Rows::pack(rows);
         let sd = null_sd(&rows);
         Self { rows, sd }
+    }
+
+    /// The bytes it holds.
+    pub fn bytes(&self) -> usize {
+        self.rows.bytes()
     }
 }
 
 /// SpatialDM's `Moran_R_std` from the weights alone.
-fn null_sd(rows: &[Vec<(u32, f64)>]) -> f64 {
-    let n = rows.len() as f64;
-    let mut colsum = vec![0.0; rows.len()];
+fn null_sd(rows: &Rows<(u32, f64)>) -> f64 {
+    let n = rows.n() as f64;
+    let mut colsum = vec![0.0; rows.n()];
     let mut s0 = 0.0;
     let mut symmetric = 0.0;
     for (a, row) in rows.iter().enumerate() {
@@ -140,7 +149,7 @@ fn null_sd(rows: &[Vec<(u32, f64)>]) -> f64 {
             colsum[b as usize] += w;
             s0 += w;
             // W_ab W_ba
-            let back = &rows[b as usize];
+            let back = rows.row(b as usize);
             if let Ok(k) = back.binary_search_by_key(&(a as u32), |&(c, _)| c) {
                 symmetric += w * back[k].1;
             }

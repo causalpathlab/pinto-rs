@@ -273,6 +273,7 @@ fn a_shared_field_is_the_run_s_field() {
             communities: None,
             cell_types: None,
             effect_sign_mix: 0.0,
+            export: None,
         };
         simulate(&f.tissue, &b, &shared, &scen, &opts(), seed).unwrap()
     };

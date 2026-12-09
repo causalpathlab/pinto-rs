@@ -288,14 +288,27 @@ pub(super) fn run_row(
         reweighted: None,
         n_removed: 0,
     };
+    let at = super::super::export::ExportRun {
+        ligand: base.ligand,
+        receptor: base.receptor,
+        scenario: run.scen,
+        seed: run.seed,
+    };
+    // a group's stratum by its name, else by its line's
+    let name = stratum.map_or(line.0, |c| &*c.name);
+    let mut write = run.export.map(|export| {
+        move |inputs: &StratumInputs<'_>, row: &EffectRow| {
+            export.stratum(&at, name, inputs, &row.field_methods);
+        }
+    });
     let row = stratum_row(
         run.tissue,
         (line, stratum, inside_rows),
         &pair,
-        ex,
-        std::slice::from_ref(response),
+        (ex, std::slice::from_ref(response)),
         comp,
         fitted,
+        write.as_mut().map(|w| w as InputsSink<'_>),
     );
     EffectRow {
         n_targets: base.target_weights.len(),

@@ -12,6 +12,12 @@ fn a_subset_run_passes_what_the_terminal_passes() {
         targets: vec!["/data/t.tsv".into()],
         seed: 7,
         null_permutations: Some(3),
+        field_methods: Some(crate::util::metadata::FieldMethodsRecord {
+            spatialdm_l_given: Some(25.0),
+            spatialdm_categories: Some("/data/categories.tsv".into()),
+            spatialdm_single_cell: false,
+            ..Default::default()
+        }),
         ..LraOptions::default()
     };
     let only = vec!["L1:R1".to_string(), "L2:R2".to_string()];

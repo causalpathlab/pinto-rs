@@ -85,6 +85,7 @@ fn shared<'a>(
         communities,
         cell_types,
         effect_sign_mix: sign_mix,
+        export: None,
     }
 }
 

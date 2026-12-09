@@ -314,6 +314,32 @@ fn a_simulate_call_becomes_its_command_line() {
         assert!(argv.iter().any(|w| w == flag), "{flag}: {argv:?}");
     }
     checked(&cli(), &argv).unwrap();
+    // The field methods' inputs exported, and the export an output: a
+    // finished table without it is not this call's.
+    let a: LraSimulateToolArgs =
+        crate::mcp::parse(json!({"run": "r", "export": "/p/exp"})).unwrap();
+    let argv = lra_simulate_argv(&a, Some("/p/r.pinto.json"), "/p/out");
+    assert!(argv.iter().any(|w| w == "--export=/p/exp"), "{argv:?}");
+    checked(&cli(), &argv).unwrap();
+    assert!(
+        a.outputs("/p/out")
+            .contains(&std::path::PathBuf::from("/p/exp/export.json")),
+        "{:?}",
+        a.outputs("/p/out")
+    );
+    // A finished call's export is read back only if it names the call.
+    let dir = tempfile::tempdir().unwrap();
+    let exp = dir.path().join("exp");
+    std::fs::create_dir(&exp).unwrap();
+    let out = shown_path(&dir.path().join("o"));
+    let a: LraSimulateToolArgs =
+        crate::mcp::parse(json!({"run": "r", "export": exp, "seed": 5})).unwrap();
+    for (seed, ok) in [(5, true), (6, false)] {
+        let record = json!({"out": out, "seed": seed});
+        std::fs::write(exp.join("export.json"), record.to_string()).unwrap();
+        let made = a.check_made(&out);
+        assert_eq!(made.is_ok(), ok, "seed {seed}: {made:?}");
+    }
     // The tile width passes through as given, so a power check cuts the
     // tissue as the run it checks.
     let a: LraSimulateToolArgs =
@@ -506,7 +532,10 @@ fn a_finished_table_answers_only_the_options_that_made_it() {
         let e = made_as_asked(&a, LraMethod::ContactEffect, Path::new(&run), &made)
             .unwrap_err()
             .to_string();
-        assert!(e.contains(named) && e.contains("field methods"), "{e}");
+        assert!(
+            e.contains(named) && e.contains("remove the table") && !e.contains("options it"),
+            "{e}"
+        );
     }
     let dir = tempfile::tempdir().unwrap();
     let pairs = dir.path().join("pairs.tsv").to_string_lossy().into_owned();

@@ -12,7 +12,7 @@
 //! NICHES gives one value per cell and no test. Its neighbours are found
 //! within each section (sections laid far apart).
 
-use super::nearest::{by_group, Grid};
+use super::nearest::{by_group, Grid, Rows};
 
 /// NICHES's default `k`.
 pub const K: usize = 4;
@@ -20,7 +20,7 @@ pub const K: usize = 4;
 /// Each cell's incoming edges: the cells that send to it, itself among
 /// them.
 pub struct Neighbourhoods {
-    incoming: Vec<Vec<u32>>,
+    incoming: Rows<u32>,
 }
 
 impl Neighbourhoods {
@@ -47,7 +47,14 @@ impl Neighbourhoods {
                     .collect()
             })
             .collect();
-        Self { incoming }
+        Self {
+            incoming: Rows::pack(incoming),
+        }
+    }
+
+    /// The bytes it holds.
+    pub fn bytes(&self) -> usize {
+        self.incoming.bytes()
     }
 }
 

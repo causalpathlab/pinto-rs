@@ -1069,6 +1069,7 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
                     "null_pairs": sim("null_pairs", json!({"type": "integer", "minimum": 1})),
                     "pair_assignment": sim("pair_assignment", json!({"enum": choices::<PairAssignment>()})),
                     "shard": long_flag_arg(sim_cmd, "shard", json!({"type": "string", "pattern": "^[0-9]+/[0-9]+$"})),
+                    "export": sim("export", json!({"type": "string"})),
                     "background": background(),
                 },
                 "additionalProperties": false,

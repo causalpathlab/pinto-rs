@@ -876,6 +876,7 @@ fn with_run_pair<R>(
         plant_cell_types: None,
         cell_type_stratum: options.cell_type_stratum.as_ref(),
         effect_sign_mix: 0.0,
+        simulate_export: None,
         reference_data: None,
         reference_data_labels: None,
         region_jackknife,

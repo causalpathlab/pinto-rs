@@ -1,7 +1,7 @@
 //! Writing the `lra` and `lra-simulate` tables.
 
 use super::columns::Columns;
-use crate::lr_activity::ligand_effect::field_methods::{FieldMethodResults, MethodResult};
+use crate::lr_activity::ligand_effect::field_methods::FieldMethodResults;
 use crate::lr_activity::ligand_effect::null_draws::NullRow;
 use crate::lr_activity::ligand_effect::rows::{CurvePoint, EffectRow};
 use crate::lr_activity::ligand_effect::simulate::{GroupKind, SimRow, StratumRead};
@@ -175,20 +175,7 @@ pub(super) fn field_method_columns<'r, T>(
     c: &mut Columns<'r, T>,
     of: fn(&T) -> &FieldMethodResults,
 ) {
-    type Pick = fn(&FieldMethodResults) -> MethodResult;
-    let methods: [(&str, &str, Pick); 4] = [
-        ("cellphonedb", "cellphonedb_score", |f| {
-            f.cellphonedb_celltype_test
-        }),
-        ("spatialdm", "spatialdm_moran_i", |f| {
-            f.spatialdm_bivariate_moran
-        }),
-        ("niches", "niches_contact_score", |f| f.niches_contact_score),
-        ("coexpression", "coexpression_log_odds", |f| {
-            f.coexpression_log_odds
-        }),
-    ];
-    for (method, statistic, pick) in methods {
+    for (method, statistic, pick) in super::super::field_methods::METHOD_COLUMNS {
         c.method_result((method, statistic), move |x| pick(of(x)));
     }
     c.i("cellphonedb_type_pairs_tested", move |x| {

@@ -95,6 +95,7 @@
 mod calibrate;
 mod communities;
 mod draw;
+pub mod export;
 mod fields;
 pub mod reference_data;
 mod row;
@@ -103,6 +104,7 @@ mod scenario;
 pub use calibrate::*;
 pub use communities::*;
 pub use draw::*;
+pub use export::Export;
 pub use fields::*;
 pub use row::*;
 pub use scenario::*;

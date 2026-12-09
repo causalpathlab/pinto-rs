@@ -39,6 +39,7 @@ mod programs;
 
 pub(crate) use download::hex;
 pub use download::{sha256_file, write_atomic};
+pub(crate) use table::push_row;
 pub mod sources;
 mod table;
 

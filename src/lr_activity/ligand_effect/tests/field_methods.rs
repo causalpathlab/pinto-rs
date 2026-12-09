@@ -521,3 +521,41 @@ fn shards_of_other_field_methods_have_other_keys() {
         sim_run_key("t", &finish(5.0), "r")
     );
 }
+
+/// The strata's geometry is kept within its cap: with none, no stratum is
+/// kept, each built again when read again, and every result is what a
+/// cache keeping them all gives.
+#[test]
+fn the_strata_cache_keeps_within_its_cap() {
+    let read = |cap: usize| {
+        let mut t = tissue(true);
+        t.field_methods.keep_geometry_within(cap);
+        let (l, r) = planted(&t);
+        let expression = PairExpression::new(&t, (&l, &r), SubunitCounts::default());
+        let mut got = Vec::new();
+        for _ in 0..2 {
+            for lo in [0, 4, 8] {
+                let band = rows_of(
+                    &(0..t.n())
+                        .map(|i| (lo..lo + 10).contains(&(t.cell[i] % SIDE)))
+                        .collect::<Vec<_>>(),
+                );
+                let stratum = Stratum {
+                    exposure_contacts: &t.contacts,
+                    receiver_rows: &band,
+                    sender_receiver_type_pair: None,
+                };
+                let f = field_method_results(&t, &stratum, &expression, &inputs(&t));
+                for m in [f.spatialdm_bivariate_moran, f.niches_contact_score] {
+                    got.extend([m.statistic, m.p_value].map(f64::to_bits));
+                }
+            }
+        }
+        (got, t.field_methods.cached_strata())
+    };
+    let (kept, all) = read(usize::MAX);
+    let (rebuilt, none) = read(0);
+    assert_eq!(all, 3, "every stratum kept without a cap");
+    assert_eq!(none, 0, "none kept under a cap of 0");
+    assert_eq!(kept, rebuilt);
+}

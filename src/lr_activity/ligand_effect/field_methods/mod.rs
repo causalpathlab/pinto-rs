@@ -62,6 +62,7 @@ use super::contacts::Contacts;
 use super::inference::{deletion_shift, t_upper_p, tile_deletion_sd, upper_normal_p, Estimate};
 use super::tissue::Tissue;
 use crate::lr_activity::edge_scores::jeffreys_log_odds;
+use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -217,6 +218,25 @@ fn subunits<'a>(whole: &'a [f64], parts: Option<&'a [Vec<f64>]>) -> Vec<&'a [f64
     }
 }
 
+/// How one method's result is read off the results.
+pub type Pick = fn(&FieldMethodResults) -> MethodResult;
+
+/// Each field method as the tables write it: its name (its columns'
+/// prefix: `{name}_se`, `{name}_df`, `{name}_p`), its statistic's column,
+/// and its result.
+pub const METHOD_COLUMNS: [(&str, &str, Pick); 4] = [
+    ("cellphonedb", "cellphonedb_score", |f| {
+        f.cellphonedb_celltype_test
+    }),
+    ("spatialdm", "spatialdm_moran_i", |f| {
+        f.spatialdm_bivariate_moran
+    }),
+    ("niches", "niches_contact_score", |f| f.niches_contact_score),
+    ("coexpression", "coexpression_log_odds", |f| {
+        f.coexpression_log_odds
+    }),
+];
+
 /// The field methods' results on one stratum ([`field_method_results`]).
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct FieldMethodResults {
@@ -276,6 +296,41 @@ pub fn field_method_results(
         ),
         niches_contact_score: niches_neighborhood_to_cell((&geometry, &cells), &roles, expression),
         coexpression_log_odds: coexpression(tissue, stratum, expression),
+    }
+}
+
+/// What the field methods read on one stratum of one pair: what
+/// `lra simulate --export` writes for the published tools to be run on.
+pub struct StratumInputs<'a> {
+    /// The stratum's cells (rows of the tissue, in order), each with its
+    /// role in it ([`cells_of`]).
+    pub cells: Vec<(usize, CellRole)>,
+    /// A cell-type stratum's (sender, receiver) type codes, the sender
+    /// `None` for any; what CellPhoneDB's cluster pairs are read for.
+    pub sender_receiver_type_pair: Option<(Option<u32>, u32)>,
+    /// The pair's expression and its other inputs (its shuffles' seed and
+    /// SpatialDM kernel), the same on every stratum of the pair.
+    pub expression: &'a PairExpression,
+    pub pair: &'a PairMethodInputs<'a>,
+}
+
+impl<'a> StratumInputs<'a> {
+    /// What [`field_method_results`] reads given the same arguments.
+    pub fn new(
+        tissue: &Tissue,
+        stratum: &Stratum<'_>,
+        expression: &'a PairExpression,
+        pair: &'a PairMethodInputs<'a>,
+    ) -> Self {
+        let roles = stratum.roles(tissue.n());
+        Self {
+            cells: (cells_of(&roles).into_iter())
+                .map(|i| (i, roles[i]))
+                .collect(),
+            sender_receiver_type_pair: stratum.sender_receiver_type_pair,
+            expression,
+            pair,
+        }
     }
 }
 
@@ -485,7 +540,10 @@ pub struct FieldMethodSetup {
     pub spatialdm_l: f64,
     pub spatialdm_single_cell: bool,
     pub spatialdm_categories: Categories,
-    geometry: Mutex<HashMap<Box<[usize]>, Arc<StratumGeometry>>>,
+    geometry: Mutex<FxHashMap<Box<[usize]>, Arc<StratumGeometry>>>,
+    /// About the most bytes the strata's geometry is kept in
+    /// ([`FieldMethodSetup::keep_geometry_within`]).
+    geometry_cap: usize,
 }
 
 impl FieldMethodSetup {
@@ -496,6 +554,7 @@ impl FieldMethodSetup {
             spatialdm_single_cell: true,
             spatialdm_categories: HashMap::new(),
             geometry: Mutex::default(),
+            geometry_cap: usize::MAX,
         }
     }
 
@@ -548,14 +607,23 @@ impl FieldMethodSetup {
             .unwrap_or(spatialdm::Kernel::Secreted)
     }
 
+    /// Keep the strata's geometry within an eighth of the pairs' memory
+    /// `budget` ([`FieldMethodSetup::geometry`]).
+    pub fn keep_geometry_within(&mut self, budget: usize) {
+        self.geometry_cap = budget / 8;
+    }
+
     /// The geometry of the stratum whose cells are `cells`, made on first
-    /// use and shared after.
+    /// use and shared after while the cache keeps it. Once the cache holds
+    /// its cap, the strata kept stay and a new one is made for its one use:
+    /// every pair reads the strata in turn, so letting the oldest go would
+    /// rebuild each stratum for every pair.
     fn geometry(&self, tissue: &Tissue, cells: &[usize]) -> Arc<StratumGeometry> {
-        let mut map = self.geometry.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(g) = map.get(cells) {
+        let lock = || self.geometry.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(g) = lock().get(cells) {
             return Arc::clone(g);
         }
-        let g = Arc::new(StratumGeometry {
+        let made = Arc::new(StratumGeometry {
             points: (cells.iter())
                 .map(|&i| (f64::from(tissue.coords[i].0), f64::from(tissue.coords[i].1)))
                 .collect(),
@@ -564,8 +632,27 @@ impl FieldMethodSetup {
             contact: OnceLock::new(),
             niches: OnceLock::new(),
         });
-        map.insert(cells.into(), Arc::clone(&g));
-        g
+        let mut cache = lock();
+        // another thread may have made it meanwhile
+        if let Some(g) = cache.get(cells) {
+            return Arc::clone(g);
+        }
+        let held: usize = cache
+            .iter()
+            .map(|(c, g)| size_of_val(&**c) + g.bytes())
+            .sum();
+        if held < self.geometry_cap {
+            cache.insert(cells.into(), Arc::clone(&made));
+        }
+        made
+    }
+
+    #[cfg(test)]
+    pub(super) fn cached_strata(&self) -> usize {
+        self.geometry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 }
 
@@ -580,6 +667,17 @@ struct StratumGeometry {
 }
 
 impl StratumGeometry {
+    /// The bytes it holds, what is built so far.
+    fn bytes(&self) -> usize {
+        let built = [&self.secreted, &self.contact]
+            .iter()
+            .filter_map(|w| w.get())
+            .map(spatialdm::Weights::bytes)
+            .sum::<usize>()
+            + self.niches.get().map_or(0, niches::Neighbourhoods::bytes);
+        size_of_val(&self.points[..]) + size_of_val(&self.group[..]) + built
+    }
+
     fn spatialdm(
         &self,
         setup: &FieldMethodSetup,
@@ -589,6 +687,9 @@ impl StratumGeometry {
             spatialdm::Kernel::Secreted => &self.secreted,
             spatialdm::Kernel::Contact => &self.contact,
         };
+        // built by one thread while any other wanting it waits: no rayon in
+        // here, whose waiting thread could take up a pair reaching this
+        // same cell and so initialise it within itself
         cell.get_or_init(|| {
             let opts =
                 spatialdm::WeightOpts::new(kernel, setup.spatialdm_l, setup.spatialdm_single_cell);

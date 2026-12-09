@@ -52,6 +52,18 @@ fn subset_args(manifest: &Path, prefix: &str, options: &LraOptions, only: &[Stri
     if let Some(k) = options.null_permutations {
         a["null_permutations"] = k.into();
     }
+    // SpatialDM's choices, as the table's field methods used them
+    if let Some(f) = &options.field_methods {
+        if let Some(l) = f.spatialdm_l_given {
+            a["spatialdm_l"] = l.into();
+        }
+        if let Some(c) = &f.spatialdm_categories {
+            a["spatialdm_categories"] = c.as_str().into();
+        }
+        if !f.spatialdm_single_cell {
+            a["spatialdm_spots"] = true.into();
+        }
+    }
     // a --link-community table: its community, with any number of
     // receivers, as the table was fitted
     if let Some(k) = options.link_community {

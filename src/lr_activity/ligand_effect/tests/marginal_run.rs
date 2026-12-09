@@ -208,6 +208,7 @@ pub(super) fn with_test_tissue_inputs<R>(
                 plant_cell_types: None,
                 cell_type_stratum: None,
                 effect_sign_mix: 0.0,
+                simulate_export: None,
                 reference_data: None,
                 reference_data_labels: None,
                 region_jackknife: RegionJackknife::NoRefit,

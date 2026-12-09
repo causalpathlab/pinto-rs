@@ -233,6 +233,9 @@ fn build_tissue(
     tissue
         .field_methods
         .configure(&inp.settings.field_methods)?;
+    (tissue.field_methods).keep_geometry_within(super::memory::pair_memory_budget(
+        inp.settings.memory_budget,
+    ));
     Ok(tissue)
 }
 
@@ -955,6 +958,25 @@ struct Benchmark<'a> {
     /// `--causal-cell-types` ([`sim_cell_types`]) and `--effect-sign-mix`.
     cell_types: Option<&'a simulate::SimCellTypes>,
     effect_sign_mix: f64,
+    /// `--export` ([`sim_export`]).
+    export: Option<&'a simulate::Export>,
+}
+
+/// `--export`'s writer, the tissue's cells and the field methods' settings
+/// written, recording the call by its output prefix and seed (its shards
+/// sharing the folder, `sharded`); `None` without it.
+pub(super) fn sim_export(
+    inp: &RunInputs<'_>,
+    prep: &Prepared,
+    sharded: bool,
+) -> anyhow::Result<Option<simulate::Export>> {
+    let a = &inp.settings;
+    let Some(dir) = a.simulate_export else {
+        return Ok(None);
+    };
+    let call = simulate::export::call_record(a.out, a.seed);
+    let names = inp.data.column_names()?;
+    simulate::Export::create(dir, &prep.tissue, &names, call, sharded).map(Some)
 }
 
 /// `--reference-data` fitted over the program genes of the pairs `order`, each
@@ -1091,6 +1113,7 @@ impl Benchmark<'_> {
             communities: self.communities,
             cell_types: self.cell_types,
             effect_sign_mix: self.effect_sign_mix,
+            export: self.export,
         };
         // Scenarios are independent: run as many at once as the memory
         // budget allows (each holds about a pair's worth of vectors).
@@ -1343,6 +1366,7 @@ pub(super) fn run_grid(
         }
         None => (0..n_runs).collect(),
     };
+    let export = sim_export(inp, &prep, shard.is_some())?;
     let pb = Progress::new(mine.len(), "benchmark runs");
     let benchmark = Benchmark {
         prep: &prep,
@@ -1356,6 +1380,7 @@ pub(super) fn run_grid(
         communities: communities.as_ref(),
         cell_types: cell_types.as_ref(),
         effect_sign_mix: a.effect_sign_mix,
+        export: export.as_ref(),
     };
     let mut runs: Vec<shard::SimRun> = Vec::new();
     for (o, &k) in order.iter().enumerate() {
@@ -1378,6 +1403,7 @@ pub(super) fn run_grid(
         }
     }
     pb.finish();
+    export.map(simulate::Export::finish).transpose()?;
     if let Some(s) = shard {
         let names: Vec<String> = order
             .iter()

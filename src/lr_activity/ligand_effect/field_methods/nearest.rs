@@ -109,6 +109,45 @@ impl Grid {
     }
 }
 
+/// Rows of items packed end to end (a sparse matrix's rows), one array
+/// and its row offsets in place of a vector per row: what the cached
+/// weights and neighbourhoods are held as.
+pub(super) struct Rows<T> {
+    start: Vec<usize>,
+    items: Vec<T>,
+}
+
+impl<T> Rows<T> {
+    pub fn pack(rows: Vec<Vec<T>>) -> Self {
+        let mut start = Vec::with_capacity(rows.len() + 1);
+        start.push(0);
+        let mut items = Vec::with_capacity(rows.iter().map(Vec::len).sum());
+        for r in rows {
+            items.extend(r);
+            start.push(items.len());
+        }
+        Self { start, items }
+    }
+
+    /// How many rows.
+    pub fn n(&self) -> usize {
+        self.start.len() - 1
+    }
+
+    pub fn row(&self, a: usize) -> &[T] {
+        &self.items[self.start[a]..self.start[a + 1]]
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &[T]> {
+        (0..self.n()).map(|a| self.row(a))
+    }
+
+    /// The bytes it holds.
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of_val(&self.start[..]) + std::mem::size_of_val(&self.items[..])
+    }
+}
+
 /// The cells' lower corner, and a grid spacing about a cell's width: the
 /// side of their bounding box over the square root of their number. Any
 /// positive spacing gives the same neighbours; one about a cell's width

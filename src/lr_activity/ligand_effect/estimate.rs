@@ -137,7 +137,7 @@ use super::dose::Exposure;
 use super::effects::{ScopeEffects, Sensitivity};
 use super::field_methods::{
     field_method_results, FieldMethodResults, PairExpression, PairMethodInputs, Stratum,
-    SubunitCounts, TypeLabels,
+    StratumInputs, SubunitCounts, TypeLabels,
 };
 use super::fits::{LigandShare, Rows};
 use super::inference::Estimate;
@@ -474,6 +474,19 @@ impl<'a> PairReads<'a> {
 }
 
 impl BesideEstimatorsInputs<'_> {
+    /// The stratum whose receivers are `inside_rows`, all of type
+    /// `receiver_type` on a receiver type's line.
+    fn stratum<'s>(&'s self, receiver_type: Option<u32>, inside_rows: &'s [u32]) -> Stratum<'s> {
+        Stratum {
+            receiver_rows: inside_rows,
+            exposure_contacts: self.exposure_contacts,
+            // a cell-type stratum's own pair, else the line's receiver type
+            sender_receiver_type_pair: self
+                .sender_receiver_type_pair
+                .or(receiver_type.map(|t| (None, t))),
+        }
+    }
+
     /// The methods a line of `pair` carries beside lra's estimators, on the
     /// stratum whose receivers are `inside_rows` (all of type
     /// `receiver_type` on a receiver type's line; `comp` the competent
@@ -487,14 +500,7 @@ impl BesideEstimatorsInputs<'_> {
         comp: &[u32],
     ) -> (FieldMethodResults, Estimate) {
         let tissue = pair.tissue;
-        let stratum = Stratum {
-            receiver_rows: inside_rows,
-            exposure_contacts: self.exposure_contacts,
-            // a cell-type stratum's own pair, else the line's receiver type
-            sender_receiver_type_pair: self
-                .sender_receiver_type_pair
-                .or(receiver_type.map(|t| (None, t))),
-        };
+        let stratum = self.stratum(receiver_type, inside_rows);
         let field_methods =
             field_method_results(tissue, &stratum, &self.expression, &self.method_inputs);
         let marginal_cor = combine(
@@ -526,6 +532,8 @@ pub(super) fn field_method_seed(seed: u64, ligand: &str, receptor: &str) -> u64 
 /// `(e, jackknife)`, as [`estimate_pair_shared`] attaches each line's; its
 /// p-values and local fdrs left for [`super::report::report`]. What
 /// `lra simulate` reports per stratum, so its rows are regular `lra` rows.
+/// What its field methods read is handed to `inputs`, when given, with the
+/// row (`lra simulate --export`).
 pub(super) fn stratum_row(
     tissue: &Tissue,
     (line, stratum, inside_rows): (
@@ -534,22 +542,36 @@ pub(super) fn stratum_row(
         &[u32],
     ),
     pair: &PairData<'_>,
-    ex: &Exposure,
-    responses: &[Response],
+    (ex, responses): (&Exposure, &[Response]),
     competent: &[bool],
     (e, jackknife): (ScopeEffects, super::jackknife::Jackknife),
+    inputs: Option<InputsSink<'_>>,
 ) -> EffectRow {
-    let row = PairReads::new(
+    let reads = PairReads::new(
         tissue,
         stratum,
         pair,
         (ex, responses),
         competent,
         LinesFor::ContactEffectTable,
-    )
-    .row(line, inside_rows, e, Vec::new());
-    EffectRow { jackknife, ..row }
+    );
+    let row = EffectRow {
+        jackknife,
+        ..reads.row(line, inside_rows, e, Vec::new())
+    };
+    if let (Some(sink), Some(b)) = (inputs, reads.beside.as_ref()) {
+        let stratum = b.stratum(receiver_type_of(&line.1), inside_rows);
+        sink(
+            &StratumInputs::new(tissue, &stratum, &b.expression, &b.method_inputs),
+            &row,
+        );
+    }
+    row
 }
+
+/// Where [`stratum_row`] hands what a stratum's field methods read, with
+/// its row.
+pub(super) type InputsSink<'s> = &'s mut dyn FnMut(&StratumInputs<'_>, &EffectRow);
 
 /// The receiver cell type of a scope's line: its type for a receiver type's
 /// line (`type:X`), else none.

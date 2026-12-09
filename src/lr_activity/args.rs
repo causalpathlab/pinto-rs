@@ -784,6 +784,25 @@ pub struct LraSimulateArgs {
                      shard of a call draws the same ones. Needs the single scenario."
     )]
     pub pair_assignment: Option<crate::lr_activity::ligand_effect::simulate::PairAssignment>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help_heading = "Field methods",
+        help = "Write what each run's field methods read, and pinto's results, to DIR",
+        long_help = "Write what each run's field methods read, on each stratum it is read on,\n\
+                     and pinto's results to DIR, so CellPhoneDB, SpatialDM and NICHES\n\
+                     themselves can be run on the same inputs: cells.tsv (each cell's\n\
+                     section, coordinates, cell type and size factor), settings.json, and\n\
+                     per run run-<seed>/ with run.json, expression.tsv (each ligand and\n\
+                     receptor subunit as log1p(x / sf)), members.tsv (each stratum's\n\
+                     receivers and senders) and strata.tsv (pinto's result of each method\n\
+                     per stratum, under the table's column names), then export.json\n\
+                     naming the call. DIR must be empty, or shared only by the call's\n\
+                     shards. For small scenarios: every run writes its expression over\n\
+                     every cell."
+    )]
+    pub export: Option<Box<str>>,
 }
 
 /// Whether `--one`, `--set`, `--pairs` or `--null-pairs` select the

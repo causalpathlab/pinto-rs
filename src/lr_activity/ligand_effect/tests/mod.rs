@@ -83,6 +83,7 @@ pub(super) fn run_sim(
         communities: None,
         cell_types: None,
         effect_sign_mix: 0.0,
+        export: None,
     };
     super::simulate::simulate(tissue, base, &shared, scen, opts, seed)
 }

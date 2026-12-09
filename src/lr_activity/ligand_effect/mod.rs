@@ -262,6 +262,9 @@ pub struct Settings<'a> {
     /// `lra-simulate --effect-sign-mix`: the share of groups an effect is
     /// planted in where it is negative; 0 for `lra`.
     pub effect_sign_mix: f64,
+    /// `lra simulate --export`: where each run's field-method inputs are
+    /// written ([`simulate::Export`]); `None` for `lra`.
+    pub simulate_export: Option<&'a str>,
     /// `lra simulate --reference-data` (and `--reference-data-labels`): the
     /// data set the program genes are drawn with; `None` draws them Poisson
     /// log-normal, and always for `lra`.

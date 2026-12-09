@@ -186,6 +186,7 @@ impl Fixture {
                 plant_cell_types: None,
                 cell_type_stratum: None,
                 effect_sign_mix: 0.0,
+                simulate_export: None,
                 reference_data: None,
                 reference_data_labels: None,
                 region_jackknife: RegionJackknife::NoRefit,
@@ -235,14 +236,7 @@ fn the_smallest_grid_reproduces_bit_for_bit() {
         .collect();
     let run = |name: &str, threads: usize| {
         let out = dir.path().join(name).to_string_lossy().into_owned();
-        let grid = GridOpts {
-            reps: 1,
-            pairs: 1,
-            confounders: vec![],
-            marker: false,
-            heterogeneous: false,
-            ..GridOpts::default()
-        };
+        let grid = one_pair_grid();
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
@@ -997,14 +991,7 @@ fn simulate_shards_merged_give_the_whole_call() {
     let count = 2;
 
     // the grid: two scenarios of one pair, one per shard
-    let grid = || GridOpts {
-        reps: 1,
-        pairs: 1,
-        confounders: vec![],
-        marker: false,
-        heterogeneous: false,
-        ..GridOpts::default()
-    };
+    let grid = one_pair_grid;
     let cols: Vec<&str> = SCORED
         .iter()
         .copied()
@@ -1166,4 +1153,189 @@ fn random_pairs_change_with_rep_and_shards_agree() {
         "random pairs: shards merge to the whole call, byte for byte"
     );
     assert_eq!(drawn(&sidecar(&whole)), drawn(&sidecar(&at("merged"))));
+}
+
+// * --export
+
+/// A JSON file's value.
+fn json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The smallest grid: one pair, one rep, unconfounded, no marker.
+fn one_pair_grid() -> GridOpts {
+    GridOpts {
+        reps: 1,
+        pairs: 1,
+        confounders: vec![],
+        marker: false,
+        heterogeneous: false,
+        ..GridOpts::default()
+    }
+}
+
+/// A TSV's header and rows, split on tabs.
+fn tsv(path: &Path) -> (Vec<String>, Vec<Vec<String>>) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines = text
+        .lines()
+        .map(|l| l.split('\t').map(String::from).collect());
+    (lines.next().unwrap(), lines.collect())
+}
+
+/// `--export` writes all the field methods read: each method run on the
+/// exported files alone, as an outside driver runs the published tools on
+/// them, gives pinto's results bit for bit, on every stratum of every run
+/// (the whole tissue's CellPhoneDB over every type pair, a receiver type's
+/// over its own).
+#[test]
+fn the_export_holds_what_the_field_methods_read() {
+    use crate::lr_activity::ligand_effect::field_methods::{cellphonedb, niches, spatialdm};
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let m = manifest(dir.path());
+    let out = dir.path().join("sim").to_string_lossy().into_owned();
+    let export = dir.path().join("export");
+    let codes: Vec<u32> = (0..n_cells()).map(|c| group(c) as u32).collect();
+    let names: Vec<Box<str>> = (1..=3).map(|t| format!("CT{t}").into()).collect();
+    // coordinates off the f32 grid's round numbers, as real ones are
+    let coords: Vec<Option<(f32, f32)>> = (f.coords.iter())
+        .map(|c| c.map(|(x, y)| (x * 1.1 + 0.1, y * 0.7 + 0.3)))
+        .collect();
+    let mut inputs = f.inputs(&out, &m, 42);
+    inputs.coords = &coords;
+    inputs.cell_type = Some((&codes, &names));
+    inputs.settings.plant_cell_types = Some(1);
+    let export_dir = export.to_string_lossy().into_owned();
+    inputs.settings.simulate_export = Some(&export_dir);
+    let grid = one_pair_grid();
+    with_test_root(&f.reference, || run_grid(&inputs, grid, None)).unwrap();
+
+    let (head, cells) = tsv(&export.join("cells.tsv"));
+    let col = |name: &str| head.iter().position(|h| h == name).unwrap();
+    let num = |s: &str| -> f64 { s.parse().unwrap() };
+    let points: Vec<(f64, f64)> = (cells.iter())
+        .map(|r| (num(&r[col("x")]), num(&r[col("y")])))
+        .collect();
+    let section: Vec<u32> = (cells.iter())
+        .map(|r| u32::from(r[col("section")] != cells[0][col("section")]))
+        .collect();
+    let type_code: Vec<u32> = (cells.iter())
+        .map(|r| r[col("cell_type_code")].parse().unwrap())
+        .collect();
+    let k = type_code.iter().max().unwrap() + 1;
+    let settings: serde_json::Value = json(&export.join("settings.json"));
+    let l = settings["spatialdm"]["l"].as_f64().unwrap();
+    let single_cell = settings["spatialdm"]["single_cell"].as_bool().unwrap();
+
+    let same = |a: f64, b: f64| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
+    let (mut runs, mut typed, mut tested) = (0, 0, 0);
+    for entry in std::fs::read_dir(&export).unwrap() {
+        let run_dir = entry.unwrap().path();
+        if !run_dir.is_dir() {
+            continue;
+        }
+        runs += 1;
+        let run: serde_json::Value = json(&run_dir.join("run.json"));
+        let seed = run["cellphonedb_seed"].as_u64().unwrap();
+        let kernel = match run["spatialdm_kernel"].as_str().unwrap() {
+            "secreted" => spatialdm::Kernel::Secreted,
+            _ => spatialdm::Kernel::Contact,
+        };
+        let (eh, expr) = tsv(&run_dir.join("expression.tsv"));
+        let gene = |prefix: &str| -> Vec<Vec<f64>> {
+            (eh.iter().enumerate())
+                .filter(|(_, h)| h.starts_with(prefix))
+                .map(|(j, _)| expr.iter().map(|r| num(&r[j])).collect())
+                .collect()
+        };
+        let (lig, rec) = (gene("ligand_"), gene("receptor_"));
+        let lig: Vec<&[f64]> = lig.iter().map(Vec::as_slice).collect();
+        let rec: Vec<&[f64]> = rec.iter().map(Vec::as_slice).collect();
+        let (_, members) = tsv(&run_dir.join("members.tsv"));
+        let (sh, strata) = tsv(&run_dir.join("strata.tsv"));
+        let at = |r: &[String], name: &str| num(&r[sh.iter().position(|h| h == name).unwrap()]);
+        assert!(strata.len() > 1, "the whole tissue and each receiver type");
+        for s in &strata {
+            let name = &s[0];
+            let mine: Vec<&Vec<String>> = members.iter().filter(|r| &r[0] == name).collect();
+            let cells: Vec<usize> = mine.iter().map(|r| r[1].parse().unwrap()).collect();
+            let receiver: Vec<bool> = mine.iter().map(|r| r[2] == "receiver").collect();
+            // CellPhoneDB: the stratum's type pair, else every one
+            let pair = (!s[2].is_empty()).then(|| {
+                let sender = (!s[1].is_empty()).then(|| s[1].parse::<u32>().unwrap());
+                (sender, s[2].parse::<u32>().unwrap())
+            });
+            typed += usize::from(pair.is_some());
+            let wanted = |a: u32, b: u32| {
+                pair.is_none_or(|(sender, receiver)| b == receiver && sender.is_none_or(|s| a == s))
+            };
+            let found = cellphonedb::cluster_pairs(
+                &type_code,
+                k as usize,
+                &cells,
+                (&lig, &rec),
+                wanted,
+                cellphonedb::PERMUTATIONS,
+                seed,
+            )
+            .as_deref()
+            .and_then(cellphonedb::smallest_p);
+            let (mean, p, passed) = found.unwrap_or((f64::NAN, f64::NAN, 0));
+            tested += usize::from(p.is_finite());
+            assert!(
+                same(mean, at(s, "cellphonedb_score")),
+                "{name}: CellPhoneDB mean"
+            );
+            assert!(same(p, at(s, "cellphonedb_p")), "{name}: CellPhoneDB p");
+            assert_eq!(
+                passed as f64,
+                at(s, "cellphonedb_type_pairs_tested"),
+                "{name}"
+            );
+            // SpatialDM and NICHES over the stratum's cells, by section
+            let pts: Vec<(f64, f64)> = cells.iter().map(|&i| points[i]).collect();
+            let grp: Vec<u32> = cells.iter().map(|&i| section[i]).collect();
+            let w = spatialdm::Weights::new(
+                &pts,
+                &grp,
+                spatialdm::WeightOpts::new(kernel, l, single_cell),
+            );
+            let moran = spatialdm::global_test(
+                &w,
+                &spatialdm::subunit_mean(&lig, &cells),
+                &spatialdm::subunit_mean(&rec, &cells),
+            );
+            let (i, _, p) = moran.unwrap_or((f64::NAN, f64::NAN, f64::NAN));
+            assert!(same(i, at(s, "spatialdm_moran_i")), "{name}: SpatialDM I");
+            assert!(same(p, at(s, "spatialdm_p")), "{name}: SpatialDM p");
+            let v = niches::neighborhood_to_cell(
+                &niches::Neighbourhoods::new(&pts, &grp, niches::K),
+                &niches::subunit_product(&lig, &cells),
+                &niches::subunit_product(&rec, &cells),
+            );
+            let on: Vec<f64> = (v.iter().zip(&receiver))
+                .filter(|p| *p.1)
+                .map(|p| *p.0)
+                .collect();
+            let mean = on.iter().sum::<f64>() / on.len() as f64;
+            assert!(same(mean, at(s, "niches_contact_score")), "{name}: NICHES");
+        }
+    }
+    assert_eq!(runs, 2, "no effect and one planted");
+    assert!(
+        typed > 0,
+        "a receiver type's stratum reads its own type pair"
+    );
+    assert!(tested > 0, "CellPhoneDB tests some stratum");
+    // the call recorded last; another call refused the folder, so no two
+    // calls' runs mix in it
+    let record: serde_json::Value = json(&export.join("export.json"));
+    assert_eq!(record["seed"], 42);
+    let again = one_pair_grid();
+    let e = with_test_root(&f.reference, || run_grid(&inputs, again, None)).unwrap_err();
+    assert!(
+        format!("{e:#}").contains("holds an export already"),
+        "{e:#}"
+    );
 }
