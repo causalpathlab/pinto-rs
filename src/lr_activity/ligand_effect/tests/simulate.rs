@@ -3,11 +3,13 @@
 //! plants or withholds an effect under a hidden regional confounder; the
 //! estimate should track the truth while the unadjusted difference is fooled.
 
-use super::{lattice, run_sim};
+use super::{lattice, run_sim, run_sim_with};
 use crate::lr_activity::ligand_effect::contacts::{competence, Contacts};
 use crate::lr_activity::ligand_effect::options::EffectOpts;
 use crate::lr_activity::ligand_effect::overlap::NuisanceOpts;
-use crate::lr_activity::ligand_effect::simulate::{ConfounderKind, Scenario, SimBase, SimRow};
+use crate::lr_activity::ligand_effect::simulate::{
+    Composition, ConfounderKind, Scenario, SimBase, SimRow,
+};
 use crate::lr_activity::ligand_effect::tissue::{Tissue, TissueInputs, TissueOpts};
 use crate::util::common::Mat;
 
@@ -283,6 +285,199 @@ fn a_shared_field_is_the_run_s_field() {
     assert_eq!(bits(&same), bits(&drawn));
     let other = with(mix_seed(seed, 99));
     assert_ne!(bits(&other), bits(&drawn), "another field, another run");
+}
+
+/// Composition confounding, and the switch that removes it. Both types
+/// competent, type 1 making the ligand (so its receivers are the exposed
+/// ones) and the program lower in it: under no effect and no hidden field
+/// the unadjusted difference is fooled by cell type alone. With
+/// `composition=off` every cell's program is drawn from one baseline
+/// pooled over the competent receivers, and the unadjusted difference is
+/// calibrated; under `marker` too, whose type would otherwise lift its own
+/// program.
+#[test]
+fn composition_off_removes_the_cell_type_s_baseline() {
+    let mut f = fixture();
+    let n = f.tissue.n();
+    f.receptor = vec![2.0; n];
+    f.competent = vec![true; n];
+    for (composition, marker) in [
+        (Composition::Keep, false),
+        (Composition::Off, false),
+        (Composition::Keep, true),
+        (Composition::Off, true),
+    ] {
+        let scen = Scenario {
+            composition,
+            marker,
+            ..Scenario::default()
+        };
+        let label = format!("composition {}, marker {marker}", composition.label());
+        let null = null_unadjusted_z(&label, |rep| {
+            run_sim(&f.tissue, &base(&f), &Scenario { rep, ..scen }, &opts(), 31)
+        });
+        match composition {
+            Composition::Keep => null.assert_biased(&label),
+            Composition::Off => null.assert_calibrated(&label),
+        }
+    }
+}
+
+/// The unadjusted z of [`NULL_RUNS`] runs under no effect, `run(rep)` each.
+struct NullZ {
+    mean: f64,
+    rejected: usize,
+    estimable: usize,
+}
+
+const NULL_RUNS: usize = 200;
+
+fn null_unadjusted_z(label: &str, run: impl Fn(usize) -> anyhow::Result<SimRow> + Sync) -> NullZ {
+    use rayon::prelude::*;
+    let z: Vec<f64> = (0..NULL_RUNS)
+        .into_par_iter()
+        .map(|rep| run(rep).unwrap().unadj().z())
+        .collect::<Vec<f64>>()
+        .into_iter()
+        .filter(|z| z.is_finite())
+        .collect();
+    let null = NullZ {
+        mean: z.iter().sum::<f64>() / z.len() as f64,
+        rejected: z.iter().filter(|z| z.abs() > 1.96).count(),
+        estimable: z.len(),
+    };
+    eprintln!(
+        "{label}: unadjusted mean z {:+.2}, type I {}/{}",
+        null.mean, null.rejected, null.estimable
+    );
+    assert!(null.estimable >= NULL_RUNS * 9 / 10, "{label}: estimable");
+    null
+}
+
+impl NullZ {
+    fn assert_calibrated(&self, label: &str) {
+        assert!(self.mean.abs() < 0.4, "{label}: mean z {:+.2}", self.mean);
+        let rejected = self.rejected;
+        assert!(
+            rejected <= NULL_RUNS / 10,
+            "{label}: type I {rejected}/{NULL_RUNS}"
+        );
+    }
+
+    fn assert_biased(&self, label: &str) {
+        assert!(self.mean.abs() > 2.0, "{label}: mean z {:+.2}", self.mean);
+    }
+}
+
+/// `composition=off` pools at the competent receivers' shares: each bin's
+/// share of them, every row's where none is competent; each gene's
+/// baseline their bins' means at those shares; and the shape bins drawn at
+/// those shares.
+#[test]
+fn composition_off_pools_at_the_competent_receivers_shares() {
+    use crate::lr_activity::ligand_effect::simulate::Pooled;
+    let mut f = fixture();
+    let n = f.tissue.n();
+    // half of bin 0's rows competent and every one of bin 1's
+    f.competent = (0..n)
+        .map(|i| f.tissue.identity_bin[i] == 1 || i % 2 == 0)
+        .collect();
+    let count = |b: usize| {
+        (0..n)
+            .filter(|&i| f.competent[i] && f.tissue.identity_bin[i] == b)
+            .count() as f64
+    };
+    let pooled = Pooled::new(&f.tissue, &base(&f), 9).unwrap();
+    let shares = &pooled.shares;
+    let total = count(0) + count(1);
+    assert_eq!(*shares, vec![count(0) / total, count(1) / total]);
+    // the fixture's one gene: 3 in bin 0, 2 in bin 1
+    assert_eq!(pooled.means, vec![shares[0] * 3.0 + shares[1] * 2.0]);
+    let got = pooled.shape_bin.iter().filter(|&&b| b == 1).count() as f64 / n as f64;
+    let se = (shares[1] * shares[0] / n as f64).sqrt();
+    assert!((got - shares[1]).abs() < 4.0 * se, "{got} vs {}", shares[1]);
+    // none competent: every row's
+    let mut every = |competent: Vec<bool>| {
+        f.competent = competent;
+        Pooled::new(&f.tissue, &base(&f), 9).unwrap().shares
+    };
+    assert_eq!(every(vec![false; n]), every(vec![true; n]));
+}
+
+/// The same under reference data, whose cell groups differ in their
+/// counts' spread as well as their mean: the program gene narrow in the
+/// group bin 0 takes, wide in bin 1's. `composition=off` pools the groups'
+/// shapes as it pools the baselines (each receiver's shape from a group
+/// drawn at the competent receivers' shares), else the wide group's lower
+/// mean `log1p` would still confound.
+#[test]
+fn composition_off_pools_the_reference_groups_shapes_too() {
+    use crate::lr_activity::ligand_effect::simulate::reference_data::ReferenceProgramGenes;
+    use rand::SeedableRng;
+    use rand_distr::{Distribution, Gamma, Poisson};
+    let mut f = fixture();
+    let n = f.tissue.n();
+    f.receptor = vec![2.0; n];
+    f.competent = vec![true; n];
+    // the reference: T0 Poisson at 3 in the program gene G0, T1 at 2 with
+    // gamma rates of cv² 2; G1..G5 alike in both
+    let dir = tempfile::tempdir().unwrap();
+    let names: Vec<String> = (0..6).map(|g| format!("G{g}")).collect();
+    let rows: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut r = rand::rngs::SmallRng::seed_from_u64(5);
+    let mut triplets = Vec::new();
+    let cells = 400u64;
+    for c in 0..cells {
+        let wide = c >= cells / 2;
+        for g in 0..6u64 {
+            let rate = match (g, wide) {
+                (0, false) => 3.0,
+                (0, true) => 2.0 * Gamma::new(0.5, 2.0).unwrap().sample(&mut r),
+                _ => 1.0,
+            };
+            let y: f64 = Poisson::new(f64::max(rate, 1e-9)).unwrap().sample(&mut r);
+            if y > 0.0 {
+                triplets.push((g, c, y as f32));
+            }
+        }
+    }
+    let path = crate::test_support::write_zarr(dir.path(), "ref", &rows, cells as usize, &triplets);
+    let labels = dir.path().join("labels.txt");
+    let text: String = (0..cells)
+        .map(|c| format!("T{}\n", c * 2 / cells))
+        .collect();
+    std::fs::write(&labels, text).unwrap();
+    let genes: Vec<Box<str>> = vec!["G0".into()];
+    let receivers = [n / 2, n / 2];
+    let reference = ReferenceProgramGenes::fit(
+        path.as_ref(),
+        labels.to_str(),
+        &genes,
+        &f.bin_means,
+        &receivers,
+    )
+    .unwrap();
+    let group = |b: usize| {
+        reference.cell_groups[reference.cell_group_of_bin[b]]
+            .0
+            .clone()
+    };
+    assert_eq!((group(0).as_str(), group(1).as_str()), ("T0", "T1"));
+    let position = [reference.gene_position("G0")];
+    let base = SimBase {
+        reference_position_of_target: Some(&position),
+        ..base(&f)
+    };
+    let scen = Scenario {
+        composition: Composition::Off,
+        ..Scenario::default()
+    };
+    let label = "reference data, composition off";
+    null_unadjusted_z(label, |rep| {
+        let scen = Scenario { rep, ..scen };
+        run_sim_with(&f.tissue, &base, &scen, &opts(), 31, Some(&reference))
+    })
+    .assert_calibrated(label);
 }
 
 /// Under no effect and no confounding, each estimator's z (estimate over its

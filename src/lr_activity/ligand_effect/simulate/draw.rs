@@ -1,11 +1,13 @@
 //! Drawing counts and running one simulated pair.
 
-use super::calibrate::{marker_bins, n_bins, receivers_by_bin, Producers, SimBase, MARKER_LIFT};
+use super::calibrate::{
+    bin_shares, marker_bins, n_bins, receivers_by_bin, rows_by_bin, Producers, SimBase, MARKER_LIFT,
+};
 use super::communities::{group_signs, SimCellTypes, SimCommunities};
 use super::fields::{confounding, field_sha256, SimShared};
 use super::reference_data::{CountDistributions, ReferenceProgramGenes};
 use super::row::{SimRow, StratumKey, StratumRead};
-use super::scenario::{Scenario, MAX_EFFECT_COEF};
+use super::scenario::{Composition, Scenario, MAX_EFFECT_COEF};
 use crate::lr_activity::ligand_effect::averaging::abf_weights;
 use crate::lr_activity::ligand_effect::contacts::Contacts;
 use crate::lr_activity::ligand_effect::dose::{
@@ -136,6 +138,11 @@ struct Run<'a> {
     /// under reference data with `V` > 0; else log-mean noise does.
     noise_var: f64,
     mixtures_carry_noise: bool,
+    /// `composition=off`'s program, pooled over the competent receivers;
+    /// `None` keeps the receiver's own bin. The program sees the receiver's
+    /// bin only through [`Run::baseline`], [`Run::shape_bin`] and
+    /// [`Run::program_marker`].
+    pooled: Option<Pooled>,
     /// `--export` ([`SimShared::export`]).
     export: Option<&'a super::Export>,
 }
@@ -370,6 +377,72 @@ fn dose_share(scen: &Scenario, dose: &[f64]) -> Vec<f64> {
             x / (x + m).max(1e-300)
         })
         .collect()
+}
+
+/// `composition=off`'s program: every receiver's baseline and counts'
+/// shape pooled over the competent receivers at their bins' shares,
+/// whatever its own bin, and no marker type lifting its own program.
+pub(crate) struct Pooled {
+    /// Each identity bin's share of the competent receivers (of every row
+    /// where none is competent).
+    pub shares: Vec<f64>,
+    /// Each program gene's baseline: its bin means at `shares`.
+    pub means: Vec<f64>,
+    /// Each row's bin whose reference cell group its counts take their
+    /// shape from under reference data, drawn at `shares`.
+    pub shape_bin: Vec<usize>,
+}
+
+impl Pooled {
+    /// Pooled over `base`'s competent receivers on `tissue`, the shape bins
+    /// drawn from a stream seeded by `seed`.
+    pub fn new(tissue: &Tissue, base: &SimBase<'_>, seed: u64) -> anyhow::Result<Self> {
+        let competent = base.competent;
+        let any = competent.iter().any(|&c| c);
+        let shares = bin_shares(&rows_by_bin(tissue, |i| competent[i] || !any));
+        let ng = base.target_weights.len();
+        let means = (0..ng)
+            .map(|g| {
+                (shares.iter().enumerate())
+                    .map(|(b, s)| s * base.target_bin_means[b * ng + g])
+                    .sum()
+            })
+            .collect();
+        let pick = rand_distr::weighted::WeightedIndex::new(&shares)?;
+        let mut rng = SmallRng::seed_from_u64(seed);
+        let shape_bin = (0..tissue.n()).map(|_| pick.sample(&mut rng)).collect();
+        Ok(Self {
+            shares,
+            means,
+            shape_bin,
+        })
+    }
+}
+
+impl Run<'_> {
+    /// Program gene `g`'s baseline in identity bin `b`.
+    fn baseline(&self, b: usize, g: usize) -> f64 {
+        match &self.pooled {
+            Some(p) => p.means[g],
+            None => self.base.target_bin_means[b * self.base.target_weights.len() + g],
+        }
+    }
+
+    /// The bin whose reference cell group row `i`'s counts take their
+    /// shape from.
+    fn shape_bin(&self, i: usize) -> usize {
+        (self.pooled.as_ref()).map_or(self.tissue.identity_bin[i], |p| p.shape_bin[i])
+    }
+
+    /// The marker bins that lift their own program: the ligand's `marker`,
+    /// none when pooled (the marker type keeps the ligand and the
+    /// responders).
+    fn program_marker<'m>(&self, marker: &'m [bool]) -> std::borrow::Cow<'m, [bool]> {
+        match self.pooled {
+            Some(_) => std::borrow::Cow::Owned(vec![false; marker.len()]),
+            None => std::borrow::Cow::Borrowed(marker),
+        }
+    }
 }
 
 /// Who responds, whom the estimator calls competent, and how the effect
@@ -617,8 +690,18 @@ pub fn simulate(
         ),
     };
     let signs = planted.signs(shared.effect_sign_mix, seed);
+    let pooled = match scen.composition {
+        Composition::Keep => None,
+        Composition::Off => Some(Pooled::new(tissue, base, mix_seed(seed, 8))?),
+    };
+    // `V` of the reference groups at the shares the receivers draw them at
     let (log_mean_variance, mixtures_carry_noise) = match shared.reference_data {
-        Some(r) if r.log_mean_variance_within > 0.0 => (r.log_mean_variance_within, true),
+        Some(r) if r.log_mean_variance_within > 0.0 => {
+            let v = (pooled.as_ref()).map_or(r.log_mean_variance_within, |p| {
+                r.log_mean_variance_at(&p.shares)
+            });
+            (v, true)
+        }
         _ => (1.0, false),
     };
     // the reference groups' mixtures carry the noise's share of `V`, all of
@@ -642,6 +725,7 @@ pub fn simulate(
         log_mean_variance,
         noise_var: noise_share * log_mean_variance,
         mixtures_carry_noise,
+        pooled,
         export: shared.export,
     };
 
@@ -667,7 +751,7 @@ pub fn simulate(
         &pair_exposure(rows, &ligand_exposure, std::slice::from_ref(comp), run.opts);
 
     let beta = log_rate_coef(scen.response_field_pve * run.log_mean_variance);
-    let lifts = sign_lifts(&run.f, beta, &ligand.marker, bin);
+    let lifts = sign_lifts(&run.f, beta, &run.program_marker(&ligand.marker), bin);
     let ProgramResponses {
         y_seen,
         y1,

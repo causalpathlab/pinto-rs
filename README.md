@@ -745,11 +745,26 @@ variance), `ligand_field_pve` and `response_field_pve` (the hidden field's
 share of the producer log odds and, signed, of the response),
 `confound_scale` (the field's length scale, in contact lengths),
 `confounder` (`fourier`, `bumps` or `realgene`), `confound_shape`
-(`linear` or `quadratic`), `heterogeneous`, `marker` and `dose_response`
-(`true`/`false` or `1`/`0`), `dose_midpoint` and `dose_order` (the dose
-response's half-way quantile and Hill order) and `rep`. Unset keys are no
-effect and no confounding; a point out of range is refused before any data
-is read, and the mode needs `-o`.
+(`linear` or `quadratic`), `composition` (`keep` or `off`),
+`heterogeneous`, `marker` and `dose_response` (`true`/`false` or `1`/`0`),
+`dose_midpoint` and `dose_order` (the dose response's half-way quantile
+and Hill order) and `rep`. Unset keys are no effect and no hidden field,
+composition kept; a point out of range is refused before any data is read,
+and the mode needs `-o`.
+
+No hidden field is not no confounding. Each program gene's baseline is the
+real gene's mean in the receiver's identity bin, and the ligand is
+calibrated per bin too, so cell type sets both who makes the ligand and the
+receivers' response, and neighbours' identities are correlated: with no
+effect and no field, the seen exposure and the baseline response still
+share the bin (composition confounding), which lra adjusts for and the
+unadjusted difference, `marginal_cor` and the field methods do not.
+`composition=off` removes that path: every cell's program is drawn from one
+baseline per gene, the bins' means at their shares of the competent
+receivers, and under `--reference-data` each receiver's counts take their
+shape from a cell group drawn at those shares rather than its own. The
+ligand stays calibrated per bin. The table's `composition` column records
+it (a table without the column was made before the key, `keep`).
 
 Every call holds both labels: the pairs fit to benchmark are ranked by
 ligand abundance and the top `--pairs` plus `--null-pairs` (default 10

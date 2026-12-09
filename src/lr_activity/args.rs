@@ -771,10 +771,13 @@ pub struct LraSimulateArgs {
                      the {out}.lra-simulate.parquet columns that record them:\n\
                      effect_pve, ligand_field_pve, response_field_pve (signed),\n\
                      confound_scale, confounder (fourier, bumps or realgene),\n\
-                     confound_shape (linear or quadratic), heterogeneous, marker,\n\
-                     dose_response (true/false or 1/0), dose_midpoint, dose_order and\n\
-                     rep. Unset keys are no effect and no confounding. A point out of\n\
-                     range is refused before any data is read."
+                     confound_shape (linear or quadratic), composition (keep or off),\n\
+                     heterogeneous, marker, dose_response (true/false or 1/0),\n\
+                     dose_midpoint, dose_order and rep. Unset keys are no effect and no\n\
+                     hidden field, composition kept: the program's baseline follows the\n\
+                     cell type, which confounds the unadjusted difference; off pools it\n\
+                     over the competent receivers. A point out of range is refused\n\
+                     before any data is read."
     )]
     pub set: Vec<String>,
 

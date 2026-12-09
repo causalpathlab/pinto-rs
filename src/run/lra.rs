@@ -473,7 +473,12 @@ impl LraSimulateToolArgs {
             return self.check_field_methods(out, recorded.and_then(|l| l.simulate_field_methods));
         }
         let text = std::fs::read_to_string(&sidecar)?;
-        let made: Value = serde_json::from_str(&text)?;
+        let mut made: Value = serde_json::from_str(&text)?;
+        // the recorded scenario as its keys read it, a key recorded before
+        // it existed at its default
+        if let Ok(keys) = serde_json::from_value::<ScenarioKeys>(made["scenario"].clone()) {
+            made["scenario"] = serde_json::to_value(keys)?;
+        }
         let want = json!({
             "scenario": ScenarioKeys::default().with_overrides(&self.set)?,
             "asked": {

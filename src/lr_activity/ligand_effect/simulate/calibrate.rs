@@ -50,11 +50,22 @@ pub fn n_bins(tissue: &Tissue) -> usize {
 
 /// How many receivers each identity bin holds.
 pub fn receivers_by_bin(tissue: &Tissue) -> Vec<usize> {
+    rows_by_bin(tissue, |_| true)
+}
+
+/// How many of the rows `keep` takes each identity bin holds.
+pub fn rows_by_bin(tissue: &Tissue, keep: impl Fn(usize) -> bool) -> Vec<usize> {
     let mut n = vec![0usize; n_bins(tissue)];
-    for &b in &tissue.identity_bin {
-        n[b] += 1;
+    for (i, &b) in tissue.identity_bin.iter().enumerate() {
+        n[b] += usize::from(keep(i));
     }
     n
+}
+
+/// Each bin's share of `count`, the rows by bin (0 for every bin of none).
+pub fn bin_shares(count: &[usize]) -> Vec<f64> {
+    let total = count.iter().sum::<usize>().max(1) as f64;
+    count.iter().map(|&n| n as f64 / total).collect()
 }
 
 /// Mean count / size factor of each gene (non-zeros by row) per identity

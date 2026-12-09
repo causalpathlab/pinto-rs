@@ -787,11 +787,12 @@ fn the_simulate_reply_counts_each_scenarios_runs() {
 
 #[test]
 fn simulate_runs_read_back_as_written() {
+    use crate::lr_activity::ligand_effect::simulate::Composition;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("o.lra-simulate.parquet");
     let n = 2;
     let s = |x: &str| -> Vec<Box<str>> { vec![x.into(); n] };
-    let (confounder, shape) = (s("realgene"), s("quadratic"));
+    let (confounder, shape, composition) = (s("realgene"), s("quadratic"), s("off"));
     let f = |x: f32| vec![x; n];
     let (code, planted) = (vec![1f32; n], s("R2"));
     let (no_code, not_planted) = (vec![f32::NAN; n], s(""));
@@ -817,6 +818,7 @@ fn simulate_runs_read_back_as_written() {
         let mut table: Vec<(Box<str>, Column)> = vec![
             ("confounder".into(), Column::Str(&confounder)),
             ("confound_shape".into(), Column::Str(&shape)),
+            ("composition".into(), Column::Str(&composition)),
         ];
         table.extend(
             floats
@@ -853,9 +855,16 @@ fn simulate_runs_read_back_as_written() {
     assert_eq!(s.len(), 1);
     assert_eq!(
         s[0].0,
-        "effect PVE=0.3 field PVE ligand=0.3 response=0.3 realgene/quadratic@16 dose marker"
+        "effect PVE=0.3 field PVE ligand=0.3 response=0.3 realgene/quadratic@16 composition off \
+         dose marker"
     );
     assert_eq!((s[0].1, s[0].2), (2, 0.5));
+    // A table from before the composition key reads every run as kept.
+    write(&old, &["composition"], false);
+    let runs = read_sim_runs(old.to_str().unwrap()).unwrap();
+    assert!(runs
+        .iter()
+        .all(|r| r.scenario.composition == Composition::Keep));
 
     // A table without a column it is read for is an error, not read with a
     // default in its place.
@@ -936,9 +945,10 @@ fn a_single_scenario_call_passes_its_settings() {
     .is_err());
 }
 
-/// A finished single scenario is read back only for the call that made it:
-/// another point, pair count, seed, region or pair assignment under the same
-/// out is refused,
+/// A finished single scenario is read back only for the call that made it
+/// (its sidecar from before the composition key read as kept): another
+/// point, pair count, seed, region or pair assignment under the same out is
+/// refused,
 /// and a grid call refuses a single scenario's table.
 #[test]
 fn a_finished_single_scenario_is_read_back_for_its_own_call_alone() {
@@ -959,7 +969,16 @@ fn a_finished_single_scenario_is_read_back_for_its_own_call_alone() {
     });
     std::fs::write(output::lra_simulate_sidecar_path(&out), sidecar.to_string()).unwrap();
     a.check_made(&out, Path::new("none.pinto.json")).unwrap();
+    // a sidecar recorded before the composition key is the kept one's
+    let mut before = sidecar.clone();
+    before["scenario"]
+        .as_object_mut()
+        .unwrap()
+        .remove("composition");
+    std::fs::write(output::lra_simulate_sidecar_path(&out), before.to_string()).unwrap();
+    a.check_made(&out, Path::new("none.pinto.json")).unwrap();
     for other in [
+        json!({"run": "r", "set": ["effect_pve=0.02", "composition=off"], "pairs": 4}),
         json!({"run": "r", "set": ["effect_pve=0.05"], "pairs": 4}),
         json!({"run": "r", "set": ["effect_pve=0.02"], "pairs": 5}),
         json!({"run": "r", "set": ["effect_pve=0.02"], "pairs": 4, "seed": 3}),

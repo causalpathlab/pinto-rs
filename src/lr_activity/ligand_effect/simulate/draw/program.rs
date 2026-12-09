@@ -55,7 +55,6 @@ pub(super) fn draw_gene(
     let (lifts, latent, planted) = (d.lifts, d.latent, d.planted);
     let (tissue, base) = (run.tissue, run.base);
     let (sf, bin) = (&tissue.size_factor, &tissue.identity_bin);
-    let ng = base.target_weights.len();
     let w = base.target_weights[g];
     let s = if w < 0.0 { -1.0 } else { 1.0 };
     let lift = &lifts[(w < 0.0) as usize];
@@ -69,7 +68,7 @@ pub(super) fn draw_gene(
     let rank = reference_data.map_or(0, |x| x.r.copula_rank());
     for i in 0..tissue.n() {
         let b = bin[i];
-        let tissue_mean = sf[i] * base.target_bin_means[b * ng + g] * lift[i];
+        let tissue_mean = sf[i] * run.baseline(b, g) * lift[i];
         // the receiver's quantile and its mean before the effect: through the
         // reference data's copula, its spread its own; or a uniform and the
         // log-normal noise
@@ -91,9 +90,14 @@ pub(super) fn draw_gene(
         };
         let th = s * planted[i];
         let q = |l: f64| match reference_data {
-            Some(x) => {
-                x.r.count_at_quantile(x.counts, b, x.j, u, mean * l.exp(), poisson_quantile)
-            }
+            Some(x) => (x.r).count_at_quantile(
+                x.counts,
+                run.shape_bin(i),
+                x.j,
+                u,
+                mean * l.exp(),
+                poisson_quantile,
+            ),
             None => poisson_quantile(u, mean * l.exp()),
         };
         let hi = q(th);

@@ -76,6 +76,11 @@ fn each_bin_takes_the_group_its_program_genes_resemble() {
         provenance["log_mean_variance_within"],
         r.log_mean_variance_within
     );
+    // at the receivers' own shares (one each), `V` itself
+    assert_eq!(
+        r.log_mean_variance_at(&[0.5, 0.5]),
+        r.log_mean_variance_within
+    );
 }
 
 /// The log-mean noise beside the copula: mean-preserving, its variance

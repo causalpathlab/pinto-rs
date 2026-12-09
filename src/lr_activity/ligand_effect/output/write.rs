@@ -280,6 +280,9 @@ pub(super) mod sim_cols {
     pub const SCALE: &str = "confound_scale";
     pub const CONFOUNDER: &str = "confounder";
     pub const SHAPE: &str = "confound_shape";
+    /// `keep` or `off` ([`crate::lr_activity::ligand_effect::simulate::Composition`]);
+    /// a table without it was made before the key, every run `keep`.
+    pub const COMPOSITION: &str = "composition";
     pub const HETEROGENEOUS: &str = "heterogeneous";
     pub const MARKER: &str = "marker";
     pub const REP: &str = "rep";
@@ -510,6 +513,7 @@ fn sim_columns<'r>(
         .f(SCALE, |r| r.scenario.scale)
         .s(CONFOUNDER, |r| r.scenario.confounder.label())
         .s(SHAPE, |r| r.scenario.shape.label())
+        .s(COMPOSITION, |r| r.scenario.composition.label())
         .i(HETEROGENEOUS, |r| r.scenario.heterogeneous as usize)
         .i(MARKER, |r| r.scenario.marker as usize)
         .i(REP, |r| r.scenario.rep)

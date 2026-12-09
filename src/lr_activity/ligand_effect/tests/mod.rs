@@ -75,11 +75,23 @@ pub(super) fn run_sim(
     opts: &EffectOpts,
     seed: u64,
 ) -> anyhow::Result<SimRow> {
+    run_sim_with(tissue, base, scen, opts, seed, None)
+}
+
+/// [`run_sim`], the program genes drawn with `reference_data` when given.
+pub(super) fn run_sim_with(
+    tissue: &Tissue,
+    base: &SimBase<'_>,
+    scen: &Scenario,
+    opts: &EffectOpts,
+    seed: u64,
+    reference_data: Option<&super::simulate::reference_data::ReferenceProgramGenes>,
+) -> anyhow::Result<SimRow> {
     let shared = SimShared {
         producers: calibrate_producers(tissue, base.ligand_counts),
         gene_fields: &[],
         field: None,
-        reference_data: None,
+        reference_data,
         communities: None,
         cell_types: None,
         effect_sign_mix: 0.0,

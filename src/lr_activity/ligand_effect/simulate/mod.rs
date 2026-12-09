@@ -53,7 +53,11 @@
 //!    It acts alike in every cell type: a field that differs by cell type is
 //!    not simulated, so these results do not speak to it (future work).
 //!    Composition confounding comes free: `p_b`, `r_b` and `μ_{b,g}` follow identity,
-//!    and neighbours' identities are correlated.
+//!    and neighbours' identities are correlated. `composition=off`
+//!    ([`Composition`]) removes it from the response: `μ_{b,g}` becomes one
+//!    `μ_g` for every bin, the bins' means at their shares of the competent
+//!    receivers, and under reference data each receiver's counts take their
+//!    shape from a cell group drawn at those shares, not its own bin's.
 //! 4. **Truths**, two of them, on the scale the response lives on, as measured. `truth` is what the estimate targets: the
 //!    realized effect `T* (y(1) − y(0))`, contrasted between the arms the
 //!    estimator sees under its arm weights at each threshold, then averaged over thresholds by the estimate's own

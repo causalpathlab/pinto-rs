@@ -766,6 +766,37 @@ fn sidecar(out: &str) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(lra_simulate_sidecar_path(out)).unwrap()).unwrap()
 }
 
+/// `composition=off` as a call sets it: the table's `composition` column
+/// and the sidecar's scenario.
+#[test]
+fn composition_off_is_recorded_where_the_scenario_is() {
+    use crate::lr_activity::ligand_effect::simulate::Composition;
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let m = manifest(dir.path());
+    for (name, sets, want) in [
+        (
+            "off",
+            vec!["effect_pve=0.05", "composition=off"],
+            Composition::Off,
+        ),
+        ("kept", vec!["effect_pve=0.05"], Composition::Keep),
+    ] {
+        let out = single_call(&f, (dir.path(), &m), name, &sets, (2, 2), 2).unwrap();
+        let (column, _) =
+            read_table_columns(&lra_simulate_path(&out), &["composition"], &[]).unwrap();
+        assert!(!column[0].is_empty(), "{name}");
+        assert!(
+            column[0].iter().all(|c| &**c == want.label()),
+            "{name}: {:?}",
+            column[0]
+        );
+        let recorded = &sidecar(&out)["scenario"];
+        assert_eq!(recorded["composition"], want.label(), "{name}: {recorded}");
+    }
+    assert!(SingleScenario::new(&["composition=sometimes".into()], 1, 1).is_err());
+}
+
 /// Every pair of a call faces the one hidden field, drawn from `--seed` and
 /// `rep` alone: the same for calls of other pair counts and effects, another
 /// for another `rep`.

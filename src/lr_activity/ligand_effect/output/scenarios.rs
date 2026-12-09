@@ -1,12 +1,11 @@
 //! Simulated runs grouped by scenario: the summary's and the long table's
 //! grouping key.
 
+use crate::lr_activity::ligand_effect::simulate::{Composition, Scenario};
+
 /// A scenario in words, without its replicate: the summary's grouping key.
 /// A planted region goes by its name, `planted`, when the run gives it.
-pub(super) fn describe(
-    s: &crate::lr_activity::ligand_effect::simulate::Scenario,
-    planted: Option<&str>,
-) -> String {
+pub(super) fn describe(s: &Scenario, planted: Option<&str>) -> String {
     let mut d = format!("effect PVE={}", s.effect_pve);
     if s.ligand_field_pve != 0.0 || s.response_field_pve != 0.0 {
         d += &format!(
@@ -18,7 +17,10 @@ pub(super) fn describe(
             s.scale
         );
     } else {
-        d += " unconfounded";
+        d += " no hidden field";
+    }
+    if s.composition == Composition::Off {
+        d += " composition off";
     }
     if s.dose_response {
         d += " dose";
