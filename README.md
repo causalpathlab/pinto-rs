@@ -749,9 +749,10 @@ share of the producer log odds and, signed, of the response),
 `confound_scale` (the field's length scale, in contact lengths),
 `confounder` (`fourier`, `bumps` or `realgene`), `confound_shape`
 (`linear` or `quadratic`), `composition` (`keep` or `off`),
-`heterogeneous`, `marker` and `dose_response` (`true`/`false` or `1`/`0`),
-`dose_midpoint` and `dose_order` (the dose response's half-way quantile
-and Hill order) and `rep`. Unset keys are no effect and no hidden field,
+`receptor_effect_pve` (the receptor's lift, below), `competence` (`pre`
+or `reread`), `heterogeneous`, `marker` and `dose_response` (`true`/`false`
+or `1`/`0`), `dose_midpoint` and `dose_order` (the dose response's
+half-way quantile and Hill order) and `rep`. Unset keys are no effect and no hidden field,
 composition kept; a point out of range is refused before any data is read,
 and the mode needs `-o`.
 
@@ -768,6 +769,26 @@ receivers, and under `--reference-data` each receiver's counts take their
 shape from a cell group drawn at those shares rather than its own. The
 ligand stays calibrated per bin. The table's `composition` column records
 it (a table without the column was made before the key, `keep`).
+
+The field methods read the receptor, which the planted effect leaves
+alone, so on their own null they have nothing to find. `receptor_effect_pve`
+gives them something, read by their receptor form (`--field-methods-read
+receptor`, which the key needs): in every exposed receiver the effect is
+planted in, competent or not, the receptor's log rate rises with the same
+exposure terms the program's does, calibrated within identity bins to a
+variance of `receptor_effect_pve` times the `V` the program's effect and
+noise share (on the program's scale, not a share of the receptor's own
+variance). A rise adds a Poisson count at the bin's receptor rate,
+floored so a type that never detects the receptor can gain it; a fall
+under `--effect-sign-mix` thins the counts; a complex's subunits are each
+lifted, its count the scarcest. 0 leaves the real receptor bit for bit,
+and a null pair withholds it with its effect. Who responds is the
+competence before the lift. lra reads it from the receptor before the lift
+too (`competence=pre`, the default), so its columns are those of the run
+without the lift, bit for bit; `competence=reread` has it read competence
+from the lifted receptor, as on real data where the ligand induces its
+receptor, which makes competence follow exposure. The table records both
+keys (a table without the columns reads as 0 and `pre`).
 
 Every call holds both labels: the pairs fit to benchmark are ranked by
 ligand abundance and the top `--pairs` plus `--null-pairs` (default 10

@@ -772,12 +772,16 @@ pub struct LraSimulateArgs {
                      effect_pve, ligand_field_pve, response_field_pve (signed),\n\
                      confound_scale, confounder (fourier, bumps or realgene),\n\
                      confound_shape (linear or quadratic), composition (keep or off),\n\
-                     heterogeneous, marker, dose_response (true/false or 1/0),\n\
-                     dose_midpoint, dose_order and rep. Unset keys are no effect and no\n\
-                     hidden field, composition kept: the program's baseline follows the\n\
-                     cell type, which confounds the unadjusted difference; off pools it\n\
-                     over the competent receivers. A point out of range is refused\n\
-                     before any data is read."
+                     receptor_effect_pve, competence (pre or reread), heterogeneous,\n\
+                     marker, dose_response (true/false or 1/0), dose_midpoint,\n\
+                     dose_order and rep. Unset keys are no effect and no hidden field,\n\
+                     composition kept: the program's baseline follows the cell type,\n\
+                     which confounds the unadjusted difference; off pools it over the\n\
+                     competent receivers. receptor_effect_pve lifts the receptor with\n\
+                     exposure, on the program's variance scale, for the field methods'\n\
+                     receptor form to find (it needs --field-methods-read receptor);\n\
+                     competence reread has lra read competence from the lifted receptor. A point out of range is\n\
+                     refused before any data is read."
     )]
     pub set: Vec<String>,
 
@@ -873,6 +877,11 @@ impl LraSimulateArgs {
             &self.set,
             self.pairs.unwrap_or(SingleScenario::PAIRS),
             self.null_pairs.unwrap_or(SingleScenario::PAIRS),
+        )?;
+        (one.scenario).check_reads(
+            crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::of(
+                &self.input.field_methods_read,
+            ),
         )?;
         one.assignment = self.pair_assignment.unwrap_or_default();
         Ok(Some(one))

@@ -284,6 +284,11 @@ pub(super) mod sim_cols {
     /// `keep` or `off` ([`crate::lr_activity::ligand_effect::simulate::Composition`]);
     /// a table without it was made before the key, every run `keep`.
     pub const COMPOSITION: &str = "composition";
+    /// The receptor effect's PVE and whose receptor competence was read
+    /// from (`pre` or `reread`); a table without them was made before the
+    /// keys, every run 0 and `pre`.
+    pub const RECEPTOR_EFFECT_PVE: &str = "receptor_effect_pve";
+    pub const COMPETENCE: &str = "competence";
     pub const HETEROGENEOUS: &str = "heterogeneous";
     pub const MARKER: &str = "marker";
     pub const REP: &str = "rep";
@@ -515,6 +520,8 @@ fn sim_columns<'r>(
         .s(CONFOUNDER, |r| r.scenario.confounder.label())
         .s(SHAPE, |r| r.scenario.shape.label())
         .s(COMPOSITION, |r| r.scenario.composition.label())
+        .f(RECEPTOR_EFFECT_PVE, |r| r.scenario.receptor_effect_pve)
+        .s(COMPETENCE, |r| r.scenario.competence.label())
         .i(HETEROGENEOUS, |r| r.scenario.heterogeneous as usize)
         .i(MARKER, |r| r.scenario.marker as usize)
         .i(REP, |r| r.scenario.rep)

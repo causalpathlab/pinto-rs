@@ -321,15 +321,7 @@ pub fn run_simulate_one(
             effect_sign_mix: a.effect_sign_mix,
             export: export.as_ref(),
         };
-        let s = if l.planted {
-            scen
-        } else {
-            Scenario {
-                effect_pve: 0.0,
-                noise_effect_pve: Some(scen.effect_pve),
-                ..scen
-            }
-        };
+        let s = if l.planted { scen } else { scen.withheld() };
         let r = simulate::simulate(tissue, &base, &shared, &s, eopts, l.seed)
             .with_context(|| format!("{}-{}", p.ligand, p.receptor))
             .map(|row| {

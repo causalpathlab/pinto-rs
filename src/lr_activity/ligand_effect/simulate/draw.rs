@@ -1,13 +1,14 @@
 //! Drawing counts and running one simulated pair.
 
 use super::calibrate::{
-    bin_shares, marker_bins, n_bins, receivers_by_bin, rows_by_bin, Producers, SimBase, MARKER_LIFT,
+    bin_shares, marker_bins, n_bins, receivers_by_bin, rows_by_bin, Producers, SimBase,
+    MARKER_LIFT, R_FLOOR,
 };
 use super::communities::{group_signs, SimCellTypes, SimCommunities};
 use super::fields::{confounding, field_sha256, SimShared};
 use super::reference_data::{CountDistributions, ReferenceProgramGenes};
 use super::row::{SimRow, StratumKey, StratumRead};
-use super::scenario::{Composition, Scenario, MAX_EFFECT_COEF};
+use super::scenario::{Competence, Composition, Scenario, MAX_EFFECT_COEF};
 use crate::lr_activity::ligand_effect::averaging::abf_weights;
 use crate::lr_activity::ligand_effect::contacts::Contacts;
 use crate::lr_activity::ligand_effect::dose::{
@@ -21,6 +22,8 @@ use crate::lr_activity::ligand_effect::jackknife::{
     over_thresholds_jackknifed, Jackknife, PairFit,
 };
 use crate::lr_activity::ligand_effect::options::EffectOpts;
+use crate::lr_activity::ligand_effect::pairs::scarcest_subunit;
+use crate::lr_activity::ligand_effect::pipeline::competent_receivers;
 use crate::lr_activity::ligand_effect::response::{expected_bleed, Response};
 use crate::lr_activity::ligand_effect::rows::EffectRow;
 use crate::lr_activity::ligand_effect::thresholds::{pair_exposure, thresholds, ThresholdAverage};
@@ -143,6 +146,9 @@ struct Run<'a> {
     /// bin only through [`Run::baseline`], [`Run::shape_bin`] and
     /// [`Run::program_marker`].
     pooled: Option<Pooled>,
+    /// The receptor lifted by a receptor effect; `None` reads the real one
+    /// ([`Run::receptor_counts`]).
+    receptor: Option<LiftedReceptor>,
     /// `--export` ([`SimShared::export`]).
     export: Option<&'a super::Export>,
 }
@@ -420,6 +426,19 @@ impl Pooled {
 }
 
 impl Run<'_> {
+    /// The receptor's counts the rows read (the scarcest subunit's).
+    pub(super) fn receptor_counts(&self) -> &[f64] {
+        (self.receptor.as_ref()).map_or(self.base.receptor_counts, |r| &r.counts)
+    }
+
+    /// A complex receptor's subunits' counts the rows read.
+    pub(super) fn receptor_subunits(&self) -> Option<&[Vec<f64>]> {
+        match &self.receptor {
+            Some(r) => r.subunits.as_deref(),
+            None => self.base.receptor_subunits,
+        }
+    }
+
     /// Program gene `g`'s baseline in identity bin `b`.
     fn baseline(&self, b: usize, g: usize) -> f64 {
         match &self.pooled {
@@ -454,6 +473,18 @@ struct Receivers {
     u_bin: Vec<f64>,
 }
 
+/// Whom the estimator calls competent: `competent` by its own rule, and
+/// under the marker scenario the marker type too.
+fn with_marker(run: &Run<'_>, ligand: &TrueLigand, mut competent: Vec<bool>) -> Vec<bool> {
+    if run.scen.marker {
+        let bin = &run.tissue.identity_bin;
+        for (c, &b) in competent.iter_mut().zip(bin) {
+            *c |= ligand.marker[b];
+        }
+    }
+    competent
+}
+
 fn who_responds(run: &Run<'_>, ligand: &TrueLigand, competent: &[bool]) -> Receivers {
     let (tissue, scen) = (run.tissue, run.scen);
     let n = tissue.n();
@@ -468,9 +499,7 @@ fn who_responds(run: &Run<'_>, ligand: &TrueLigand, competent: &[bool]) -> Recei
                 }
         })
         .collect();
-    let comp: Vec<bool> = (0..n)
-        .map(|i| competent[i] || (scen.marker && marker[bin[i]]))
-        .collect();
+    let comp = with_marker(run, ligand, competent.to_vec());
     let nb = n_bins(tissue);
     let u_bin: Vec<f64> = if scen.heterogeneous {
         let mut r = SmallRng::seed_from_u64(mix_seed(run.seed, 5));
@@ -493,35 +522,132 @@ fn who_responds(run: &Run<'_>, ligand: &TrueLigand, competent: &[bool]) -> Recei
 /// another; one coefficient then scales their sum to explain `effect_pve`
 /// among all responders ([`effect_coef`]), each term's own coefficient capped
 /// at [`MAX_EFFECT_COEF`]. With one term this is the term's own calibration.
-/// Zero for a receiver that does not respond.
+/// Zero for a receiver that does not respond. The program's: the lift
+/// over the responders at `effect_pve` ([`planted_lift_over`]).
 fn planted_lift(run: &Run<'_>, latent: &LatentExposure, receivers: &Receivers) -> Vec<f64> {
+    let pve = run.scen.effect_pve * run.log_mean_variance;
+    planted_lift_over(run, latent, &receivers.u_bin, &receivers.responds, pve)
+}
+
+/// [`planted_lift`] over the rows `reach` at `pve` of the log rate's
+/// variance, each term scaled by its bin's share `u_bin`.
+fn planted_lift_over(
+    run: &Run<'_>,
+    latent: &LatentExposure,
+    u_bin: &[f64],
+    responds: &[bool],
+    pve: f64,
+) -> Vec<f64> {
     let tissue = run.tissue;
     let (n, bin) = (tissue.n(), &tissue.identity_bin);
-    let responds = &receivers.responds;
     let terms: Vec<EffectTermOn> = latent
         .terms
         .iter()
         .zip(&run.signs)
         .map(|(term, &sign)| {
-            let x = (0..n)
-                .map(|i| sign * term.x[i] * receivers.u_bin[bin[i]])
-                .collect();
+            let x = (0..n).map(|i| sign * term.x[i] * u_bin[bin[i]]).collect();
             let among = match term.inside {
                 Some(k) => {
                     let inside = run.planted.receivers_of(k);
                     (0..n).map(|i| responds[i] && inside[i]).collect()
                 }
-                None => responds.clone(),
+                None => responds.to_vec(),
             };
             EffectTermOn { x, among }
         })
         .collect();
-    combine_effect_terms(
-        &terms,
-        responds,
-        bin,
-        run.scen.effect_pve * run.log_mean_variance,
-    )
+    combine_effect_terms(&terms, responds, bin, pve)
+}
+
+/// The receptor the run's rows read: the real one, or under a receptor
+/// effect its counts lifted ([`lift_receptor`]).
+pub(super) struct LiftedReceptor {
+    counts: Vec<f64>,
+    subunits: Option<Vec<Vec<f64>>>,
+}
+
+/// `receptor_effect_pve`'s receptor: in every exposed receiver the effect
+/// is planted in (`latent`'s `T*`, competent or not), the real receptor's
+/// log rate raised by the planted effect's terms, calibrated as the
+/// program's are ([`planted_lift_over`]) to a log-rate variance of
+/// `receptor_effect_pve × V` over those receivers within bins, `V` the one
+/// the program's effect and noise share: an added Poisson count of the
+/// row's bin rate (at least [`R_FLOOR`], so a bin that never detects the
+/// receptor can gain it) times `e^ℓ − 1` for a rise, the counts thinned to
+/// `e^ℓ` for a fall, from a stream seeded by `seed`. A complex's subunits
+/// are each lifted so, its count the scarcest of them. `None`, the real
+/// receptor bit for bit, where the effect is 0 or withheld.
+fn lift_receptor(
+    run: &Run<'_>,
+    latent: &LatentExposure,
+    receivers: &Receivers,
+    seed: u64,
+) -> anyhow::Result<Option<LiftedReceptor>> {
+    let pve = run.scen.receptor_effect_pve;
+    if pve <= 0.0 {
+        return Ok(None);
+    }
+    let (tissue, base) = (run.tissue, run.base);
+    let n = tissue.n();
+    let reach: Vec<bool> = (0..n).map(|i| run.planted.reaches(i)).collect();
+    let lift = planted_lift_over(
+        run,
+        latent,
+        &receivers.u_bin,
+        &reach,
+        pve * run.log_mean_variance,
+    );
+    let mut rng = SmallRng::seed_from_u64(seed);
+    let (sf, bin) = (&tissue.size_factor, &tissue.identity_bin);
+    let mut depth = vec![0.0; n_bins(tissue)];
+    for i in 0..n {
+        depth[bin[i]] += sf[i];
+    }
+    let mut lifted = |counts: &[f64]| -> anyhow::Result<Vec<f64>> {
+        // each bin's rate per size factor
+        let mut sum = vec![0.0; depth.len()];
+        for i in 0..n {
+            sum[bin[i]] += counts[i];
+        }
+        let rate: Vec<f64> = (sum.iter().zip(&depth))
+            .map(|(s, d)| (s / d.max(1e-300)).max(R_FLOOR))
+            .collect();
+        (0..n)
+            .map(|i| {
+                let (c, l) = (counts[i], lift[i]);
+                if !latent.t[i] || l == 0.0 {
+                    return Ok(c);
+                }
+                if l > 0.0 {
+                    let mean = sf[i] * rate[bin[i]] * l.exp_m1();
+                    let added = Poisson::new(mean).map_err(|e| {
+                        anyhow::anyhow!("receptor lift of row {i}: Poisson mean {mean}: {e}")
+                    })?;
+                    Ok(c + added.sample(&mut rng))
+                } else {
+                    // the whole counts thinned, a fraction kept in proportion
+                    let (whole, kept) = (c.max(0.0).trunc(), l.exp());
+                    let thinned = rand_distr::Binomial::new(whole as u64, kept)
+                        .map_err(|e| anyhow::anyhow!("receptor thinning of row {i}: {e}"))?;
+                    Ok(thinned.sample(&mut rng) as f64 + (c - whole) * kept)
+                }
+            })
+            .collect()
+    };
+    Ok(Some(match base.receptor_subunits {
+        Some(subunits) => {
+            let subunits =
+                (subunits.iter().map(|c| lifted(c))).collect::<anyhow::Result<Vec<_>>>()?;
+            LiftedReceptor {
+                counts: scarcest_subunit(&subunits),
+                subunits: Some(subunits),
+            }
+        }
+        None => LiftedReceptor {
+            counts: lifted(base.receptor_counts)?,
+            subunits: None,
+        },
+    }))
 }
 
 /// One effect term on the rows: its value per row, and the rows it is
@@ -644,6 +770,7 @@ pub fn simulate(
     let nb = n_bins(tissue);
     let ng = base.target_weights.len();
     scen.validate()?;
+    scen.check_reads(tissue.field_methods.read)?;
     anyhow::ensure!(ng > 0, "the program has no genes");
     anyhow::ensure!(
         base.target_bin_means.len() == nb * ng,
@@ -669,7 +796,10 @@ pub fn simulate(
         .transpose()?;
     let region_rows = region_scope.map(|(_, rows)| rows);
     let effect = scen.effect_pve > 0.0;
-    // the groups the effect is planted in; the others are only read
+    // the groups the effect is planted in, the response's or the
+    // receptor's; the others are only read. A group carrying the receptor
+    // effect alone has its sign, its lra truth 0.
+    let plants = effect || scen.receptor_effect_pve > 0.0;
     let planting = (
         shared.communities.filter(|c| c.plant.is_some()),
         shared.cell_types.filter(|c| c.max_causal.is_some()),
@@ -678,11 +808,11 @@ pub fn simulate(
         (Some(rows), None, None) => Planted::Region(tissue.mask(rows)),
         (None, Some(c), None) => Planted::LinkCommunities {
             c,
-            causal: c.causal(effect, seed),
+            causal: c.causal(plants, seed),
         },
         (None, None, Some(c)) => Planted::CellTypes {
             c,
-            causal: c.causal(effect, seed),
+            causal: c.causal(plants, seed),
         },
         (None, None, None) => Planted::Everywhere,
         _ => anyhow::bail!(
@@ -713,7 +843,7 @@ pub fn simulate(
     let reference_counts = shared
         .reference_data
         .map(|r| r.count_distributions_keeping(noise_share));
-    let run = Run {
+    let mut run = Run {
         tissue,
         base,
         scen,
@@ -726,6 +856,7 @@ pub fn simulate(
         noise_var: noise_share * log_mean_variance,
         mixtures_carry_noise,
         pooled,
+        receptor: None,
         export: shared.export,
     };
 
@@ -733,8 +864,7 @@ pub fn simulate(
     let mut rng = SmallRng::seed_from_u64(mix_seed(seed, 2));
     let ligand = draw_ligand(&run, shared, &mut rng);
     let receivers = who_responds(&run, &ligand, run.base.competent);
-    let comp = &receivers.comp;
-    let latent = latent_exposure(&run, &ligand.rate, comp);
+    let latent = latent_exposure(&run, &ligand.rate, &receivers.comp);
     // The pooled scope, and the planted region's when there is one.
     let scope_rows: Vec<Vec<u32>> = std::iter::once(tissue.scope_rows[0].as_slice())
         .chain(region_rows)
@@ -744,12 +874,6 @@ pub fn simulate(
         scope_rows: &scope_rows,
         ..Rows::cells(tissue)
     };
-    // what the estimator sees: its own exposure rule on the detected counts,
-    // its own threshold read over the competent receivers its arms count
-    let ligand_exposure = Exposure::build(tissue, &ligand.counts, run.opts);
-    let exposure: &Exposure =
-        &pair_exposure(rows, &ligand_exposure, std::slice::from_ref(comp), run.opts);
-
     let beta = log_rate_coef(scen.response_field_pve * run.log_mean_variance);
     let lifts = sign_lifts(&run.f, beta, &run.program_marker(&ligand.marker), bin);
     let ProgramResponses {
@@ -765,6 +889,21 @@ pub fn simulate(
         shared.reference_data.zip(reference_counts.as_ref()),
         &mut rng,
     );
+    // the receptor the rows read, and whom the estimator calls competent:
+    // under `reread`, read again from the lifted receptor (the marker type
+    // kept), as lra reads real data where the ligand induces its receptor
+    run.receptor = lift_receptor(&run, &latent, &receivers, mix_seed(seed, 9))?;
+    // (an unlifted receptor reads as before: nothing to read again)
+    let reread = (scen.competence == Competence::Reread && run.receptor.is_some()).then(|| {
+        let read = competent_receivers(tissue, run.receptor_counts(), opts);
+        with_marker(&run, &ligand, read)
+    });
+    let comp: &Vec<bool> = reread.as_ref().unwrap_or(&receivers.comp);
+    // what the estimator sees: its own exposure rule on the detected counts,
+    // its own threshold read over the competent receivers its arms count
+    let ligand_exposure = Exposure::build(tissue, &ligand.counts, run.opts);
+    let exposure: &Exposure =
+        &pair_exposure(rows, &ligand_exposure, std::slice::from_ref(comp), run.opts);
     let misclassified = misclassified_share(comp, &exposure.t, &latent.t);
 
     let response = Response::new(tissue, y_seen, &bleed);

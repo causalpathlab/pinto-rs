@@ -157,6 +157,29 @@ fn lra_simulate_selects_one_scenario_by_its_flags() {
     .is_err());
 }
 
+/// A receptor effect, which only the field methods' receptor form reads,
+/// is refused at the command line without that form.
+#[test]
+fn lra_simulate_refuses_a_receptor_effect_without_the_receptor_form() {
+    let base = [
+        "--from",
+        "r.pinto.json",
+        "-o",
+        "x",
+        "--set",
+        "receptor_effect_pve=0.2",
+    ];
+    let with = |extra: &[&str]| lra_simulate(&[&base[..], extra].concat()).single();
+    let err = with(&[]).unwrap_err().to_string();
+    assert!(err.contains("--field-methods-read receptor"), "{err}");
+    for form in ["receptor", "response,receptor"] {
+        assert!(
+            with(&["--field-methods-read", form]).unwrap().is_some(),
+            "{form}"
+        );
+    }
+}
+
 /// A single-scenario call checks its point and its `--out` before reading
 /// any data: the data files here do not exist, and the error is the point's.
 #[test]

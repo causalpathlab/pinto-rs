@@ -1,7 +1,7 @@
 //! Simulated runs grouped by scenario: the summary's and the long table's
 //! grouping key.
 
-use crate::lr_activity::ligand_effect::simulate::{Composition, Scenario};
+use crate::lr_activity::ligand_effect::simulate::{Competence, Composition, Scenario};
 
 /// A scenario in words, without its replicate: the summary's grouping key.
 /// A planted region goes by its name, `planted`, when the run gives it.
@@ -21,6 +21,13 @@ pub(super) fn describe(s: &Scenario, planted: Option<&str>) -> String {
     }
     if s.composition == Composition::Off {
         d += " composition off";
+    }
+    // competence is reread only from a lifted receptor
+    if s.receptor_effect_pve > 0.0 {
+        d += &format!(" receptor PVE={}", s.receptor_effect_pve);
+        if s.competence == Competence::Reread {
+            d += " competence reread";
+        }
     }
     if s.dose_response {
         d += " dose";

@@ -827,7 +827,11 @@ pub fn merge(shards: &[String], out: &str) -> anyhow::Result<()> {
 }
 
 /// Who is competent for this receptor, by the estimator's own rule.
-fn competent_receivers(tissue: &Tissue, receptor_counts: &[f64], eopts: &EffectOpts) -> Vec<bool> {
+pub(super) fn competent_receivers(
+    tissue: &Tissue,
+    receptor_counts: &[f64],
+    eopts: &EffectOpts,
+) -> Vec<bool> {
     let detected: Vec<bool> = receptor_counts.iter().map(|&r| r > 0.0).collect();
     contacts::competence(&tissue.identity_bin, &detected, eopts.competence())
 }

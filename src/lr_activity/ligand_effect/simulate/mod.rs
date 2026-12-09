@@ -79,7 +79,15 @@
 //!
 //! 7. **Receptor**: the real one. The field never touches it, so competence
 //!    (who responds, and whom the estimator calls competent) is a fixed set
-//!    of identity bins, read by the estimator's own rule.
+//!    of identity bins, read by the estimator's own rule. A receptor effect
+//!    (`receptor_effect_pve`, [`Scenario::receptor_effect_pve`]) lifts its
+//!    counts in every exposed receiver the effect is planted in, competent
+//!    or not, through the planted effect's exposure terms calibrated as the
+//!    program's are, on the program's variance scale `V`: the field
+//!    methods' receptor form then has an effect to find. Who responds stays the competence before the lift;
+//!    the estimator reads it before the lift too (`competence=pre`), or from
+//!    the lifted receptor (`competence=reread`, [`Competence`]), where
+//!    competence then follows exposure.
 //!
 //! The causal graph under the null: senders' identity and the field set who
 //! produces ligand, hence the seen exposure `T` (contacts' detected ligand);

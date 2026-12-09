@@ -5,7 +5,7 @@ use super::write::{refuse_q_value_columns, sim_cols, COEXPRESSION_LFDR_BEFORE_0_
 use super::Estimator;
 use crate::lr_activity::ligand_effect::field_methods::FieldMethodsForm;
 use crate::lr_activity::ligand_effect::simulate::{
-    Composition, ConfoundShape, ConfounderKind, Scenario,
+    Competence, Composition, ConfoundShape, ConfounderKind, Scenario,
 };
 
 /// The effect against one negative control: the effect minus the
@@ -410,14 +410,14 @@ fn as_written(v: f64) -> f64 {
 }
 
 /// `{out}.lra-simulate.parquet` as read: confounder and shape,
-/// and [`SIM_NUMBERS`].
+/// [`SIM_NUMBERS`] and `region`, and the columns of later keys where the
+/// table has them.
 struct SimTable<'p> {
     path: &'p str,
     /// The string columns the table has, by name.
     strings: Vec<(&'static str, Vec<Box<str>>)>,
-    numbers: Vec<Vec<f64>>,
-    /// The `region` column.
-    region: Vec<f64>,
+    /// The number columns the table has, by name.
+    numbers: Vec<(&'static str, Vec<f64>)>,
 }
 
 impl<'p> SimTable<'p> {
@@ -426,31 +426,36 @@ impl<'p> SimTable<'p> {
     fn read(path: &'p str) -> anyhow::Result<Self> {
         use anyhow::Context;
         use sim_cols::*;
-        let names: Vec<&str> = SIM_NUMBERS.into_iter().chain([REGION]).collect();
-        // the optional string columns where the table has them (composition:
-        // a table before the key, every run `keep`)
+        // the later keys' columns where the table has them (a table before
+        // a key reads as its default)
         let fields =
             legume_numeric::matrix::parquet::peek_parquet_field_names(path).unwrap_or_default();
-        let string_names: Vec<&'static str> = [CONFOUNDER, SHAPE]
-            .into_iter()
-            .chain(
-                [COMPOSITION]
-                    .into_iter()
-                    .filter(|c| fields.iter().any(|n| &**n == *c)),
-            )
-            .collect();
-        let (strings, mut numbers) =
-            legume_numeric::matrix::parquet::read_table_columns(path, &string_names, &names)
+        let with = |required: &[&'static str], later: &[&'static str]| -> Vec<&'static str> {
+            let has = |c: &&str| fields.iter().any(|n| &**n == *c);
+            let later = later.iter().copied().filter(has);
+            required.iter().copied().chain(later).collect()
+        };
+        let string_names = with(&[CONFOUNDER, SHAPE], &[COMPOSITION, COMPETENCE]);
+        let number_names = with(
+            &[&SIM_NUMBERS[..], &[REGION]].concat(),
+            &[RECEPTOR_EFFECT_PVE],
+        );
+        let (strings, numbers) =
+            legume_numeric::matrix::parquet::read_table_columns(path, &string_names, &number_names)
                 .with_context(|| {
                     format!("{path} is not a table this version of lra-simulate wrote")
                 })?;
-        let region = numbers.pop().expect("the region column read last");
         Ok(Self {
             path,
             strings: string_names.into_iter().zip(strings).collect(),
-            numbers,
-            region,
+            numbers: number_names.into_iter().zip(numbers).collect(),
         })
+    }
+
+    /// The number column `name`; `None` where the table lacks it.
+    fn numbers(&self, name: &str) -> Option<&[f64]> {
+        let found = self.numbers.iter().find(|(n, _)| *n == name);
+        found.map(|(_, c)| c.as_slice())
     }
 
     /// Row `i`'s value of the string column `name`, parsed; `None` where
@@ -468,10 +473,7 @@ impl<'p> SimTable<'p> {
     }
 
     fn col(&self, name: &str) -> &[f64] {
-        &self.numbers[SIM_NUMBERS
-            .iter()
-            .position(|&n| n == name)
-            .expect("a column read")]
+        self.numbers(name).expect("a column read")
     }
 
     fn num(&self, name: &str, i: usize) -> f64 {
@@ -489,6 +491,8 @@ impl<'p> SimTable<'p> {
         let confounder: ConfounderKind = self.parsed(CONFOUNDER, i)?.ok_or_else(required)?;
         let shape: ConfoundShape = self.parsed(SHAPE, i)?.ok_or_else(required)?;
         let composition: Composition = self.parsed(COMPOSITION, i)?.unwrap_or_default();
+        let competence: Competence = self.parsed(COMPETENCE, i)?.unwrap_or_default();
+        let region = self.col(REGION)[i];
         Ok(Scenario {
             effect_pve: self.num(EFFECT_PVE, i),
             ligand_field_pve: self.num(LIGAND_FIELD_PVE, i),
@@ -497,15 +501,20 @@ impl<'p> SimTable<'p> {
             confounder,
             shape,
             composition,
+            receptor_effect_pve: self
+                .numbers(RECEPTOR_EFFECT_PVE)
+                .map_or(0.0, |c| as_written(c[i])),
+            competence,
             heterogeneous: self.flag(HETEROGENEOUS, i),
             marker: self.flag(MARKER, i),
             rep: self.col(REP)[i] as usize,
             dose_response: self.flag(DOSE_RESPONSE, i),
             dose_midpoint: self.num(DOSE_MIDPOINT, i),
             dose_order: self.col(DOSE_ORDER)[i] as i32,
-            region: self.region[i].is_finite().then(|| self.region[i] as u32),
+            region: region.is_finite().then_some(region as u32),
             // the table keeps no noise of its own: a row reads as its PVE's
             noise_effect_pve: None,
+            withheld_receptor_effect_pve: None,
         })
     }
 
@@ -540,7 +549,9 @@ pub fn read_planted_region(path: &str) -> Option<Box<str>> {
 /// ([`super::sim_cols`]).
 pub fn read_sim_runs(path: &str) -> anyhow::Result<Vec<SimRun>> {
     let table = SimTable::read(path)?;
-    (0..table.region.len()).map(|i| table.run(i)).collect()
+    (0..table.col(sim_cols::REGION).len())
+        .map(|i| table.run(i))
+        .collect()
 }
 
 /// One group's runs at one effect size in a simulation's table of stratum

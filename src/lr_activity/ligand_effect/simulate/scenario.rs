@@ -108,6 +108,23 @@ labelled!(
     ]
 );
 
+labelled!(
+    /// Whose receptor lra reads competence from under a receptor effect
+    /// ([`Scenario::receptor_effect_pve`]): the receptor before the lift
+    /// (`pre`, the default), so the run tests lra's estimate alone, or the
+    /// lifted one (`reread`), as lra reads real data where the ligand
+    /// induces its receptor: competence then follows exposure, a selection
+    /// on what the exposure did. Who responds is the competence before the
+    /// lift either way.
+    #[derive(Default)]
+    Competence, "competence",
+    [
+        #[default]
+        Pre => "pre",
+        Reread => "reread",
+    ]
+);
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Scenario {
     /// Share of each program gene's log-rate variance (beyond the receiver's
@@ -127,6 +144,25 @@ pub struct Scenario {
     /// pairs', so the two labels differ by the effect alone.
     #[serde(default)]
     pub noise_effect_pve: Option<f64>,
+    /// The receptor effect's PVE on the program's scale: in every exposed
+    /// receiver the effect is planted in, competent or not, the planted
+    /// effect's exposure terms, calibrated as the program's are to a
+    /// log-rate variance of this times `V` (the variance the program's
+    /// effect and noise share, not the receptor's own), lift the real
+    /// receptor's counts (an added Poisson count for a rise, binomial
+    /// thinning for a fall), so the field methods' receptor form has an
+    /// effect to find; it needs that form read. 0 leaves the real receptor
+    /// bit for bit.
+    #[serde(default)]
+    pub receptor_effect_pve: f64,
+    /// A single scenario's null pair's withheld receptor effect: its
+    /// planted pairs' [`Self::receptor_effect_pve`], so the two read as one
+    /// scenario ([`Self::planted_pairs_scenario`]).
+    #[serde(default)]
+    pub withheld_receptor_effect_pve: Option<f64>,
+    /// Whose receptor lra reads competence from under a receptor effect.
+    #[serde(default)]
+    pub competence: Competence,
     /// Share of the producer log odds' variance (beyond the cell type) that
     /// the hidden field explains; the rest is noise.
     pub ligand_field_pve: f64,
@@ -177,6 +213,11 @@ impl Scenario {
             self.ligand_field_pve
         );
         anyhow::ensure!(
+            (0.0..1.0).contains(&self.receptor_effect_pve),
+            "receptor_effect_pve {} out of range (a share of variance, below 1)",
+            self.receptor_effect_pve
+        );
+        anyhow::ensure!(
             self.scale.is_finite() && self.scale > 0.0,
             "confound_scale {} is not a positive length",
             self.scale
@@ -196,10 +237,41 @@ impl Scenario {
     /// its call's planted scenario, so planted and null pairs of one call
     /// read as one scenario; any other scenario (a planted pair's, every
     /// grid scenario's, a null grid scenario's included) is itself.
+    /// A receptor effect lifts what only the field methods' receptor form
+    /// reads (`read`): without it the run would show it nowhere, so the
+    /// scenario is refused.
+    pub fn check_reads(
+        &self,
+        read: crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.receptor_effect_pve == 0.0 || read.receptor,
+            "receptor_effect_pve lifts the receptor, which only the field methods' receptor \
+             form reads: give --field-methods-read receptor (or response,receptor)"
+        );
+        Ok(())
+    }
+
     pub fn planted_pairs_scenario(&self) -> Scenario {
         Scenario {
             effect_pve: self.noise_effect_pve.unwrap_or(self.effect_pve),
             noise_effect_pve: None,
+            receptor_effect_pve: (self.withheld_receptor_effect_pve)
+                .unwrap_or(self.receptor_effect_pve),
+            withheld_receptor_effect_pve: None,
+            ..*self
+        }
+    }
+
+    /// This scenario's null pair: its effects withheld, all else alike, the
+    /// planted pairs' kept to make room for the same noise and to read as
+    /// one scenario with them.
+    pub fn withheld(&self) -> Scenario {
+        Scenario {
+            effect_pve: 0.0,
+            noise_effect_pve: Some(self.effect_pve),
+            receptor_effect_pve: 0.0,
+            withheld_receptor_effect_pve: Some(self.receptor_effect_pve),
             ..*self
         }
     }
@@ -220,6 +292,8 @@ pub struct ScenarioKeys {
     pub confound_shape: ConfoundShape,
     /// A scenario recorded before the key reads as `keep`.
     pub composition: Composition,
+    pub receptor_effect_pve: f64,
+    pub competence: Competence,
     #[serde(deserialize_with = "flag")]
     pub heterogeneous: bool,
     #[serde(deserialize_with = "flag")]
@@ -260,6 +334,8 @@ impl From<&Scenario> for ScenarioKeys {
             confounder: s.confounder,
             confound_shape: s.shape,
             composition: s.composition,
+            receptor_effect_pve: s.receptor_effect_pve,
+            competence: s.competence,
             heterogeneous: s.heterogeneous,
             marker: s.marker,
             dose_response: s.dose_response,
@@ -287,6 +363,8 @@ impl ScenarioKeys {
             confounder: self.confounder,
             shape: self.confound_shape,
             composition: self.composition,
+            receptor_effect_pve: self.receptor_effect_pve,
+            competence: self.competence,
             heterogeneous: self.heterogeneous,
             marker: self.marker,
             dose_response: self.dose_response,
@@ -295,6 +373,7 @@ impl ScenarioKeys {
             region: None,
             rep: self.rep,
             noise_effect_pve: None,
+            withheld_receptor_effect_pve: None,
         }
     }
 }
@@ -331,15 +410,15 @@ impl PairAssignment {
                 "pairs ranked by ligand abundance among those with the receivers to benchmark \
                  on, the top planted + null of them labelled: the fewer label (null when equal) \
                  at rank floor((k + 1/2) m / few) for its k-th of few pairs over m ranks, the \
-                 other label at the rest; planted pairs take effect_pve as set, null pairs \
-                 effect_pve 0 with the planted pairs' log-rate noise"
+                 other label at the rest; planted pairs take effect_pve and receptor_effect_pve \
+                 as set, null pairs both 0 with the planted pairs' log-rate noise"
             }
             Self::Random => {
                 "pairs ranked by ligand abundance among those with the receivers to benchmark \
                  on, all of them eligible, ordered by mix_seed(draw_seed, rank): the first \
                  planted of the order planted, the next null null; planted pairs take \
-                 effect_pve as set, null pairs effect_pve 0 with the planted pairs' \
-                 log-rate noise"
+                 effect_pve and receptor_effect_pve as set, null pairs both 0 with the \
+                 planted pairs' log-rate noise"
             }
         }
     }
@@ -384,6 +463,9 @@ impl Default for Scenario {
             confounder: ConfounderKind::Fourier,
             shape: ConfoundShape::Linear,
             composition: Composition::Keep,
+            receptor_effect_pve: 0.0,
+            withheld_receptor_effect_pve: None,
+            competence: Competence::Pre,
             heterogeneous: false,
             marker: false,
             dose_response: false,

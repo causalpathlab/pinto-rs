@@ -4,7 +4,7 @@
 use crate::lr_activity::ligand_effect::tissue::Tissue;
 
 /// Floor on a producer's true rate, in expected counts at median depth.
-const R_FLOOR: f64 = 0.5;
+pub(super) const R_FLOOR: f64 = 0.5;
 
 /// Log-rate lift of the program's baseline in the marker type (signed
 /// per gene, about a doubling).

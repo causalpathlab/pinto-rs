@@ -8,7 +8,7 @@ use crate::lr_activity::ligand_effect::contacts::{competence, Contacts};
 use crate::lr_activity::ligand_effect::options::EffectOpts;
 use crate::lr_activity::ligand_effect::overlap::NuisanceOpts;
 use crate::lr_activity::ligand_effect::simulate::{
-    Composition, ConfounderKind, Scenario, SimBase, SimRow,
+    Competence, Composition, ConfounderKind, Scenario, SimBase, SimRow,
 };
 use crate::lr_activity::ligand_effect::tissue::{Tissue, TissueInputs, TissueOpts};
 use crate::util::common::Mat;
@@ -478,6 +478,225 @@ fn composition_off_pools_the_reference_groups_shapes_too() {
         run_sim_with(&f.tissue, &base, &scen, &opts(), 31, Some(&reference))
     })
     .assert_calibrated(label);
+}
+
+/// The fixture's receptor as counts: Poisson about `mean` in the cells
+/// that detect it, so a lift and a thinning have counts to act on.
+pub(super) fn poisson_receptor(f: &mut Fixture, mean: f64) {
+    use rand::SeedableRng;
+    use rand_distr::{Distribution, Poisson};
+    let mut r = rand::rngs::SmallRng::seed_from_u64(11);
+    let p = Poisson::new(mean).unwrap();
+    for c in f.receptor.iter_mut().filter(|c| **c > 0.0) {
+        *c = p.sample(&mut r);
+    }
+}
+
+/// Every lra column of a row, bit for bit, and its field methods'
+/// published-form statistics.
+fn lra_bits(row: &SimRow) -> Vec<u64> {
+    let r = &row.whole().row;
+    [row.estimate(), row.unadj(), row.ipw(), row.outcome()]
+        .iter()
+        .flat_map(|e| [e.theta, e.se])
+        .chain([r.n_competent as f64, row.truth()])
+        .map(f64::to_bits)
+        .collect()
+}
+
+/// A receptor effect under `pre` competence: the receptor the field
+/// methods read is lifted in exposed receivers, and lra, which reads its
+/// competence from the receptor before the lift and its response from the
+/// program, is bit for bit the run without it.
+#[test]
+fn a_receptor_effect_leaves_lra_alone_under_pre_competence() {
+    let mut f = fixture();
+    poisson_receptor(&mut f, 2.0);
+    let run = |receptor_effect_pve| {
+        let scen = Scenario {
+            effect_pve: 0.1,
+            receptor_effect_pve,
+            ..Scenario::default()
+        };
+        run_sim(&f.tissue, &base(&f), &scen, &opts(), 31).unwrap()
+    };
+    let (without, with) = (run(0.0), run(0.3));
+    assert_eq!(lra_bits(&without), lra_bits(&with));
+    let niches = |r: &SimRow| r.whole().row.field_methods.niches_contact_score.statistic;
+    assert!(
+        niches(&with) > niches(&without),
+        "NICHES {} vs {}",
+        niches(&with),
+        niches(&without)
+    );
+}
+
+/// The field methods in their published form, which read the receptor,
+/// tell a pair whose receptor rises with exposure from a null pair:
+/// NICHES's contact score and SpatialDM's Moran's I rank lifted runs above
+/// null ones (AUROC over 40 runs of each).
+#[test]
+fn the_field_methods_find_a_receptor_effect() {
+    use rayon::prelude::*;
+    let mut f = fixture();
+    poisson_receptor(&mut f, 2.0);
+    let runs = 40;
+    let stats = |receptor_effect_pve: f64| -> Vec<(f64, f64)> {
+        (0..runs)
+            .into_par_iter()
+            .map(|rep| {
+                let scen = Scenario {
+                    receptor_effect_pve,
+                    rep,
+                    ..Scenario::default()
+                };
+                let row = run_sim(&f.tissue, &base(&f), &scen, &opts(), 31).unwrap();
+                let m = &row.whole().row.field_methods;
+                (
+                    m.niches_contact_score.statistic,
+                    m.spatialdm_bivariate_moran.statistic,
+                )
+            })
+            .collect()
+    };
+    let (lifted, null) = (stats(0.3), stats(0.0));
+    let planted: Vec<bool> = (lifted.iter().map(|_| true))
+        .chain(null.iter().map(|_| false))
+        .collect();
+    let auroc = |pick: fn(&(f64, f64)) -> f64| {
+        let scores: Vec<f64> = lifted.iter().chain(&null).map(pick).collect();
+        crate::sim_eval::pairs::auroc(&scores, &planted)
+    };
+    let (niches, moran) = (auroc(|s| s.0), auroc(|s| s.1));
+    eprintln!("receptor effect 0.3: AUROC NICHES {niches:.3}, SpatialDM {moran:.3}");
+    assert!(niches > 0.7, "NICHES AUROC {niches:.3}");
+    assert!(moran > 0.7, "SpatialDM AUROC {moran:.3}");
+}
+
+/// Under `reread`, lra reads competence from the lifted receptor: a bin
+/// below the competence threshold before the lift crosses it once its
+/// exposed receivers gain the receptor, so the estimator's competent
+/// receivers grow, while under `pre` they stay those before the lift.
+#[test]
+fn reread_competence_follows_the_lifted_receptor() {
+    let mut f = fixture();
+    poisson_receptor(&mut f, 2.0);
+    let n = f.tissue.n();
+    let in_bin = |b: usize| (0..n).filter(|&i| f.tissue.identity_bin[i] == b).count();
+    let run = |competence| {
+        let scen = Scenario {
+            receptor_effect_pve: 0.5,
+            competence,
+            ..Scenario::default()
+        };
+        run_sim(&f.tissue, &base(&f), &scen, &opts(), 31).unwrap()
+    };
+    let competent = |r: &SimRow| r.whole().row.n_competent;
+    // before the lift, bin 0 alone is competent
+    assert_eq!(competent(&run(Competence::Pre)), in_bin(0));
+    assert_eq!(
+        competent(&run(Competence::Reread)),
+        n,
+        "bin 1 crosses the threshold"
+    );
+}
+
+/// A complex's count is its scarcest lifted subunit, not a lift of its own:
+/// a complex of one subunit reads, under a receptor effect and `reread`,
+/// exactly as that gene alone, field methods and lra alike.
+#[test]
+fn a_complex_receptor_is_its_scarcest_lifted_subunit() {
+    let mut f = fixture();
+    poisson_receptor(&mut f, 2.0);
+    let one = [f.receptor.clone()];
+    let fm = |r: &SimRow| {
+        let m = &r.whole().row.field_methods;
+        [
+            m.niches_contact_score.statistic,
+            m.spatialdm_bivariate_moran.statistic,
+            m.cellphonedb_celltype_test.statistic,
+            m.coexpression_log_odds.statistic,
+        ]
+        .map(f64::to_bits)
+    };
+    for receptor_effect_pve in [0.0, 0.3] {
+        let scen = Scenario {
+            effect_pve: 0.1,
+            receptor_effect_pve,
+            competence: Competence::Reread,
+            ..Scenario::default()
+        };
+        let gene = run_sim(&f.tissue, &base(&f), &scen, &opts(), 31).unwrap();
+        let complex = SimBase {
+            receptor_subunits: Some(&one),
+            ..base(&f)
+        };
+        let complex = run_sim(&f.tissue, &complex, &scen, &opts(), 31).unwrap();
+        assert_eq!(fm(&gene), fm(&complex), "PVE {receptor_effect_pve}");
+        assert_eq!(
+            lra_bits(&gene),
+            lra_bits(&complex),
+            "PVE {receptor_effect_pve}"
+        );
+    }
+}
+
+/// A cell type that never detects the receptor can gain it: the lift adds
+/// counts at a floored rate where its bin's is 0, so under `reread` a bin
+/// with no receptor at all becomes competent.
+#[test]
+fn a_type_without_the_receptor_can_gain_it() {
+    let mut f = fixture();
+    poisson_receptor(&mut f, 2.0);
+    let n = f.tissue.n();
+    let bin = f.tissue.identity_bin.clone();
+    for i in (0..n).filter(|&i| bin[i] == 1) {
+        f.receptor[i] = 0.0;
+    }
+    let scen = Scenario {
+        receptor_effect_pve: 0.5,
+        competence: Competence::Reread,
+        ..Scenario::default()
+    };
+    let row = run_sim(&f.tissue, &base(&f), &scen, &opts(), 31).unwrap();
+    assert_eq!(row.whole().row.n_competent, n, "bin 1 gains the receptor");
+}
+
+/// A receptor effect without the receptor form read would show nowhere:
+/// the run refuses it.
+#[test]
+fn a_receptor_effect_needs_the_receptor_form() {
+    use crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead;
+    let mut f = fixture();
+    f.tissue.field_methods.read = FieldMethodsRead::RESPONSE;
+    let scen = |receptor_effect_pve| Scenario {
+        receptor_effect_pve,
+        ..Scenario::default()
+    };
+    let err = run_sim(&f.tissue, &base(&f), &scen(0.3), &opts(), 31).unwrap_err();
+    assert!(
+        err.to_string().contains("--field-methods-read receptor"),
+        "{err}"
+    );
+    run_sim(&f.tissue, &base(&f), &scen(0.0), &opts(), 31).unwrap();
+}
+
+/// A single scenario's null pair withholds both effects and reads back as
+/// its planted pairs' scenario.
+#[test]
+fn a_null_pair_withholds_the_receptor_effect_too() {
+    let planted = Scenario {
+        effect_pve: 0.1,
+        receptor_effect_pve: 0.2,
+        competence: Competence::Reread,
+        ..Scenario::default()
+    };
+    let null = planted.withheld();
+    assert_eq!((null.effect_pve, null.receptor_effect_pve), (0.0, 0.0));
+    assert_eq!(
+        format!("{:?}", null.planted_pairs_scenario()),
+        format!("{planted:?}")
+    );
 }
 
 /// Under no effect and no confounding, each estimator's z (estimate over its

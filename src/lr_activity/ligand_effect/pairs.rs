@@ -22,7 +22,7 @@ pub(super) struct Pair {
 }
 
 /// Per cell, the count of a complex's scarcest subunit.
-pub(super) fn scarcest_subunit(cols: &[Vec<f64>]) -> Vec<f64> {
+pub(in crate::lr_activity::ligand_effect) fn scarcest_subunit(cols: &[Vec<f64>]) -> Vec<f64> {
     let n = cols.first().map_or(0, Vec::len);
     (0..n)
         .map(|i| cols.iter().map(|c| c[i]).fold(f64::INFINITY, f64::min))
