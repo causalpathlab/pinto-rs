@@ -5,6 +5,7 @@
 
 use super::{lattice, run_sim, run_sim_with};
 use crate::lr_activity::ligand_effect::contacts::{competence, Contacts};
+use crate::lr_activity::ligand_effect::field_methods::FieldMethodResults;
 use crate::lr_activity::ligand_effect::options::EffectOpts;
 use crate::lr_activity::ligand_effect::overlap::NuisanceOpts;
 use crate::lr_activity::ligand_effect::simulate::{
@@ -297,10 +298,7 @@ fn a_shared_field_is_the_run_s_field() {
 /// program.
 #[test]
 fn composition_off_removes_the_cell_type_s_baseline() {
-    let mut f = fixture();
-    let n = f.tissue.n();
-    f.receptor = vec![2.0; n];
-    f.competent = vec![true; n];
+    let f = all_competent(false);
     for (composition, marker) in [
         (Composition::Keep, false),
         (Composition::Off, false),
@@ -321,6 +319,131 @@ fn composition_off_removes_the_cell_type_s_baseline() {
             Composition::Off => null.assert_calibrated(&label),
         }
     }
+}
+
+/// Both types competent, the receptor in every cell: the composition
+/// tests' tissue, its cell types `named` or not.
+fn all_competent(named: bool) -> Fixture {
+    let mut f = fixture_typed(named);
+    let n = f.tissue.n();
+    f.receptor = vec![2.0; n];
+    f.competent = vec![true; n];
+    f
+}
+
+/// A run of the named composition tissue with `composition=off`: no
+/// confounding left, the planted effect at `effect_pve`.
+fn uncomposed(f: &Fixture, effect_pve: f64, rep: usize) -> SimRow {
+    let scen = Scenario {
+        effect_pve,
+        composition: Composition::Off,
+        rep,
+        ..Scenario::default()
+    };
+    run_sim(&f.tissue, &base(f), &scen, &opts(), 31).unwrap()
+}
+
+/// [`NULL_RUNS`] runs of [`uncomposed`] under no effect, drawn once for
+/// the tests that read them.
+fn uncomposed_nulls() -> &'static [SimRow] {
+    use rayon::prelude::*;
+    static NULLS: std::sync::OnceLock<Vec<SimRow>> = std::sync::OnceLock::new();
+    NULLS.get_or_init(|| {
+        let f = all_competent(true);
+        (0..NULL_RUNS)
+            .into_par_iter()
+            .map(|rep| uncomposed(&f, 0.0, rep))
+            .collect()
+    })
+}
+
+/// A run's field methods in their response form.
+fn response(r: &SimRow) -> &FieldMethodResults {
+    &r.whole().row.field_methods_response
+}
+
+/// Mean and sample standard deviation.
+fn mean_sd(v: &[f64]) -> (f64, f64) {
+    let n = v.len() as f64;
+    let m = v.iter().sum::<f64>() / n;
+    let ss = v.iter().map(|x| (x - m).powi(2)).sum::<f64>();
+    (m, (ss / (n - 1.0)).sqrt())
+}
+
+/// With nothing confounding, each field method's response form ranks runs
+/// with an effect above null ones the better the larger the effect: its
+/// AUPRC over 40 runs of each rises with `effect_pve`, near 1 at the
+/// largest.
+#[test]
+fn the_response_form_s_auprc_rises_with_the_effect() {
+    use crate::lr_activity::ligand_effect::field_methods::METHOD_COLUMNS;
+    use rayon::prelude::*;
+    let f = all_competent(true);
+    let runs = 40;
+    let null = &uncomposed_nulls()[..runs];
+    let planted: Vec<bool> = (0..2 * runs).map(|i| i < runs).collect();
+    let levels = [0.0002, 0.001, 0.01];
+    let lifted: Vec<Vec<SimRow>> = (levels.iter())
+        .map(|&pve| {
+            (1000..1000 + runs)
+                .into_par_iter()
+                .map(|rep| uncomposed(&f, pve, rep))
+                .collect()
+        })
+        .collect();
+    for (name, _, pick) in METHOD_COLUMNS {
+        let ap: Vec<f64> = (lifted.iter())
+            .map(|with| {
+                let scores: Vec<f64> = (with.iter().chain(null))
+                    .map(|r| pick(response(r)).statistic)
+                    .collect();
+                crate::sim_eval::pairs::average_precision(&scores, &planted)
+            })
+            .collect();
+        eprintln!("{name}: AUPRC {ap:.3?} at effect PVE {levels:?}");
+        assert!(ap.windows(2).all(|w| w[0] < w[1]), "{name}: {ap:?}");
+        assert!(ap[ap.len() - 1] > 0.95, "{name}: {ap:?}");
+    }
+}
+
+/// With nothing confounding and no effect, over [`NULL_RUNS`] runs:
+///
+/// - co-expression's response-form p is uniform (Kolmogorov-Smirnov
+///   distance under its 1% critical value, type I at 5% at most 10%);
+/// - SpatialDM's and CellPhoneDB's are not, as their published tests
+///   define them, their nulls not this one. SpatialDM's z-test takes `σ`
+///   from the weights alone, which holds when neither variable is
+///   spatially structured; with the ligand in patches, the smoothed ligand
+///   varies more than that, and its null z spreads wider than the
+///   normal's (sd over 1.15, mean about 0). CellPhoneDB's p asks whether
+///   the pair's expression is specific to the cell types; with the ligand
+///   made by one type it is, so every null run has p 0.
+#[test]
+fn the_response_form_s_p_under_the_null() {
+    use crate::lr_activity::ligand_effect::inference::normal_score_of_upper_p;
+    let rows = uncomposed_nulls();
+    let mut p: Vec<f64> = (rows.iter())
+        .map(|r| response(r).coexpression_log_odds.p_value)
+        .collect();
+    assert!(p.iter().all(|p| p.is_finite()));
+    p.sort_by(f64::total_cmp);
+    let n = p.len() as f64;
+    let ks = (p.iter().enumerate())
+        .map(|(i, &x)| ((i as f64 + 1.0) / n - x).max(x - i as f64 / n))
+        .fold(0.0, f64::max);
+    let rejected = p.iter().filter(|&&x| x < 0.05).count();
+    eprintln!("co-expression null p: KS {ks:.3}, type I {rejected}/{NULL_RUNS}");
+    assert!(ks < 1.63 / n.sqrt(), "KS {ks:.3}");
+    assert!(rejected <= NULL_RUNS / 10, "type I {rejected}/{NULL_RUNS}");
+
+    let z: Vec<f64> = (rows.iter())
+        .map(|r| normal_score_of_upper_p(response(r).spatialdm_bivariate_moran.p_value))
+        .collect();
+    let (mean, sd) = mean_sd(&z);
+    eprintln!("SpatialDM null z: mean {mean:+.3}, sd {sd:.3}");
+    assert!(mean.abs() < 0.3 && sd > 1.15, "mean {mean:+.3}, sd {sd:.3}");
+    let cellphonedb = |r: &SimRow| response(r).cellphonedb_celltype_test.p_value;
+    assert!(rows.iter().all(|r| cellphonedb(r) == 0.0));
 }
 
 /// The unadjusted z of [`NULL_RUNS`] runs under no effect, `run(rep)` each.
@@ -415,10 +538,8 @@ fn composition_off_pools_the_reference_groups_shapes_too() {
     use crate::lr_activity::ligand_effect::simulate::reference_data::ReferenceProgramGenes;
     use rand::SeedableRng;
     use rand_distr::{Distribution, Gamma, Poisson};
-    let mut f = fixture();
+    let f = all_competent(false);
     let n = f.tissue.n();
-    f.receptor = vec![2.0; n];
-    f.competent = vec![true; n];
     // the reference: T0 Poisson at 3 in the program gene G0, T1 at 2 with
     // gamma rates of cv² 2; G1..G5 alike in both
     let dir = tempfile::tempdir().unwrap();
@@ -693,6 +814,15 @@ fn a_null_pair_withholds_the_receptor_effect_too() {
     };
     let null = planted.withheld();
     assert_eq!((null.effect_pve, null.receptor_effect_pve), (0.0, 0.0));
+    // reread needs a lift, its null pair's the planted pairs'
+    null.validate().unwrap();
+    let set = |keys: &[&str]| {
+        let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+        crate::lr_activity::ligand_effect::simulate::SingleScenario::new(&keys, 1, 1)
+    };
+    set(&["competence=reread", "receptor_effect_pve=0.2"]).unwrap();
+    let err = set(&["competence=reread"]).unwrap_err().to_string();
+    assert!(err.contains("needs receptor_effect_pve"), "{err}");
     assert_eq!(
         format!("{:?}", null.planted_pairs_scenario()),
         format!("{planted:?}")
@@ -715,14 +845,6 @@ fn every_estimator_s_jackknife_se_is_calibrated_under_the_null() {
     let averaged = EffectOpts {
         threshold: None,
         ..opts()
-    };
-    let mean_sd = |v: &[f64]| {
-        let n = v.len() as f64;
-        let m = v.iter().sum::<f64>() / n;
-        (
-            m,
-            (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (n - 1.0)).sqrt(),
-        )
     };
     for (how, o) in [("one threshold", opts()), ("thresholds averaged", averaged)] {
         let clock = std::time::Instant::now();

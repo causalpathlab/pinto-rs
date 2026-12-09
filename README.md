@@ -522,6 +522,18 @@ receiver type CellPhoneDB's 10% rule always passes the receiving side, and
 tests whether ligand in contact goes with the receivers'
 program, which a confounder such as cell-type composition produces as
 well: lra's estimators adjust for it, these do not.
+
+Their p values test their own nulls, not "no contact effect". On a
+simulated tissue with nothing confounding (`composition=off`, no hidden
+field) and no effect, co-expression's p is uniform, but SpatialDM's and
+CellPhoneDB's are not, as their published tests define them. SpatialDM's
+z-test takes `σ` from the weights alone, which holds when neither
+variable is spatially structured; a ligand made in patches varies more
+once smoothed, so its null z spreads wider than the normal and the test
+rejects more often than its level. CellPhoneDB's p asks whether the
+pair's expression is specific to the cell types; a ligand made by one
+type is, so its p is 0 with no contact effect at all. Their statistics
+still rank: each method's AUPRC rises with the planted effect.
 `--field-methods-read receptor` writes the published methods alone,
 `response,receptor` both; the manifest records which
 (`options.field_methods.read`). A table made before the response form
@@ -787,7 +799,8 @@ competence before the lift. lra reads it from the receptor before the lift
 too (`competence=pre`, the default), so its columns are those of the run
 without the lift, bit for bit; `competence=reread` has it read competence
 from the lifted receptor, as on real data where the ligand induces its
-receptor, which makes competence follow exposure. The table records both
+receptor, which makes competence follow exposure (it needs
+`receptor_effect_pve` above 0). The table records both
 keys (a table without the columns reads as 0 and `pre`).
 
 Every call holds both labels: the pairs fit to benchmark are ranked by

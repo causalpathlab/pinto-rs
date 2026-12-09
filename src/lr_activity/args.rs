@@ -780,8 +780,9 @@ pub struct LraSimulateArgs {
                      competent receivers. receptor_effect_pve lifts the receptor with\n\
                      exposure, on the program's variance scale, for the field methods'\n\
                      receptor form to find (it needs --field-methods-read receptor);\n\
-                     competence reread has lra read competence from the lifted receptor. A point out of range is\n\
-                     refused before any data is read."
+                     competence reread has lra read competence from the lifted receptor\n\
+                     (it needs receptor_effect_pve). A point out of range is refused\n\
+                     before any data is read."
     )]
     pub set: Vec<String>,
 

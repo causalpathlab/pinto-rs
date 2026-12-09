@@ -620,6 +620,10 @@ fn lift_receptor(
                 }
                 if l > 0.0 {
                     let mean = sf[i] * rate[bin[i]] * l.exp_m1();
+                    // nothing to add where the row has no depth
+                    if mean <= 0.0 {
+                        return Ok(c);
+                    }
                     let added = Poisson::new(mean).map_err(|e| {
                         anyhow::anyhow!("receptor lift of row {i}: Poisson mean {mean}: {e}")
                     })?;
@@ -796,9 +800,9 @@ pub fn simulate(
         .transpose()?;
     let region_rows = region_scope.map(|(_, rows)| rows);
     let effect = scen.effect_pve > 0.0;
-    // the groups the effect is planted in, the response's or the
+    // the groups the effects are planted in, the program's or the
     // receptor's; the others are only read. A group carrying the receptor
-    // effect alone has its sign, its lra truth 0.
+    // effect alone reads with sign 0, lra's truth there 0.
     let plants = effect || scen.receptor_effect_pve > 0.0;
     let planting = (
         shared.communities.filter(|c| c.plant.is_some()),

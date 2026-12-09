@@ -231,12 +231,6 @@ impl Scenario {
         Ok(())
     }
 
-    /// The scenario of the planted pairs this run is benchmarked beside: a
-    /// single-scenario call's null pair (its effect withheld,
-    /// [`Self::noise_effect_pve`] the planted pairs' effect PVE) gives back
-    /// its call's planted scenario, so planted and null pairs of one call
-    /// read as one scenario; any other scenario (a planted pair's, every
-    /// grid scenario's, a null grid scenario's included) is itself.
     /// A receptor effect lifts what only the field methods' receptor form
     /// reads (`read`): without it the run would show it nowhere, so the
     /// scenario is refused.
@@ -252,6 +246,12 @@ impl Scenario {
         Ok(())
     }
 
+    /// The scenario of the planted pairs this run is benchmarked beside: a
+    /// single-scenario call's null pair (its effect withheld,
+    /// [`Self::noise_effect_pve`] the planted pairs' effect PVE) gives back
+    /// its call's planted scenario, so planted and null pairs of one call
+    /// read as one scenario; any other scenario (a planted pair's, every
+    /// grid scenario's, a null grid scenario's included) is itself.
     pub fn planted_pairs_scenario(&self) -> Scenario {
         Scenario {
             effect_pve: self.noise_effect_pve.unwrap_or(self.effect_pve),
@@ -434,6 +434,12 @@ impl SingleScenario {
     pub fn new(sets: &[String], planted: usize, null: usize) -> anyhow::Result<Self> {
         let scenario = ScenarioKeys::default().with_overrides(sets)?.scenario();
         scenario.validate()?;
+        // the grid's scenarios read competence before any lift
+        anyhow::ensure!(
+            scenario.competence == Competence::Pre || scenario.receptor_effect_pve > 0.0,
+            "competence=reread reads competence from the lifted receptor: it needs \
+             receptor_effect_pve above 0"
+        );
         anyhow::ensure!(
             planted >= 1 && null >= 1,
             "a single-scenario call needs a planted and a null pair at least (asked {planted} \

@@ -84,9 +84,10 @@
 //!    counts in every exposed receiver the effect is planted in, competent
 //!    or not, through the planted effect's exposure terms calibrated as the
 //!    program's are, on the program's variance scale `V`: the field
-//!    methods' receptor form then has an effect to find. Who responds stays the competence before the lift;
-//!    the estimator reads it before the lift too (`competence=pre`), or from
-//!    the lifted receptor (`competence=reread`, [`Competence`]), where
+//!    methods' receptor form then has an effect to find. Who responds stays
+//!    the competence before the lift; the estimator reads it before the
+//!    lift too (`competence=pre`), or from the lifted receptor
+//!    (`competence=reread`, [`Competence`], which needs the effect), where
 //!    competence then follows exposure.
 //!
 //! The causal graph under the null: senders' identity and the field set who

@@ -23,8 +23,10 @@ pub struct SimRow {
     /// ([`super::SimCommunities`]) and each receiver cell type it names
     /// ([`super::SimCellTypes`]).
     pub strata: Vec<StratumRead>,
-    /// The run's causal link communities, ascending; empty without them or
-    /// under no effect.
+    /// The link communities the run's effects are planted in, the
+    /// program's or the receptor's alone, ascending; empty without them or
+    /// under neither effect. A stratum's sign and role are lra's: the
+    /// program's effect only.
     #[serde(default)]
     pub causal_link_communities: Vec<i64>,
     /// The hidden field the run drew under ([`super::field_sha256`]), when
