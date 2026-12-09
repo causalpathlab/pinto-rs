@@ -508,14 +508,25 @@ target program", ...). Its columns are the published form's with `_resp`
 after the method's name: `cellphonedb_resp_score`, `cellphonedb_resp_p`,
 `cellphonedb_resp_type_pairs_tested`, `spatialdm_resp_moran_i`,
 `niches_resp_contact_score`, `coexpression_resp_log_odds`, and so on, with
-`coexpression_resp_lfdr`. The response is the program's own weighting as
+`coexpression_resp_lfdr`. The response form reads the receivers lra's
+estimators read: those of the stratum that can respond, the cells of
+identity bins where the receptor is detected often enough (lra's
+competence), and the cells in contact with them as senders. Receivers that
+cannot respond would only dilute the response, and the receptor form's
+detection rule, which the response takes the place of, would have kept
+them out. Each method runs as published on those cells, as on any subset
+of a tissue. A cell that cannot respond but touches one that can stays as
+its sender, its ligand part of the exposure; NICHES and co-expression
+read the response at the receivers alone, while CellPhoneDB (by cluster)
+and SpatialDM (symmetric) read it at every cell they are given, as they
+read a sender's receptor in the published form. The response is the program's own weighting as
 lra reads it, the signed weighted mean of its genes' `log1p(x / sf)`. It
 can be negative and is never undetected, so CellPhoneDB, SpatialDM and
-co-expression read it shifted by its least value on the stratum
+co-expression read it shifted by its least value on those cells
 (SpatialDM's I and CellPhoneDB's p are unchanged by the shift), NICHES
 reads it as it is, and a receiver's shifted response counts as detected
 (CellPhoneDB's 10% rule, co-expression's table) above its median over the
-stratum's receivers. About
+receivers read. About
 half the receivers are so detected by construction: on a stratum of one
 receiver type CellPhoneDB's 10% rule always passes the receiving side, and
 `cellphonedb_resp_type_pairs_tested` tells little there. The response form
@@ -560,10 +571,12 @@ key and the field methods' settings), and per run
 `run-<seed>/` with `run.json` (the pair, scenario, CellPhoneDB's shuffle
 seed and SpatialDM's kernel), `expression.tsv` (each ligand and receptor
 subunit as `log1p(x / sf)`, and the receivers' response the response form
-reads, `response`), `members.tsv` (each stratum's receivers and senders)
+reads, `response`), `members.tsv` (per stratum and form, the cells its
+methods read, receivers and senders: the response form's receivers are
+those that can respond)
 and `strata.tsv` (pinto's result of each method per stratum in each form
 the run reads, under the table's column names, with the response form's
-`response_floor` and `response_detected_above` on the stratum), then, once
+`response_floor` and `response_detected_above` on its cells), then, once
 every run is in (for a sharded call, by `pinto lra merge`), `export.json`
 naming the call. DIR must be empty or hold an export of the same tissue,
 options, scenarios and pairs: a call's shards write into one folder, and a

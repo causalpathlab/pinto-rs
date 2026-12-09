@@ -1635,9 +1635,10 @@ const SIMULATE_READING: &str =
      response program in the receptor's place instead: an adapted method, not the published \
      one, in its own columns with _resp after the method (cellphonedb_resp_score, \
      spatialdm_resp_moran_i, niches_resp_contact_score, coexpression_resp_log_odds, each \
-     with its _resp_se, _resp_df, _resp_p), the response shifted by its least value on the \
-     stratum for cellphonedb, spatialdm and coexpression and detected above its median over \
-     the receivers; it \
+     with its _resp_se, _resp_df, _resp_p), read on the receivers that can respond (lra's \
+     competent ones) and the cells in contact with them, the response shifted by its least \
+     value there for cellphonedb, spatialdm and coexpression and detected above its median \
+     over the receivers; it \
      scores ligand in contact with the program, which a confounder such as composition \
      produces as well, with a \
      planted region its region_* columns are lra's effect on the region; the nested \

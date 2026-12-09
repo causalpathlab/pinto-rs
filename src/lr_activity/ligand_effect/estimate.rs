@@ -3,7 +3,7 @@
 //! | Column | Estimand |
 //! |---|---|
 //! | `cellphonedb_score`, `spatialdm_moran_i`, `niches_contact_score`, `coexpression_log_odds` | the field methods on the same stratum's cells (co-expression of ligand and receptor, not an effect; [`super::field_methods`]), each with its method's `cellphonedb_se`, `_df`, `_p` (`spatialdm_`, `niches_`, `coexpression_` likewise): CellPhoneDB's mean and permutation p (a line other than a type pair's: its pair of smallest p, uncorrected), SpatialDM's global Moran's I and z-score p, NICHES's neighbourhood-to-cell value averaged over the receivers (no p), pinto's co-expression log odds; only `coexpression_` has an SE |
-//! | `cellphonedb_resp_score`, `spatialdm_resp_moran_i`, `niches_resp_contact_score`, `coexpression_resp_log_odds` | the same methods reading the receivers' response (the program's own weighting) in the receptor's place: adapted methods, not the published ones (`--field-methods-read response`, the default; [`super::field_methods::field_method_forms`]), each with its `_resp_se`, `_resp_df`, `_resp_p`; ligand in contact with the program, not an effect, confounded as `effect_unadj` is |
+//! | `cellphonedb_resp_score`, `spatialdm_resp_moran_i`, `niches_resp_contact_score`, `coexpression_resp_log_odds` | the same methods reading the receivers' response (the program's own weighting) in the receptor's place, on the receivers that can respond (lra's competent ones) and their senders: adapted methods, not the published ones (`--field-methods-read response`, the default; [`super::field_methods::field_method_forms`]), each with its `_resp_se`, `_resp_df`, `_resp_p`; ligand in contact with the program, not an effect, confounded as `effect_unadj` is |
 //! | `marginal_cor` | Pearson correlation of the response and `log1p` contact ligand over competent receivers, on its own scale (association) |
 //! | `effect_unadj` | the unadjusted difference: mean response of the exposed minus mean response of the unexposed, over competent receivers, every receiver weighted 1 and nothing adjusted for (association) |
 //! | `effect_ipw` | the competent effect by overlap weights alone, no outcome model: the Hájek overlap-weighted contrast (exposed weighted `1 − e`, unexposed `e`, normalized within each arm), the overlap population's (ATO) effect as `effect_dr`'s, despite its name not inverse-probability weighting; consistent if the propensity is right; with `_se`, `_lo`, `_hi`, `_df`, `_p` |
@@ -440,6 +440,13 @@ impl<'a> PairReads<'a> {
         }
     }
 
+    /// The competent receivers among `inside_rows`.
+    fn competent_of(&self, inside_rows: &[u32]) -> Vec<u32> {
+        (inside_rows.iter().copied())
+            .filter(|&i| self.competent[i as usize])
+            .collect()
+    }
+
     /// The table line of scope `scope`, labelled `label`, whose receivers
     /// are `inside_rows` (all of one type on a receiving type's line), every
     /// method [`LinesFor`] asks for estimated on it, its local fdrs left
@@ -453,11 +460,7 @@ impl<'a> PairReads<'a> {
         curve: Vec<CurvePoint>,
     ) -> EffectRow {
         let (pair, ex) = (self.pair, self.ex);
-        let comp: Vec<u32> = inside_rows
-            .iter()
-            .copied()
-            .filter(|&i| self.competent[i as usize])
-            .collect();
+        let comp = self.competent_of(inside_rows);
         let (field_methods, field_methods_response, marginal_cor) = match &self.beside {
             Some(beside) => beside.methods(self, receiver_type_of(&scope), inside_rows, &comp),
             None => (
@@ -488,7 +491,8 @@ impl<'a> PairReads<'a> {
 impl BesideEstimatorsInputs<'_> {
     /// The response the field methods' response form reads, the program's
     /// own weighting (`responses[0]`); `None` where the run does not read
-    /// that form ([`super::field_methods::FieldMethodsRead`]).
+    /// that form ([`super::field_methods::FieldMethodsRead`]). It is read on
+    /// the receivers that can respond ([`field_method_forms`]).
     fn response_read(&self, tissue: &Tissue) -> Option<&[f64]> {
         (tissue.field_methods.read.response).then(|| &*self.responses[0].y)
     }
@@ -528,7 +532,7 @@ impl BesideEstimatorsInputs<'_> {
             &self.expression,
             (
                 tissue.field_methods.read.receptor,
-                self.response_read(tissue),
+                self.response_read(tissue).map(|y| (y, comp)),
             ),
             inputs,
         );
@@ -590,7 +594,11 @@ pub(super) fn stratum_row(
     };
     if let (Some(sink), Some(b)) = (inputs, reads.beside.as_ref()) {
         let stratum = b.stratum(receiver_type_of(&line.1), inside_rows);
-        let expression = (&b.expression, b.response_read(tissue));
+        let comp = reads.competent_of(inside_rows);
+        let expression = (
+            &b.expression,
+            b.response_read(tissue).map(|y| (y, &comp[..])),
+        );
         sink(
             &StratumInputs::new(tissue, &stratum, expression, &b.method_inputs),
             &row,

@@ -239,9 +239,11 @@ pub struct LraInputArgs {
                      spatialdm_resp_*, niches_resp_*, coexpression_resp_*. It tests whether\n\
                      ligand in contact goes with the receivers' program, which a confounder\n\
                      such as cell-type composition produces too; lra's estimators adjust\n\
-                     for it. CellPhoneDB, SpatialDM and co-expression read the response\n\
-                     shifted by its least value on the stratum, detected above its median\n\
-                     over the stratum's receivers; NICHES reads it as it is.\n\
+                     for it. It reads the receivers lra reads, those that can respond\n\
+                     (lra's competence), and the cells in contact with them. CellPhoneDB,\n\
+                     SpatialDM and co-expression read the response shifted by its least\n\
+                     value on those cells, detected above its median over the receivers;\n\
+                     NICHES reads it as it is.\n\
                      receptor: the methods as their published tools run them, on the\n\
                      receptor (cellphonedb_*, spatialdm_*, niches_*, coexpression_*): they\n\
                      score co-expression of ligand and receptor.\n\
@@ -834,10 +836,11 @@ pub struct LraSimulateArgs {
                      call's run key and the field methods' settings), and\n\
                      per run run-<seed>/ with run.json, expression.tsv (each ligand and\n\
                      receptor subunit as log1p(x / sf), and the response the response\n\
-                     form reads), members.tsv (each stratum's receivers and senders) and\n\
-                     strata.tsv (pinto's result of each method per stratum in each form\n\
-                     read, under the table's column names, with the response's floor and\n\
-                     detection threshold on the stratum), then, once every run is in (by\n\
+                     form reads), members.tsv (per stratum and form, the receivers and\n\
+                     senders its methods read; the response form's receivers those that\n\
+                     can respond) and strata.tsv (pinto's result of each method per\n\
+                     stratum in each form read, under the table's column names, with the\n\
+                     response's floor and detection threshold), then, once every run is in (by\n\
                      pinto lra merge for a sharded call), export.json naming the call.\n\
                      DIR must be empty or hold an export of the same tissue, options,\n\
                      scenarios and pairs (the call's shards', or an earlier attempt's,\n\

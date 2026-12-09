@@ -236,9 +236,11 @@ pub fn lra_long_about() -> String {
          By default (--field-methods-read response) each reads the receivers'\n\
          response program in the receptor's place instead, an adapted method\n\
          in its own columns, _resp after the method: cellphonedb_resp_score, ...,\n\
-         coexpression_resp_lfdr. CellPhoneDB, SpatialDM and co-expression read\n\
-         the response shifted by its least value on the stratum, detected above\n\
-         its median over the stratum's receivers; NICHES reads it as it is. It\n\
+         coexpression_resp_lfdr, on the receivers lra reads (those that can\n\
+         respond) and the cells in contact with them. CellPhoneDB, SpatialDM\n\
+         and co-expression read the response shifted by its least value on\n\
+         those cells, detected above its median over the receivers; NICHES\n\
+         reads it as it is. It\n\
          tests ligand\n\
          in contact with the program, which composition confounding produces too.\n\
          _se and _df are NaN by definition for the first three. The manifest\n\

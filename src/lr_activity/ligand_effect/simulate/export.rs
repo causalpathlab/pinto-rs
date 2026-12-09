@@ -16,8 +16,12 @@
 //!   …), and where the run reads the response form the receivers'
 //!   response (`response`) the adapted methods read in the receptor's
 //!   place;
-//! - `run-<seed>/members.tsv`: per stratum, its cells (`row`) and each
-//!   one's `role` (`receiver` or `sender`);
+//! - `run-<seed>/members.tsv`: per stratum and per form the run reads
+//!   (`form`, as `--field-methods-read` names it), the cells its methods
+//!   read (`row`) and each one's `role` (`receiver` or `sender`): the
+//!   stratum's receivers and their senders for the receptor form; for the
+//!   response form the receivers that can respond (lra's competent ones)
+//!   and their senders;
 //! - `run-<seed>/strata.tsv`: per stratum, its CellPhoneDB (sender,
 //!   receiver) type codes (empty for any) and pinto's result of each
 //!   method in each form the run reads (`settings.json`'s
@@ -26,9 +30,9 @@
 //!   `cellphonedb_p`, …, `cellphonedb_type_pairs_tested`; the response
 //!   form's `cellphonedb_resp_score`, …), and the response form's reading
 //!   of the response on the stratum: `response_floor` (its least value on
-//!   the stratum's cells, taken off for CellPhoneDB, SpatialDM and
+//!   the response form's cells, taken off for CellPhoneDB, SpatialDM and
 //!   co-expression) and `response_detected_above` (the shifted response's
-//!   median over the stratum's receivers, above which it is detected);
+//!   median over its receivers, above which it is detected);
 //! - `export.json`, written last, once every run is in (by the merge of a
 //!   sharded call): the call ([`call_record`]).
 //!
@@ -40,8 +44,8 @@
 
 use super::scenario::Scenario;
 use crate::lr_activity::ligand_effect::field_methods::{
-    cellphonedb, niches, spatialdm, CellRole, FieldMethodsRead, StratumInputs,
-    FIELD_METHODS_VERSION, METHOD_COLUMNS,
+    cellphonedb, niches, spatialdm, FieldMethodsRead, StratumInputs, FIELD_METHODS_VERSION,
+    METHOD_COLUMNS,
 };
 use crate::lr_activity::ligand_effect::reference::{push_row, write_atomic};
 use crate::lr_activity::ligand_effect::rows::EffectRow;
@@ -215,15 +219,17 @@ impl Export {
         }
         let mut members = String::new();
         if first {
-            push_row(&mut members, ["stratum", "row", "role"].into_iter());
+            push_row(&mut members, ["stratum", "form", "row", "role"].into_iter());
         }
-        for &(i, role) in &inputs.cells {
-            let role = match role {
-                CellRole::Receiver => "receiver",
-                CellRole::Sender => "sender",
-                CellRole::Outside => unreachable!("a stratum's cells are in it"),
-            };
-            push_row(&mut members, [name, &i.to_string(), role].into_iter());
+        for (form, cells) in &inputs.members {
+            let form = crate::util::cli::value_name(form);
+            for &(i, role) in cells {
+                let role = role.name().expect("a stratum's cells are in it");
+                push_row(
+                    &mut members,
+                    [name, &form, &i.to_string(), role].into_iter(),
+                );
+            }
         }
         append(&dir.join("members.tsv"), &members)?;
         let code = |c: Option<u32>| c.map_or(String::new(), |c| c.to_string());

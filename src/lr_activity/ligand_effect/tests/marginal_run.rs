@@ -263,7 +263,9 @@ const FIELD_METHOD_COLUMNS: [&str; 17] = [
 /// CellPhoneDB test's NaN exactly where it tested no type pair); and in
 /// each stratum (a line's values of `stratum_columns`) every method is
 /// read on some line: a stratum whose methods were read on the wrong
-/// receivers or contacts would be NaN throughout.
+/// receivers or contacts would be NaN throughout. The response form reads
+/// the receivers that can respond: a line with none has nothing read, and
+/// a stratum with none on any line is read on no line.
 pub(super) fn assert_every_line_has_every_method(path: &str, stratum_columns: &[&str]) {
     assert_every_line_has_every_method_of(path, stratum_columns, str::to_string);
     assert_every_line_has_every_method_of(path, stratum_columns, response_column);
@@ -276,6 +278,10 @@ fn assert_every_line_has_every_method_of(
     stratum_columns: &[&str],
     named: fn(&str) -> String,
 ) {
+    let response = named("cellphonedb_score") != "cellphonedb_score";
+    let (_, competent) = read_table_columns(path, &[], &["n_competent"]).unwrap();
+    // whether a line's receivers can be read in this form
+    let readable = |i: usize| !response || competent[0][i] > 0.0;
     let strings: Vec<&str> = stratum_columns.iter().copied().chain(["ligand"]).collect();
     let names: Vec<String> = FIELD_METHOD_COLUMNS.iter().map(|c| named(c)).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -299,6 +305,14 @@ fn assert_every_line_has_every_method_of(
     let mut read_in: std::collections::BTreeMap<String, [bool; 4]> = Default::default();
     for i in 0..lines {
         let stratum: Vec<&str> = (0..stratum_columns.len()).map(|k| &*s[k][i]).collect();
+        if !readable(i) {
+            // nothing read: every column NaN, no type pair tested
+            for (k, name) in names.iter().enumerate() {
+                let x = x[k][i];
+                assert!(x.is_nan() || x == 0.0, "{path}: line {i} {name} {x}");
+            }
+            continue;
+        }
         let read = read_in.entry(stratum.join("/")).or_default();
         for (m, &(method, statistic, tested)) in methods.iter().enumerate() {
             let p = column(&format!("{method}_p"))[i];

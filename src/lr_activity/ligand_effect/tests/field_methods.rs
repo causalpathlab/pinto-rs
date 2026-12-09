@@ -26,15 +26,22 @@ fn field_method_results(
     field_method_forms(tissue, stratum, expression, (true, None), pair).0
 }
 
-/// The field methods' response form, on the response `y`.
+/// The field methods' response form, on the response `y`, its receivers
+/// those of the stratum that can respond, `responding`.
 fn response_form_results(
     tissue: &Tissue,
     stratum: &Stratum<'_>,
     expression: &PairExpression,
-    y: &[f64],
+    (y, responding): (&[f64], &[u32]),
     pair: &PairMethodInputs<'_>,
 ) -> FieldMethodResults {
-    field_method_forms(tissue, stratum, expression, (false, Some(y)), pair).1
+    let form = (false, Some((y, responding)));
+    field_method_forms(tissue, stratum, expression, form, pair).1
+}
+
+/// Results bit for bit: a method without an SE carries NaN there.
+fn bits(r: impl std::fmt::Debug) -> String {
+    format!("{r:?}")
 }
 
 /// Each cell's type code: CT1, CT2 and CT3 in vertical bands of eight
@@ -293,22 +300,81 @@ fn signed_response(t: &Tissue) -> Vec<f64> {
 }
 
 /// The response form on the whole tissue or a cell-type stratum (every
-/// cell a receiver), the response `y` in the receptor's place.
+/// cell a receiver and every one able to respond), the response `y` in
+/// the receptor's place.
 fn response_on(
     t: &Tissue,
     l: &[f64],
     y: &[f64],
     pair: Option<(Option<u32>, u32)>,
 ) -> FieldMethodResults {
-    let receivers = vec![true; t.n()];
+    let every = rows_of(&vec![true; t.n()]);
+    response_among(t, l, (y, &every), pair)
+}
+
+/// [`response_on`], the receivers that can respond `responding`.
+fn response_among(
+    t: &Tissue,
+    l: &[f64],
+    (y, responding): (&[f64], &[u32]),
+    pair: Option<(Option<u32>, u32)>,
+) -> FieldMethodResults {
+    let every = rows_of(&vec![true; t.n()]);
     let stratum = Stratum {
         exposure_contacts: &t.contacts,
-        receiver_rows: &rows_of(&receivers),
+        receiver_rows: &every,
         sender_receiver_type_pair: pair,
     };
     let zeros = vec![0.0; t.n()];
     let expression = PairExpression::new(t, (l, &zeros), SubunitCounts::default());
-    response_form_results(t, &stratum, &expression, y, &inputs(t))
+    response_form_results(t, &stratum, &expression, (y, responding), &inputs(t))
+}
+
+/// The response form reads the stratum's receivers that can respond (lra's
+/// competent ones) and the cells in contact with them, as lra does: the
+/// response of a cell beyond them does not move it, the receivers that
+/// cannot respond do, and with none able to respond there is nothing to
+/// read. A cell that cannot respond but touches one that can is a sender:
+/// NICHES and co-expression read the receiving side at the receivers
+/// alone, so its response does not move them; SpatialDM, symmetric, reads
+/// both sides at every cell it is given.
+#[test]
+fn the_response_form_reads_the_receivers_that_can_respond() {
+    let t = tissue(true);
+    let (l, _) = planted(&t);
+    let y = signed_response(&t);
+    let read = |y: &[f64], responding: &[u32]| response_among(&t, &l, (y, responding), None);
+    // `y` raised by `by` where `hit`
+    let bump = |hit: &dyn Fn(usize) -> bool, by: &dyn Fn(usize) -> f64| -> Vec<f64> {
+        (0..t.n())
+            .map(|i| y[i] + if hit(i) { by(i) } else { 0.0 })
+            .collect()
+    };
+    // the top band of identity bins can respond; the bottom band is beyond
+    // its contacts; the middle band's first row touches it
+    let band = |i: usize| (t.cell[i] / SIDE) / 10;
+    let top = rows_of(&(0..t.n()).map(|i| band(i) == 0).collect::<Vec<_>>());
+    let got = read(&y, &top);
+    assert!(got.spatialdm_bivariate_moran.p_value.is_finite(), "{got:?}");
+    assert!(got.coexpression_log_odds.standard_error > 0.0, "{got:?}");
+    let beyond = bump(&|i| band(i) == 2, &|i| 3.0 + (i % 7) as f64);
+    assert_eq!(bits(read(&beyond, &top)), bits(got), "a cell beyond them");
+    let at_edge = read(&bump(&|i| t.cell[i] / SIDE == 10, &|_| 5.0), &top);
+    assert_eq!(
+        bits(at_edge.niches_contact_score),
+        bits(got.niches_contact_score)
+    );
+    assert_eq!(
+        bits(at_edge.coexpression_log_odds),
+        bits(got.coexpression_log_odds)
+    );
+    assert_ne!(
+        bits(at_edge.spatialdm_bivariate_moran),
+        bits(got.spatialdm_bivariate_moran)
+    );
+    let every = rows_of(&vec![true; t.n()]);
+    assert_ne!(bits(read(&y, &every)), bits(got), "every receiver read");
+    assert_eq!(bits(read(&y, &[])), bits(FieldMethodResults::NONE));
 }
 
 /// The response's reading on a stratum: its least value over the cells,
@@ -335,7 +401,12 @@ fn the_response_is_floored_at_its_least_value_and_detected_above_the_median() {
             detected_above: 0.5
         }
     );
-    assert_eq!(Reading::response(&y, &[0], &[]), Reading::RECEPTOR);
+    // no receiver: nothing read, not the receptor's reading
+    let none = Reading::response(&y, &[], &[]);
+    assert!(
+        none.floor.is_nan() && none.detected_above.is_nan(),
+        "{none:?}"
+    );
 }
 
 /// The response form's co-expression is the published form's with a
@@ -785,4 +856,53 @@ fn the_strata_cache_keeps_within_its_cap() {
     assert_eq!(all, 3, "every stratum kept without a cap");
     assert_eq!(none, 0, "none kept under a cap of 0");
     assert_eq!(kept, rebuilt);
+}
+
+/// The geometry of a response form's cells that are not its stratum's own
+/// (one receptor's responders) is kept only while the cache holds less
+/// than half its cap; a stratum's own cells, which every pair reads, up to
+/// the cap. With no receiver able to respond, nothing is built.
+#[test]
+fn a_receptor_s_responders_keep_to_half_the_cache() {
+    let band = |t: &Tissue, lo: usize| {
+        rows_of(
+            &(0..t.n())
+                .map(|i| (lo..lo + 10).contains(&(t.cell[i] % SIDE)))
+                .collect::<Vec<_>>(),
+        )
+    };
+    // its own strata read, then one receptor's responders, then another
+    // stratum: how many it keeps, and how much one stratum held
+    let read = |budget: usize| {
+        let mut t = tissue(true);
+        t.field_methods.keep_geometry_within(budget);
+        let (l, r) = planted(&t);
+        let y = signed_response(&t);
+        let expression = PairExpression::new(&t, (&l, &r), SubunitCounts::default());
+        let (first, second) = (band(&t, 0), band(&t, 12));
+        let on = |receiver_rows| Stratum {
+            exposure_contacts: &t.contacts,
+            receiver_rows,
+            sender_receiver_type_pair: None,
+        };
+        let (first, second) = (on(&first), on(&second));
+        // with no receiver able to respond nothing is read, nor kept
+        let none = response_form_results(&t, &first, &expression, (&y, &[]), &inputs(&t));
+        assert_eq!(bits(none), bits(FieldMethodResults::NONE));
+        assert_eq!(t.field_methods.cached_strata(), 0);
+        field_method_results(&t, &first, &expression, &inputs(&t));
+        let held = t.field_methods.cached_bytes();
+        let half: Vec<u32> = (first.receiver_rows.iter().copied())
+            .filter(|i| i % 2 == 0)
+            .collect();
+        response_form_results(&t, &first, &expression, (&y, &half), &inputs(&t));
+        field_method_results(&t, &second, &expression, &inputs(&t));
+        (t.field_methods.cached_strata(), held)
+    };
+    let (all, held) = read(usize::MAX);
+    assert_eq!(all, 3, "every one kept without a cap");
+    // a cap just under two strata: the responders find the cache at half
+    // of it, the second stratum below it
+    let (kept, _) = read(8 * (2 * held - 1));
+    assert_eq!(kept, 2, "the responders not kept");
 }

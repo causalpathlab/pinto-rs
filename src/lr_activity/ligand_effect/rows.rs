@@ -83,7 +83,8 @@ pub struct EffectRow {
     /// ([`super::field_methods::FieldMethodsRead`]).
     pub field_methods: FieldMethodResults,
     /// The same methods reading the receivers' response in the receptor's
-    /// place: the adapted methods ([`super::field_methods::field_method_forms`]);
+    /// place, on the receivers that can respond: the adapted methods
+    /// ([`super::field_methods::field_method_forms`]);
     /// `NONE` unless the run read it.
     pub field_methods_response: FieldMethodResults,
     /// What the delete-one-tile jackknife did to `effects`' SEs, on every

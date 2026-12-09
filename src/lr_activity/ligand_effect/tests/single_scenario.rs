@@ -1292,7 +1292,7 @@ fn the_export_holds_what_the_field_methods_read() {
     );
 
     let same = |a: f64, b: f64| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
-    let (mut runs, mut typed, mut tested) = (0, 0, [0, 0]);
+    let (mut runs, mut typed, mut tested, mut fewer) = (0, 0, [0, 0], 0);
     for entry in std::fs::read_dir(&export).unwrap() {
         let run_dir = entry.unwrap().path();
         if !run_dir.is_dir() {
@@ -1322,9 +1322,27 @@ fn the_export_holds_what_the_field_methods_read() {
         assert!(strata.len() > 1, "the whole tissue and each receiver type");
         for s in &strata {
             let name = &s[0];
-            let mine: Vec<&Vec<String>> = members.iter().filter(|r| &r[0] == name).collect();
-            let cells: Vec<usize> = mine.iter().map(|r| r[1].parse().unwrap()).collect();
-            let receiver: Vec<bool> = mine.iter().map(|r| r[2] == "receiver").collect();
+            // each form's cells and whether each is a receiver
+            let of = |form: &str| -> (Vec<usize>, Vec<bool>) {
+                (members.iter())
+                    .filter(|r| &r[0] == name && r[1] == form)
+                    .map(|r| (r[2].parse::<usize>().unwrap(), r[3] == "receiver"))
+                    .unzip()
+            };
+            let members_of = [of("receptor"), of("response")];
+            // the response form reads the receivers that can respond, among
+            // the stratum's
+            let receivers = |(cells, receiver): &(Vec<usize>, Vec<bool>)| -> Vec<usize> {
+                (cells.iter().zip(receiver))
+                    .filter(|c| *c.1)
+                    .map(|c| *c.0)
+                    .collect()
+            };
+            let (all, responding) = (receivers(&members_of[0]), receivers(&members_of[1]));
+            assert!(!responding.is_empty(), "{name}");
+            assert!(responding.iter().all(|i| all.contains(i)), "{name}");
+            fewer += usize::from(responding.len() < all.len());
+            let (cells, receiver) = &members_of[1];
             // CellPhoneDB: the stratum's type pair, else every one
             let pair = (!s[2].is_empty()).then(|| {
                 let sender = (!s[1].is_empty()).then(|| s[1].parse::<u32>().unwrap());
@@ -1345,7 +1363,7 @@ fn the_export_holds_what_the_field_methods_read() {
                 .map(|&i| response[i])
                 .fold(f64::INFINITY, f64::min);
             let shifted: Vec<f64> = response.iter().map(|v| v - floor).collect();
-            let mut on: Vec<f64> = (cells.iter().zip(&receiver))
+            let mut on: Vec<f64> = (cells.iter().zip(receiver))
                 .filter(|c| *c.1)
                 .map(|c| shifted[*c.0])
                 .collect();
@@ -1371,12 +1389,15 @@ fn the_export_holds_what_the_field_methods_read() {
                     vec![&response[..]],
                 ),
             ];
-            for (form, (named, values, detected_above, nic)) in forms.into_iter().enumerate() {
+            // in `members_of`'s order: the receptor's, then the response's
+            for (form, ((named, values, detected_above, nic), (cells, receiver))) in
+                forms.into_iter().zip(&members_of).enumerate()
+            {
                 let at = |name: &str| at(s, &named(name));
                 let found = cellphonedb::cluster_pairs(
                     &type_code,
                     k as usize,
-                    &cells,
+                    cells,
                     (&lig, &values, detected_above),
                     wanted,
                     cellphonedb::PERMUTATIONS,
@@ -1404,18 +1425,18 @@ fn the_export_holds_what_the_field_methods_read() {
                 );
                 let moran = spatialdm::global_test(
                     &w,
-                    &spatialdm::subunit_mean(&lig, &cells),
-                    &spatialdm::subunit_mean(&values, &cells),
+                    &spatialdm::subunit_mean(&lig, cells),
+                    &spatialdm::subunit_mean(&values, cells),
                 );
                 let (i, _, p) = moran.unwrap_or((f64::NAN, f64::NAN, f64::NAN));
                 assert!(same(i, at("spatialdm_moran_i")), "{name}: {m} SpatialDM I");
                 assert!(same(p, at("spatialdm_p")), "{name}: {m} SpatialDM p");
                 let v = niches::neighborhood_to_cell(
                     &niches::Neighbourhoods::new(&pts, &grp, niches::K),
-                    &niches::subunit_product(&lig, &cells),
-                    &niches::subunit_product(&nic, &cells),
+                    &niches::subunit_product(&lig, cells),
+                    &niches::subunit_product(&nic, cells),
                 );
-                let on: Vec<f64> = (v.iter().zip(&receiver))
+                let on: Vec<f64> = (v.iter().zip(receiver))
                     .filter(|p| *p.1)
                     .map(|p| *p.0)
                     .collect();
@@ -1433,6 +1454,7 @@ fn the_export_holds_what_the_field_methods_read() {
         tested.iter().all(|&t| t > 0),
         "CellPhoneDB tests some stratum in each form: {tested:?}"
     );
+    assert!(fewer > 0, "some stratum has receivers that cannot respond");
     // the call recorded last; another call refused the folder, so no two
     // calls' runs mix in it
     let record: serde_json::Value = json(&export.join("export.json"));
