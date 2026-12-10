@@ -116,6 +116,9 @@ impl GroupReads<'_> {
     /// The run on every link community it reads and every receiver cell
     /// type of `shared`, whichever kind the effect was planted in.
     pub(super) fn every(&self, shared: &SimShared<'_>) -> (Vec<StratumRead>, Vec<StratumRead>) {
+        // a group carries the lra effect's sign only where the program's
+        // effect is planted, not the receptor's alone
+        let effect = self.run.scen.effect_pve > 0.0;
         let link_communities = shared.communities.map_or_else(Vec::new, |c| {
             let causal = match &self.run.planted {
                 Planted::LinkCommunities { causal, .. } => causal.as_slice(),
@@ -125,11 +128,11 @@ impl GroupReads<'_> {
                 .read(causal)
                 .into_iter()
                 .map(|k| (k, &c.communities[k].view));
-            self.read(views, c.plant.is_some())
+            self.read(views, effect && c.plant.is_some())
         });
         let cell_types = shared.cell_types.map_or_else(Vec::new, |c| {
             let views = c.types.iter().enumerate().map(|(k, t)| (k, &t.view));
-            self.read(views, c.max_causal.is_some())
+            self.read(views, effect && c.max_causal.is_some())
         });
         (link_communities, cell_types)
     }
@@ -145,9 +148,10 @@ impl GroupReads<'_> {
         let run = self.run;
         views
             .map(|(k, view)| {
-                let sign = match plants {
-                    true => run.planted.sign_of(k, &run.signs),
-                    false => 0.0,
+                let sign = if plants {
+                    run.planted.sign_of(k, &run.signs)
+                } else {
+                    0.0
                 };
                 self.read_one(view, sign)
             })
@@ -276,19 +280,40 @@ pub(super) fn run_row(
         ligand: base.ligand,
         receptor: base.receptor,
         ligand_counts: counts,
-        receptor_counts: base.receptor_counts,
+        receptor_counts: run.receptor_counts(),
+        // the simulated ligand is one gene; the receptor is the real one,
+        // or lifted under a receptor effect
+        subunits: crate::lr_activity::ligand_effect::field_methods::SubunitCounts {
+            ligand: None,
+            receptor: run.receptor_subunits(),
+        },
+        // each run its own shuffles, as its own draws
+        shuffle_seed: mix_seed(run.seed, 6),
         targets: &[],
         reweighted: None,
         n_removed: 0,
     };
+    let at = super::super::export::ExportRun {
+        ligand: base.ligand,
+        receptor: base.receptor,
+        scenario: run.scen,
+        seed: run.seed,
+    };
+    // a group's stratum by its name, else by its line's
+    let name = stratum.map_or(line.0, |c| &*c.name);
+    let mut write = run.export.map(|export| {
+        move |inputs: &StratumInputs<'_>, row: &EffectRow| {
+            export.stratum(&at, name, inputs, row);
+        }
+    });
     let row = stratum_row(
         run.tissue,
         (line, stratum, inside_rows),
         &pair,
-        ex,
-        std::slice::from_ref(response),
+        (ex, std::slice::from_ref(response)),
         comp,
         fitted,
+        write.as_mut().map(|w| w as InputsSink<'_>),
     );
     EffectRow {
         n_targets: base.target_weights.len(),

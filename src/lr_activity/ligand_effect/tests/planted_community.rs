@@ -155,6 +155,7 @@ fn run(f: &Fixture, c: &SimCommunities, effect_pve: f64) -> SimRow {
         communities: Some(c),
         cell_types: None,
         effect_sign_mix: 0.0,
+        export: None,
     };
     let scen = Scenario {
         effect_pve,

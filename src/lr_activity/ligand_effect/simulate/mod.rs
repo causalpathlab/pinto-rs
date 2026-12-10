@@ -53,7 +53,11 @@
 //!    It acts alike in every cell type: a field that differs by cell type is
 //!    not simulated, so these results do not speak to it (future work).
 //!    Composition confounding comes free: `p_b`, `r_b` and `μ_{b,g}` follow identity,
-//!    and neighbours' identities are correlated.
+//!    and neighbours' identities are correlated. `composition=off`
+//!    ([`Composition`]) removes it from the response: `μ_{b,g}` becomes one
+//!    `μ_g` for every bin, the bins' means at their shares of the competent
+//!    receivers, and under reference data each receiver's counts take their
+//!    shape from a cell group drawn at those shares, not its own bin's.
 //! 4. **Truths**, two of them, on the scale the response lives on, as measured. `truth` is what the estimate targets: the
 //!    realized effect `T* (y(1) − y(0))`, contrasted between the arms the
 //!    estimator sees under its arm weights at each threshold, then averaged over thresholds by the estimate's own
@@ -75,7 +79,16 @@
 //!
 //! 7. **Receptor**: the real one. The field never touches it, so competence
 //!    (who responds, and whom the estimator calls competent) is a fixed set
-//!    of identity bins, read by the estimator's own rule.
+//!    of identity bins, read by the estimator's own rule. A receptor effect
+//!    (`receptor_effect_pve`, [`Scenario::receptor_effect_pve`]) lifts its
+//!    counts in every exposed receiver the effect is planted in, competent
+//!    or not, through the planted effect's exposure terms calibrated as the
+//!    program's are, on the program's variance scale `V`: the field
+//!    methods' receptor form then has an effect to find. Who responds stays
+//!    the competence before the lift; the estimator reads it before the
+//!    lift too (`competence=pre`), or from the lifted receptor
+//!    (`competence=reread`, [`Competence`], which needs the effect), where
+//!    competence then follows exposure.
 //!
 //! The causal graph under the null: senders' identity and the field set who
 //! produces ligand, hence the seen exposure `T` (contacts' detected ligand);
@@ -95,6 +108,7 @@
 mod calibrate;
 mod communities;
 mod draw;
+pub mod export;
 mod fields;
 pub mod reference_data;
 mod row;
@@ -103,6 +117,7 @@ mod scenario;
 pub use calibrate::*;
 pub use communities::*;
 pub use draw::*;
+pub use export::{Export, ExportRecord};
 pub use fields::*;
 pub use row::*;
 pub use scenario::*;

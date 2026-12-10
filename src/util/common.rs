@@ -79,6 +79,18 @@ pub fn upper_median(v: &mut [f64]) -> Option<f64> {
     Some(*v.select_nth_unstable_by(mid, f64::total_cmp).1)
 }
 
+/// The median of `v`: its middle value, the mean of the two middle ones
+/// for an even count, found by selection; `None` when empty. Reorders `v`.
+pub fn median(v: &mut [f64]) -> Option<f64> {
+    let upper = upper_median(v)?;
+    if v.len() % 2 == 1 {
+        return Some(upper);
+    }
+    // the selection leaves the values below the upper median before it
+    let lower = v[..v.len() / 2].iter().copied().max_by(f64::total_cmp)?;
+    Some((lower + upper) / 2.0)
+}
+
 /// What log-normalization scales each unit's counts to before `ln(1 + x)`
 /// (counts per ten thousand); a unit with no counts stays empty.
 pub const LIBRARY_SCALE: f32 = 1e4;

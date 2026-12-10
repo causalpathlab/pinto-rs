@@ -4,7 +4,7 @@
 //! on the link communities too, whichever kind the effect was planted in,
 //! each read in its role: causal, reached or untouched.
 
-use super::simulate::{base, fixture_typed, opts, Fixture};
+use super::simulate::{base, fixture_typed, opts, poisson_receptor, Fixture};
 use super::{code, community_reads, type_reads};
 #[cfg(feature = "view")]
 use crate::lr_activity::ligand_effect::output::{read_group_numbers, write_sim_strata};
@@ -85,6 +85,7 @@ fn shared<'a>(
         communities,
         cell_types,
         effect_sign_mix: sign_mix,
+        export: None,
     }
 }
 
@@ -176,7 +177,13 @@ fn the_by_stratum_table_counts_each_types_runs() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("t").to_string_lossy().into_owned();
     let names = SimCellTypes::names(Some(&c));
-    let path = write_sim_strata(&out, (&rows, None), &names).unwrap();
+    let path = write_sim_strata(
+        &out,
+        (&rows, None),
+        &names,
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
     let rates = read_group_numbers(&path)
         .unwrap()
         .into_iter()
@@ -336,7 +343,13 @@ fn the_by_stratum_rows_are_regular_lra_rows() {
     let rows: Vec<SimRow> = (0..2).map(|seed| run(&f, &c, 0.1, 0.0, seed)).collect();
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("t").to_string_lossy().into_owned();
-    let path = write_sim_strata(&out, (&rows, None), &SimCellTypes::names(Some(&c))).unwrap();
+    let path = write_sim_strata(
+        &out,
+        (&rows, None),
+        &SimCellTypes::names(Some(&c)),
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
     super::marginal_run::assert_every_line_has_every_method(
         &path,
         &["link_community", "receiver_type", "section"],
@@ -354,7 +367,13 @@ fn the_by_stratum_rows_are_regular_lra_rows() {
         .join("r.lra.parquet")
         .to_string_lossy()
         .into_owned();
-    write_effects(&regular, &[rows[0].whole().row.clone()], "all").unwrap();
+    write_effects(
+        &regular,
+        &[rows[0].whole().row.clone()],
+        "all",
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
     let columns = |p: &str| -> Vec<String> {
         let file = std::fs::File::open(p).unwrap();
         let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file);
@@ -375,4 +394,41 @@ fn the_by_stratum_rows_are_regular_lra_rows() {
     // the table holds them in f32
     let bits = |v: &[f64]| v.iter().map(|&x| (x as f32).to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&numbers[0]), bits(&want));
+}
+
+/// A receptor effect planted in cell types, its sign each type's: a
+/// negative one thins the receptor in the causal type's exposed receivers
+/// (NICHES's contact score falls), a positive one lifts it (it rises), and
+/// with no response effect the types are still drawn, the receptor's.
+#[test]
+fn a_receptor_effect_in_cell_types_takes_each_type_s_sign() {
+    let mut f = fixture_typed(true);
+    poisson_receptor(&mut f, 4.0);
+    let c = types(&f, true);
+    let b = base(&f);
+    let run = |receptor_effect_pve: f64, sign_mix: f64| {
+        let producers = calibrate_producers(&f.tissue, b.ligand_counts);
+        let shared = shared(producers, (None, Some(&c)), sign_mix);
+        let scen = Scenario {
+            receptor_effect_pve,
+            ..scenario(0.0)
+        };
+        simulate(&f.tissue, &b, &shared, &scen, &opts(), 5).unwrap()
+    };
+    let niches = |r: SimRow| r.whole().row.field_methods.niches_contact_score.statistic;
+    let none = niches(run(0.0, 0.0));
+    let (up, down) = (niches(run(0.4, 0.0)), niches(run(0.4, 1.0)));
+    assert!(
+        up > none && down < none,
+        "lifted {up}, thinned {down}, none {none}"
+    );
+    // the types carry the receptor's sign, not lra's: their strata, truth 0
+    // (NaN where not estimable), are written with none
+    let row = run(0.4, 1.0);
+    let signs: Vec<(f64, f64)> = type_reads(&row).iter().map(|t| (t.sign, t.truth)).collect();
+    let none = |(sign, truth): (f64, f64)| sign == 0.0 && (truth == 0.0 || truth.is_nan());
+    assert!(
+        !signs.is_empty() && signs.iter().all(|&s| none(s)),
+        "{signs:?}"
+    );
 }

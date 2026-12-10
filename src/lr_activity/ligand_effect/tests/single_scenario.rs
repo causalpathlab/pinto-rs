@@ -186,6 +186,7 @@ impl Fixture {
                 plant_cell_types: None,
                 cell_type_stratum: None,
                 effect_sign_mix: 0.0,
+                simulate_export: None,
                 reference_data: None,
                 reference_data_labels: None,
                 region_jackknife: RegionJackknife::NoRefit,
@@ -193,6 +194,12 @@ impl Fixture {
                 curve_quantiles: Default::default(),
                 tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
                 null_permutations: 0,
+                // both forms, so every test reads the published methods
+                // and their response form alike
+                field_methods: crate::lr_activity::ligand_effect::FieldMethodOptions {
+                    read: crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+                    ..Default::default()
+                },
                 memory_budget: None,
             },
             data: &self.data,
@@ -234,14 +241,7 @@ fn the_smallest_grid_reproduces_bit_for_bit() {
         .collect();
     let run = |name: &str, threads: usize| {
         let out = dir.path().join(name).to_string_lossy().into_owned();
-        let grid = GridOpts {
-            reps: 1,
-            pairs: 1,
-            confounders: vec![],
-            marker: false,
-            heterogeneous: false,
-            ..GridOpts::default()
-        };
+        let grid = one_pair_grid();
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
@@ -265,6 +265,18 @@ fn the_smallest_grid_reproduces_bit_for_bit() {
         let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(a), bits(b), "{col}: one thread or two");
     }
+    // the check records what its field methods used, as a table does
+    let lra = crate::util::metadata::PintoMetadata::read(&m)
+        .unwrap()
+        .outputs
+        .lra;
+    let field = lra
+        .simulate_field_methods
+        .expect("the field methods' record");
+    assert_eq!(
+        field.version,
+        crate::lr_activity::ligand_effect::field_methods::FIELD_METHODS_VERSION
+    );
 }
 
 // * The single-scenario mode
@@ -449,7 +461,13 @@ fn scenario_keys_are_the_table_columns() {
     let names = serde_json::to_value(ScenarioKeys::default()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t.parquet").to_string_lossy().into_owned();
-    crate::lr_activity::ligand_effect::output::write_sim(&path, &[], None).unwrap();
+    crate::lr_activity::ligand_effect::output::write_sim(
+        &path,
+        &[],
+        None,
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
     let columns = legume_numeric::matrix::parquet::peek_parquet_field_names(&path).unwrap();
     for key in names.as_object().unwrap().keys() {
         assert!(columns.iter().any(|c| &**c == key), "{key}");
@@ -748,6 +766,37 @@ fn sidecar(out: &str) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(lra_simulate_sidecar_path(out)).unwrap()).unwrap()
 }
 
+/// `composition=off` as a call sets it: the table's `composition` column
+/// and the sidecar's scenario.
+#[test]
+fn composition_off_is_recorded_where_the_scenario_is() {
+    use crate::lr_activity::ligand_effect::simulate::Composition;
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let m = manifest(dir.path());
+    for (name, sets, want) in [
+        (
+            "off",
+            vec!["effect_pve=0.05", "composition=off"],
+            Composition::Off,
+        ),
+        ("kept", vec!["effect_pve=0.05"], Composition::Keep),
+    ] {
+        let out = single_call(&f, (dir.path(), &m), name, &sets, (2, 2), 2).unwrap();
+        let (column, _) =
+            read_table_columns(&lra_simulate_path(&out), &["composition"], &[]).unwrap();
+        assert!(!column[0].is_empty(), "{name}");
+        assert!(
+            column[0].iter().all(|c| &**c == want.label()),
+            "{name}: {:?}",
+            column[0]
+        );
+        let recorded = &sidecar(&out)["scenario"];
+        assert_eq!(recorded["composition"], want.label(), "{name}: {recorded}");
+    }
+    assert!(SingleScenario::new(&["composition=sometimes".into()], 1, 1).is_err());
+}
+
 /// Every pair of a call faces the one hidden field, drawn from `--seed` and
 /// `rep` alone: the same for calls of other pair counts and effects, another
 /// for another `rep`.
@@ -850,7 +899,14 @@ fn each_method_s_p_column_is_its_own() {
     ];
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t.parquet").to_string_lossy().into_owned();
-    super::super::output::write_sim_scored(&path, &rows, None, &[true, false]).unwrap();
+    super::super::output::write_sim_scored(
+        &path,
+        &rows,
+        None,
+        &[true, false],
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
     type Method = fn(&SimRow) -> Estimate;
     let methods: [(&str, Method); 4] = [
         ("effect_dr_p", |r| r.estimate()),
@@ -937,7 +993,14 @@ fn scores_are_written_as_doubles() {
     }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t.parquet").to_string_lossy().into_owned();
-    super::super::output::write_sim_scored(&path, &rows, None, &[true, false]).unwrap();
+    super::super::output::write_sim_scored(
+        &path,
+        &rows,
+        None,
+        &[true, false],
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
 
     let names: Vec<&str> = scores.iter().map(|s| s.0).collect();
     let (_, cols) = read_table_columns(&path, &[], &names).unwrap();
@@ -984,14 +1047,7 @@ fn simulate_shards_merged_give_the_whole_call() {
     let count = 2;
 
     // the grid: two scenarios of one pair, one per shard
-    let grid = || GridOpts {
-        reps: 1,
-        pairs: 1,
-        confounders: vec![],
-        marker: false,
-        heterogeneous: false,
-        ..GridOpts::default()
-    };
+    let grid = one_pair_grid;
     let cols: Vec<&str> = SCORED
         .iter()
         .copied()
@@ -1153,4 +1209,317 @@ fn random_pairs_change_with_rep_and_shards_agree() {
         "random pairs: shards merge to the whole call, byte for byte"
     );
     assert_eq!(drawn(&sidecar(&whole)), drawn(&sidecar(&at("merged"))));
+}
+
+// * --export
+
+/// A JSON file's value.
+fn json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The smallest grid: one pair, one rep, unconfounded, no marker.
+fn one_pair_grid() -> GridOpts {
+    GridOpts {
+        reps: 1,
+        pairs: 1,
+        confounders: vec![],
+        marker: false,
+        heterogeneous: false,
+        ..GridOpts::default()
+    }
+}
+
+/// A TSV's header and rows, split on tabs.
+fn tsv(path: &Path) -> (Vec<String>, Vec<Vec<String>>) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines = text
+        .lines()
+        .map(|l| l.split('\t').map(String::from).collect());
+    (lines.next().unwrap(), lines.collect())
+}
+
+/// `--export` writes all the field methods read: each method run on the
+/// exported files alone, as an outside driver runs the published tools on
+/// them, gives pinto's results bit for bit, on every stratum of every run
+/// (the whole tissue's CellPhoneDB over every type pair, a receiver type's
+/// over its own).
+#[test]
+fn the_export_holds_what_the_field_methods_read() {
+    use crate::lr_activity::ligand_effect::field_methods::{
+        cellphonedb, niches, response_column, spatialdm, Reading,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let m = manifest(dir.path());
+    let out = dir.path().join("sim").to_string_lossy().into_owned();
+    let export = dir.path().join("export");
+    let codes: Vec<u32> = (0..n_cells()).map(|c| group(c) as u32).collect();
+    let names: Vec<Box<str>> = (1..=3).map(|t| format!("CT{t}").into()).collect();
+    // coordinates off the f32 grid's round numbers, as real ones are
+    let coords: Vec<Option<(f32, f32)>> = (f.coords.iter())
+        .map(|c| c.map(|(x, y)| (x * 1.1 + 0.1, y * 0.7 + 0.3)))
+        .collect();
+    let mut inputs = f.inputs(&out, &m, 42);
+    inputs.coords = &coords;
+    inputs.cell_type = Some((&codes, &names));
+    inputs.settings.plant_cell_types = Some(1);
+    let export_dir = export.to_string_lossy().into_owned();
+    inputs.settings.simulate_export = Some(&export_dir);
+    let grid = one_pair_grid();
+    with_test_root(&f.reference, || run_grid(&inputs, grid, None)).unwrap();
+
+    let (head, cells) = tsv(&export.join("cells.tsv"));
+    let col = |name: &str| head.iter().position(|h| h == name).unwrap();
+    let num = |s: &str| -> f64 { s.parse().unwrap() };
+    let points: Vec<(f64, f64)> = (cells.iter())
+        .map(|r| (num(&r[col("x")]), num(&r[col("y")])))
+        .collect();
+    let section: Vec<u32> = (cells.iter())
+        .map(|r| u32::from(r[col("section")] != cells[0][col("section")]))
+        .collect();
+    let type_code: Vec<u32> = (cells.iter())
+        .map(|r| r[col("cell_type_code")].parse().unwrap())
+        .collect();
+    let k = type_code.iter().max().unwrap() + 1;
+    let settings: serde_json::Value = json(&export.join("settings.json"));
+    let l = settings["spatialdm"]["l"].as_f64().unwrap();
+    let single_cell = settings["spatialdm"]["single_cell"].as_bool().unwrap();
+    // the test runs read both forms
+    assert_eq!(
+        settings["field_methods_read"],
+        serde_json::json!(["response", "receptor"])
+    );
+
+    let same = |a: f64, b: f64| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
+    let (mut runs, mut typed, mut tested, mut fewer) = (0, 0, [0, 0], 0);
+    for entry in std::fs::read_dir(&export).unwrap() {
+        let run_dir = entry.unwrap().path();
+        if !run_dir.is_dir() {
+            continue;
+        }
+        runs += 1;
+        let run: serde_json::Value = json(&run_dir.join("run.json"));
+        let seed = run["cellphonedb_seed"].as_u64().unwrap();
+        let kernel = match run["spatialdm_kernel"].as_str().unwrap() {
+            "secreted" => spatialdm::Kernel::Secreted,
+            _ => spatialdm::Kernel::Contact,
+        };
+        let (eh, expr) = tsv(&run_dir.join("expression.tsv"));
+        let gene = |prefix: &str| -> Vec<Vec<f64>> {
+            (eh.iter().enumerate())
+                .filter(|(_, h)| h.starts_with(prefix))
+                .map(|(j, _)| expr.iter().map(|r| num(&r[j])).collect())
+                .collect()
+        };
+        let (lig, rec) = (gene("ligand_"), gene("receptor_"));
+        let response = gene("response").remove(0);
+        let lig: Vec<&[f64]> = lig.iter().map(Vec::as_slice).collect();
+        let rec: Vec<&[f64]> = rec.iter().map(Vec::as_slice).collect();
+        let (_, members) = tsv(&run_dir.join("members.tsv"));
+        let (sh, strata) = tsv(&run_dir.join("strata.tsv"));
+        let at = |r: &[String], name: &str| num(&r[sh.iter().position(|h| h == name).unwrap()]);
+        assert!(strata.len() > 1, "the whole tissue and each receiver type");
+        for s in &strata {
+            let name = &s[0];
+            // each form's cells and whether each is a receiver
+            let of = |form: &str| -> (Vec<usize>, Vec<bool>) {
+                (members.iter())
+                    .filter(|r| &r[0] == name && r[1] == form)
+                    .map(|r| (r[2].parse::<usize>().unwrap(), r[3] == "receiver"))
+                    .unzip()
+            };
+            let members_of = [of("receptor"), of("response")];
+            // the response form reads the receivers that can respond, among
+            // the stratum's
+            let receivers = |(cells, receiver): &(Vec<usize>, Vec<bool>)| -> Vec<usize> {
+                (cells.iter().zip(receiver))
+                    .filter(|c| *c.1)
+                    .map(|c| *c.0)
+                    .collect()
+            };
+            let (all, responding) = (receivers(&members_of[0]), receivers(&members_of[1]));
+            assert!(!responding.is_empty(), "{name}");
+            assert!(responding.iter().all(|i| all.contains(i)), "{name}");
+            fewer += usize::from(responding.len() < all.len());
+            let (cells, receiver) = &members_of[1];
+            // CellPhoneDB: the stratum's type pair, else every one
+            let pair = (!s[2].is_empty()).then(|| {
+                let sender = (!s[1].is_empty()).then(|| s[1].parse::<u32>().unwrap());
+                (sender, s[2].parse::<u32>().unwrap())
+            });
+            typed += usize::from(pair.is_some());
+            let wanted = |a: u32, b: u32| {
+                pair.is_none_or(|(sender, receiver)| b == receiver && sender.is_none_or(|s| a == s))
+            };
+            // the response form's reading: its least value on the cells and
+            // its receivers' median of the shifted response, as written and
+            // as computed here
+            let reading = Reading {
+                floor: at(s, "response_floor"),
+                detected_above: at(s, "response_detected_above"),
+            };
+            let floor = (cells.iter())
+                .map(|&i| response[i])
+                .fold(f64::INFINITY, f64::min);
+            let shifted: Vec<f64> = response.iter().map(|v| v - floor).collect();
+            let mut on: Vec<f64> = (cells.iter().zip(receiver))
+                .filter(|c| *c.1)
+                .map(|c| shifted[*c.0])
+                .collect();
+            on.sort_by(f64::total_cmp);
+            let median = match on.len() % 2 {
+                1 => on[on.len() / 2],
+                _ => (on[on.len() / 2 - 1] + on[on.len() / 2]) / 2.0,
+            };
+            assert!(
+                same(reading.floor, floor) && same(reading.detected_above, median),
+                "{name}"
+            );
+            // each form: its columns' names, what CellPhoneDB, SpatialDM
+            // and co-expression read and its detection threshold, and what
+            // NICHES reads
+            type Form<'v> = (fn(&str) -> String, Vec<&'v [f64]>, f64, Vec<&'v [f64]>);
+            let forms: [Form<'_>; 2] = [
+                (str::to_string, rec.clone(), 0.0, rec.clone()),
+                (
+                    response_column,
+                    vec![&shifted[..]],
+                    median,
+                    vec![&response[..]],
+                ),
+            ];
+            // in `members_of`'s order: the receptor's, then the response's
+            for (form, ((named, values, detected_above, nic), (cells, receiver))) in
+                forms.into_iter().zip(&members_of).enumerate()
+            {
+                let at = |name: &str| at(s, &named(name));
+                let found = cellphonedb::cluster_pairs(
+                    &type_code,
+                    k as usize,
+                    cells,
+                    (&lig, &values, detected_above),
+                    wanted,
+                    cellphonedb::PERMUTATIONS,
+                    seed,
+                )
+                .as_deref()
+                .and_then(cellphonedb::smallest_p);
+                let (mean, p, passed) = found.unwrap_or((f64::NAN, f64::NAN, 0));
+                tested[form] += usize::from(p.is_finite());
+                let m = named("cellphonedb");
+                assert!(same(mean, at("cellphonedb_score")), "{name}: {m} mean");
+                assert!(same(p, at("cellphonedb_p")), "{name}: {m} p");
+                assert_eq!(
+                    passed as f64,
+                    at("cellphonedb_type_pairs_tested"),
+                    "{name}: {m}"
+                );
+                // SpatialDM and NICHES over the stratum's cells, by section
+                let pts: Vec<(f64, f64)> = cells.iter().map(|&i| points[i]).collect();
+                let grp: Vec<u32> = cells.iter().map(|&i| section[i]).collect();
+                let w = spatialdm::Weights::new(
+                    &pts,
+                    &grp,
+                    spatialdm::WeightOpts::new(kernel, l, single_cell),
+                );
+                let moran = spatialdm::global_test(
+                    &w,
+                    &spatialdm::subunit_mean(&lig, cells),
+                    &spatialdm::subunit_mean(&values, cells),
+                );
+                let (i, _, p) = moran.unwrap_or((f64::NAN, f64::NAN, f64::NAN));
+                assert!(same(i, at("spatialdm_moran_i")), "{name}: {m} SpatialDM I");
+                assert!(same(p, at("spatialdm_p")), "{name}: {m} SpatialDM p");
+                let v = niches::neighborhood_to_cell(
+                    &niches::Neighbourhoods::new(&pts, &grp, niches::K),
+                    &niches::subunit_product(&lig, cells),
+                    &niches::subunit_product(&nic, cells),
+                );
+                let on: Vec<f64> = (v.iter().zip(receiver))
+                    .filter(|p| *p.1)
+                    .map(|p| *p.0)
+                    .collect();
+                let mean = on.iter().sum::<f64>() / on.len() as f64;
+                assert!(same(mean, at("niches_contact_score")), "{name}: {m} NICHES");
+            }
+        }
+    }
+    assert_eq!(runs, 2, "no effect and one planted");
+    assert!(
+        typed > 0,
+        "a receiver type's stratum reads its own type pair"
+    );
+    assert!(
+        tested.iter().all(|&t| t > 0),
+        "CellPhoneDB tests some stratum in each form: {tested:?}"
+    );
+    assert!(fewer > 0, "some stratum has receivers that cannot respond");
+    // the call recorded last; another call refused the folder, so no two
+    // calls' runs mix in it
+    let record: serde_json::Value = json(&export.join("export.json"));
+    assert_eq!(record["seed"], 42);
+    // another grid, another call (another run key)
+    let other = GridOpts {
+        heterogeneous: true,
+        ..one_pair_grid()
+    };
+    let e = with_test_root(&f.reference, || run_grid(&inputs, other, None)).unwrap_err();
+    assert!(format!("{e:#}").contains("another call's export"), "{e:#}");
+    // the same call again, over its finished export or one cut off before
+    // its record, writes it again
+    let runs_of = || {
+        let mut runs: Vec<_> = std::fs::read_dir(&export)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("run-"))
+            .collect();
+        runs.sort();
+        runs
+    };
+    let before = runs_of();
+    for cut_off in [false, true] {
+        if cut_off {
+            std::fs::remove_file(export.join("export.json")).unwrap();
+        }
+        with_test_root(&f.reference, || run_grid(&inputs, one_pair_grid(), None)).unwrap();
+        assert_eq!(
+            json(&export.join("export.json")),
+            record,
+            "cut off {cut_off}"
+        );
+        assert_eq!(runs_of(), before, "cut off {cut_off}");
+    }
+}
+
+/// A sharded call's shards write into one export folder and none records
+/// the call: the merge does, once every shard is in.
+#[test]
+fn a_sharded_export_is_recorded_by_the_merge() {
+    use crate::lr_activity::ligand_effect::pipeline::merge;
+    use crate::lr_activity::ligand_effect::shard::{sim_path, Shard};
+    let dir = tempfile::tempdir().unwrap();
+    let f = fixture(dir.path());
+    let m = manifest(dir.path());
+    let out = dir.path().join("sim").to_string_lossy().into_owned();
+    let export = dir.path().join("export");
+    let export_dir = export.to_string_lossy().into_owned();
+    let mut inputs = f.inputs(&out, &m, 42);
+    inputs.settings.simulate_export = Some(&export_dir);
+    let count = 2;
+    let files: Vec<String> = (0..count)
+        .map(|index| {
+            let s = Shard { index, count };
+            with_test_root(&f.reference, || run_grid(&inputs, one_pair_grid(), Some(s))).unwrap();
+            assert!(
+                !export.join("export.json").exists(),
+                "shard {index} records no call"
+            );
+            sim_path(&out, s)
+        })
+        .collect();
+    let merged = dir.path().join("merged").to_string_lossy().into_owned();
+    merge(&files, &merged).unwrap();
+    let record: serde_json::Value = json(&export.join("export.json"));
+    assert_eq!(record["seed"], 42);
 }

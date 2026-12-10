@@ -106,7 +106,9 @@ pub fn format_tsv<R: AsRef<[String]>>(header: &[&str], rows: &[R]) -> String {
     out
 }
 
-fn push_row<'a>(out: &mut String, fields: impl Iterator<Item = &'a str>) {
+/// One row of tab-separated text, a field holding a tab, quote or line
+/// break quoted (its quotes doubled).
+pub(crate) fn push_row<'a>(out: &mut String, fields: impl Iterator<Item = &'a str>) {
     for (i, f) in fields.enumerate() {
         if i > 0 {
             out.push('\t');

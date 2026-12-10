@@ -3,6 +3,7 @@
 //! `--only`, every method on every table line, and the run's record in the
 //! manifest.
 
+use super::super::field_methods::response_column;
 use super::super::output::thresholds_beside;
 use super::super::pipeline::merge;
 use super::super::pipeline::run;
@@ -208,6 +209,7 @@ pub(super) fn with_test_tissue_inputs<R>(
                 plant_cell_types: None,
                 cell_type_stratum: None,
                 effect_sign_mix: 0.0,
+                simulate_export: None,
                 reference_data: None,
                 reference_data_labels: None,
                 region_jackknife: RegionJackknife::NoRefit,
@@ -215,6 +217,12 @@ pub(super) fn with_test_tissue_inputs<R>(
                 abf_prior_scale: crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
                 curve_quantiles: Default::default(),
                 null_permutations,
+                // both forms, so every test reads the published methods
+                // and their response form alike
+                field_methods: crate::lr_activity::ligand_effect::FieldMethodOptions {
+                    read: crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+                    ..Default::default()
+                },
                 memory_budget: None,
             },
             data: &data,
@@ -250,15 +258,34 @@ const FIELD_METHOD_COLUMNS: [&str; 17] = [
     "cellphonedb_type_pairs_tested",
 ];
 
-/// Every line of the table at `path` carries every field method's columns,
-/// each p a probability or NaN (the CellPhoneDB test's NaN exactly where it
-/// tested no type pair); and in each stratum (a line's values of
-/// `stratum_columns`) every method is read on some line: a stratum whose
-/// methods were read on the wrong receivers or contacts would be NaN
-/// throughout.
+/// Every line of the table at `path` carries every field method's columns
+/// in both forms (the tests read both), each p a probability or NaN (the
+/// CellPhoneDB test's NaN exactly where it tested no type pair); and in
+/// each stratum (a line's values of `stratum_columns`) every method is
+/// read on some line: a stratum whose methods were read on the wrong
+/// receivers or contacts would be NaN throughout. The response form reads
+/// the receivers that can respond: a line with none has nothing read, and
+/// a stratum with none on any line is read on no line.
 pub(super) fn assert_every_line_has_every_method(path: &str, stratum_columns: &[&str]) {
+    assert_every_line_has_every_method_of(path, stratum_columns, str::to_string);
+    assert_every_line_has_every_method_of(path, stratum_columns, response_column);
+}
+
+/// [`assert_every_line_has_every_method`] for one form, its columns named
+/// by `named`.
+fn assert_every_line_has_every_method_of(
+    path: &str,
+    stratum_columns: &[&str],
+    named: fn(&str) -> String,
+) {
+    let response = named("cellphonedb_score") != "cellphonedb_score";
+    let (_, competent) = read_table_columns(path, &[], &["n_competent"]).unwrap();
+    // whether a line's receivers can be read in this form
+    let readable = |i: usize| !response || competent[0][i] > 0.0;
     let strings: Vec<&str> = stratum_columns.iter().copied().chain(["ligand"]).collect();
-    let (s, x) = read_table_columns(path, &strings, &FIELD_METHOD_COLUMNS).unwrap();
+    let names: Vec<String> = FIELD_METHOD_COLUMNS.iter().map(|c| named(c)).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (s, x) = read_table_columns(path, &strings, &names).unwrap();
     let column = |name: &str| {
         &x[FIELD_METHOD_COLUMNS
             .iter()
@@ -268,35 +295,126 @@ pub(super) fn assert_every_line_has_every_method(path: &str, stratum_columns: &[
     let lines = s[0].len();
     assert!(lines > 0, "{path}: no lines");
     let tested = column("cellphonedb_type_pairs_tested");
-    let methods = ["cellphonedb", "spatialdm", "niches", "coexpression"];
+    // each method, its statistic, and whether it has a test (NICHES none)
+    let methods = [
+        ("cellphonedb", "cellphonedb_score", true),
+        ("spatialdm", "spatialdm_moran_i", true),
+        ("niches", "niches_contact_score", false),
+        ("coexpression", "coexpression_log_odds", true),
+    ];
     let mut read_in: std::collections::BTreeMap<String, [bool; 4]> = Default::default();
     for i in 0..lines {
         let stratum: Vec<&str> = (0..stratum_columns.len()).map(|k| &*s[k][i]).collect();
+        if !readable(i) {
+            // nothing read: every column NaN, no type pair tested
+            for (k, name) in names.iter().enumerate() {
+                let x = x[k][i];
+                assert!(x.is_nan() || x == 0.0, "{path}: line {i} {name} {x}");
+            }
+            continue;
+        }
         let read = read_in.entry(stratum.join("/")).or_default();
-        for (m, method) in methods.iter().enumerate() {
+        for (m, &(method, statistic, tested)) in methods.iter().enumerate() {
             let p = column(&format!("{method}_p"))[i];
             assert!(
-                p.is_nan() || (0.0..=1.0).contains(&p),
+                p.is_nan() || (tested && (0.0..=1.0).contains(&p)),
                 "{path}: line {i} {method}_p {p}"
             );
-            read[m] |= p.is_finite();
+            read[m] |= if tested {
+                p.is_finite()
+            } else {
+                column(statistic)[i].is_finite()
+            };
         }
+        // a tested pair carries a p; a line whose pairs all fail the
+        // detection rule carries CellPhoneDB's p = 1 for an untested pair
         let p = column("cellphonedb_p")[i];
-        assert_eq!(
-            tested[i] > 0.0,
-            p.is_finite(),
+        assert!(
+            if tested[i] > 0.0 {
+                p.is_finite()
+            } else {
+                p.is_nan() || p == 1.0
+            },
             "{path}: line {i}: {} tested, p {p}",
             tested[i]
         );
     }
     for (stratum, read) in read_in {
-        for (m, method) in methods.iter().enumerate() {
+        for (m, (method, ..)) in methods.iter().enumerate() {
             assert!(
                 read[m],
-                "{path}: stratum {stratum}: {method} read on no line"
+                "{path}: stratum {stratum}: {} read on no line",
+                named(method)
             );
         }
     }
+}
+
+/// `--field-methods-read`: by default a run writes the response form's
+/// columns alone (`_resp` after each method's name), with `receptor` the
+/// published methods' alone under their own names, and its manifest
+/// records which it read.
+#[test]
+fn the_forms_read_decide_the_field_method_columns() {
+    use crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead;
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("run.pinto.json");
+    PintoMetadata {
+        command: "lra".into(),
+        ..Default::default()
+    }
+    .write(&manifest)
+    .unwrap();
+    let choices = TestRunChoices {
+        only: &[],
+        shard: None,
+        link_community: None,
+        null_permutations: 0,
+        tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
+    };
+    for read in [FieldMethodsRead::default(), FieldMethodsRead::RECEPTOR] {
+        let out = (dir.path().join(read.names().join("-")))
+            .to_string_lossy()
+            .into_owned();
+        with_test_tissue_inputs(dir.path(), &out, &manifest, &choices, |inp| {
+            let settings = Settings {
+                field_methods: crate::lr_activity::ligand_effect::FieldMethodOptions {
+                    read,
+                    ..inp.settings.field_methods
+                },
+                ..inp.settings.clone()
+            };
+            run(&RunInputs {
+                settings,
+                data: inp.data,
+                axis: inp.axis,
+                pairs: inp.pairs,
+                cell_section: inp.cell_section,
+                coords: inp.coords,
+                cell_type: inp.cell_type,
+                region: inp.region,
+                link_community_of_pair: inp.link_community_of_pair,
+            })
+        })
+        .unwrap();
+        let table = lra_path(&out);
+        let names = legume_numeric::matrix::parquet::peek_parquet_field_names(&table).unwrap();
+        let has = |c: &str| names.iter().any(|n| &**n == c);
+        for c in FIELD_METHOD_COLUMNS.iter().chain(&["coexpression_lfdr"]) {
+            assert_eq!(has(c), read.receptor, "{table}: {c}");
+            assert_eq!(has(&response_column(c)), read.response, "{table}: {c}");
+        }
+        let options = PintoMetadata::read(&manifest).unwrap().outputs.lra.options;
+        let recorded = options.and_then(|o| o.field_methods).map(|f| f.read);
+        assert_eq!(recorded, Some(read));
+    }
+    assert_eq!(FieldMethodsRead::default(), FieldMethodsRead::RESPONSE);
+    assert_eq!(
+        response_column("cellphonedb_score"),
+        "cellphonedb_resp_score"
+    );
+    assert_eq!(response_column("niches_p"), "niches_resp_p");
+    assert_eq!(response_column("effect_dr"), "effect_dr");
 }
 
 /// From data to tables: every method on every line, the run recorded in the

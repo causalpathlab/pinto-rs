@@ -693,6 +693,7 @@ fn contact_effect(args: &SrtLrActivityArgs, input: &LraInput, out: &str) -> anyh
             plant_cell_types: None,
             cell_type_stratum: None,
             effect_sign_mix: 0.0,
+            simulate_export: None,
             reference_data: None,
             reference_data_labels: None,
             region_jackknife: args.input.region_jackknife,
@@ -700,6 +701,7 @@ fn contact_effect(args: &SrtLrActivityArgs, input: &LraInput, out: &str) -> anyh
             curve_quantiles: args.input.curve_quantiles,
             tile_width: args.input.tile_width,
             null_permutations: args.null_permutations,
+            field_methods: args.input.field_method_options(),
             memory_budget,
         },
         data: &contacts.data,
@@ -823,6 +825,15 @@ pub fn fit_lra_simulate(args: &LraSimulateArgs) -> anyhow::Result<()> {
             clear_single_outputs(&out)?;
         }
     }
+    // A shard clears its own earlier shard file, at its final name, so a
+    // shard file is always of its latest attempt finished: else the merge
+    // would record as complete an `--export` this attempt is rewriting.
+    if let Some(s) = args.shard {
+        let at_final = crate::util::staging::final_str(&out);
+        crate::util::staging::remove_file_if_present(
+            crate::lr_activity::ligand_effect::shard::sim_path(&at_final, s),
+        )?;
+    }
     let contacts = load_contacts(&input)?;
     // planted through link communities, they must be read; planted in cell
     // types, each run is also read on them when the run has them, as
@@ -873,6 +884,7 @@ pub fn fit_lra_simulate(args: &LraSimulateArgs) -> anyhow::Result<()> {
             plant_cell_types: args.causal_cell_types.map(|m| m as usize),
             cell_type_stratum: None,
             effect_sign_mix: args.effect_sign_mix,
+            simulate_export: args.export.as_deref(),
             reference_data: args.reference_data.as_deref(),
             reference_data_labels: args.reference_data_labels.as_deref(),
             region_jackknife: args.input.region_jackknife,
@@ -880,6 +892,7 @@ pub fn fit_lra_simulate(args: &LraSimulateArgs) -> anyhow::Result<()> {
             curve_quantiles: args.input.curve_quantiles,
             tile_width: args.input.tile_width,
             null_permutations: 0,
+            field_methods: args.input.field_method_options(),
             memory_budget,
         },
         data: &contacts.data,

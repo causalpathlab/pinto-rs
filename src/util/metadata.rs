@@ -15,7 +15,7 @@ mod lra;
 mod manifest_writing;
 mod run_paths;
 pub use fit_manifests::*;
-pub use lra::{CellTypeStratumNames, LraFiles, LraOptions, LraSubset};
+pub use lra::{CellTypeStratumNames, FieldMethodsRecord, LraFiles, LraOptions, LraSubset};
 pub(crate) use manifest_writing::*;
 use manifest_writing::{locked, replace};
 pub use run_paths::*;

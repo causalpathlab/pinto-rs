@@ -1,6 +1,8 @@
 //! The commands from input to tables: `pinto lra` and `pinto lra simulate`.
 
+use super::estimate::field_method_seed;
 use super::estimate::{estimate_pair_shared, LinesFor, PairData};
+use super::field_methods::SubunitCounts;
 use super::fits::LigandShare;
 use super::genes::GeneStore;
 use super::ligand_propensities::ligand_shares;
@@ -68,6 +70,9 @@ impl Progress {
 pub(super) struct Prepared {
     pub(super) tissue: Tissue,
     pub(super) pairs: Vec<Pair>,
+    /// What the field methods used over every pair of the run, a shard's
+    /// too, for the manifest.
+    field_methods: crate::util::metadata::FieldMethodsRecord,
     /// Pairs the full analysis would estimate, of which `pairs` are kept.
     n_all: usize,
     /// Each kept pair's place among those `n_all`, and with `--shard` the
@@ -113,12 +118,12 @@ impl Prepared {
     /// `p` as the estimate reads it: on the ligand counts `lig` (its own,
     /// or a null draw's), its receptor counts `rec`, and its two program
     /// weightings ([`Prepared::program_weightings`]), the second read when
-    /// it keeps enough targets.
+    /// it keeps enough targets; a complex's subunits' counts `subunits`.
     pub(super) fn pair_data<'a>(
         &self,
         p: &'a Pair,
-        lig: &'a [f64],
-        rec: &'a [f64],
+        (lig, rec): (&'a [f64], &'a [f64]),
+        subunits: SubunitCounts<'a>,
         (plain, specific): (&'a Program<'_>, &'a Program<'_>),
     ) -> PairData<'a> {
         PairData {
@@ -126,6 +131,8 @@ impl Prepared {
             receptor: &p.receptor,
             ligand_counts: lig,
             receptor_counts: rec,
+            subunits,
+            shuffle_seed: field_method_seed(self.eopts.seed, &p.ligand, &p.receptor),
             targets: plain,
             reweighted: (specific.len() >= INTERNALS.min_targets).then_some(specific.as_slice()),
             n_removed: p.n_removed,
@@ -138,6 +145,17 @@ impl Prepared {
 
     pub(super) fn receptor_counts(&self, p: &Pair) -> Vec<f64> {
         self.complex_counts(&p.receptor_genes)
+    }
+
+    /// Each subunit's counts of a complex, `None` for a single gene.
+    pub(super) fn subunit_counts(&self, genes: &[usize]) -> Option<Vec<Vec<f64>>> {
+        let n = self.tissue.n();
+        (genes.len() > 1).then(|| {
+            genes
+                .iter()
+                .map(|g| self.store.dense(self.local[g], n))
+                .collect()
+        })
     }
 
     /// A complex is present to the extent its scarcest subunit is.
@@ -197,7 +215,7 @@ fn build_tissue(
         seed: inp.settings.seed,
         ..TissueOpts::default()
     };
-    Ok(Tissue::build(
+    let mut tissue = Tissue::build(
         &TissueInputs {
             coords: inp.coords,
             section: inp.cell_section,
@@ -211,7 +229,28 @@ fn build_tissue(
         },
         &topts,
     )?
-    .with_cell_type_names(inp.cell_type.map_or_else(Vec::new, |(_, n)| n.to_vec())))
+    .with_cell_type_names(inp.cell_type.map_or_else(Vec::new, |(_, n)| n.to_vec()));
+    tissue
+        .field_methods
+        .configure(&inp.settings.field_methods)?;
+    (tissue.field_methods).keep_geometry_within(super::memory::pair_memory_budget(
+        inp.settings.memory_budget,
+    ));
+    Ok(tissue)
+}
+
+/// The run's options as the manifest records them: the genes left out of
+/// the identity, so the viewer draws the receivers as they were without
+/// the files that decided them, and what the field methods used.
+pub(super) fn recorded_options(
+    a: &Settings<'_>,
+    prep: &Prepared,
+) -> crate::util::metadata::LraOptions {
+    crate::util::metadata::LraOptions {
+        identity_excluded: prep.identity_excluded.clone(),
+        field_methods: Some(prep.field_methods.clone()),
+        ..a.options()
+    }
 }
 
 /// The estimator's options: the fixed settings and the run's seed.
@@ -280,7 +319,12 @@ pub(super) fn prepare(inp: &RunInputs<'_>) -> anyhow::Result<Prepared> {
     let (identity, identity_bin) = identity_bins(inp.data, inp.axis, &excluded, inp.cell_section)?;
     let tissue = build_tissue(inp, &identity, &identity_bin, &log1p_depth)?;
     debug_assert_eq!(tissue.cell, receivers);
+    let field_methods = (tissue.field_methods).record(
+        &a.field_methods,
+        pairs.iter().map(|p| (&*p.ligand, &*p.receptor)),
+    );
     let mut prep = Prepared {
+        field_methods,
         tissue,
         pairs,
         n_all,
@@ -458,7 +502,19 @@ fn estimate_one(
 ) -> Vec<rows::EffectRow> {
     let rec = prep.receptor_counts(p);
     let (plain, specific) = prep.program_weightings(p);
-    let data = prep.pair_data(p, lig, &rec, (&plain, &specific));
+    // the field methods read a complex's subunits, on the lines that carry them
+    let parts = |genes: &[usize]| {
+        lines
+            .every_method()
+            .then(|| prep.subunit_counts(genes))
+            .flatten()
+    };
+    let (lig_parts, rec_parts) = (parts(&p.ligand_genes), parts(&p.receptor_genes));
+    let subunits = SubunitCounts {
+        ligand: lig_parts.as_deref(),
+        receptor: rec_parts.as_deref(),
+    };
+    let data = prep.pair_data(p, (lig, &rec), subunits, (&plain, &specific));
     estimate_pair_shared(&prep.tissue, &data, &prep.eopts, share, lines).unwrap_or_else(|e| {
         warn!(target: LOG_TARGET, "{}-{}: {e}", p.ligand, p.receptor);
         Vec::new()
@@ -503,12 +559,7 @@ fn table_record(a: &Settings<'_>, prep: &Prepared) -> TableRecord {
         manifest: std::path::absolute(a.manifest).unwrap_or_else(|_| a.manifest.to_path_buf()),
         from_run: a.from_run,
         abf_prior_scale: a.abf_prior_scale,
-        // The genes left out of the identity, so the viewer draws the
-        // receivers as they were without the files that decided them.
-        options: crate::util::metadata::LraOptions {
-            identity_excluded: prep.identity_excluded.clone(),
-            ..a.options()
-        },
+        options: recorded_options(a, prep),
         reference_record: prep.reference_record.clone(),
         n_all: prep.n_all,
         tissue: prep.tissue_key.clone(),
@@ -586,7 +637,9 @@ fn write_tables(
         Some(s) => format!("co-expression lfdr fitted within {}", s.label()),
         None => super::link_community_scope::q_scope(only, n_pairs, record.n_all, link_community),
     };
-    output::write_effects(&path, rows, &q_scope)?;
+    let read =
+        crate::util::metadata::FieldMethodsRecord::read_of(record.options.field_methods.as_ref());
+    output::write_effects(&path, rows, &q_scope, read)?;
     output::write_thresholds(&thresholds_path, rows)?;
     // an older run's tables beside the table no longer match it
     for retired in output::retired_beside(&path) {
@@ -774,7 +827,11 @@ pub fn merge(shards: &[String], out: &str) -> anyhow::Result<()> {
 }
 
 /// Who is competent for this receptor, by the estimator's own rule.
-fn competent_receivers(tissue: &Tissue, receptor_counts: &[f64], eopts: &EffectOpts) -> Vec<bool> {
+pub(super) fn competent_receivers(
+    tissue: &Tissue,
+    receptor_counts: &[f64],
+    eopts: &EffectOpts,
+) -> Vec<bool> {
     let detected: Vec<bool> = receptor_counts.iter().map(|&r| r > 0.0).collect();
     contacts::competence(&tissue.identity_bin, &detected, eopts.competence())
 }
@@ -907,6 +964,26 @@ struct Benchmark<'a> {
     /// `--causal-cell-types` ([`sim_cell_types`]) and `--effect-sign-mix`.
     cell_types: Option<&'a simulate::SimCellTypes>,
     effect_sign_mix: f64,
+    /// `--export` ([`sim_export`]).
+    export: Option<&'a simulate::Export>,
+}
+
+/// `--export`'s writer, the tissue's cells and the field methods' settings
+/// written, for the call of run key `run_key` (its shards sharing the
+/// folder), recording the call by its output prefix and seed; `None`
+/// without it.
+pub(super) fn sim_export(
+    inp: &RunInputs<'_>,
+    prep: &Prepared,
+    run_key: &str,
+) -> anyhow::Result<Option<simulate::Export>> {
+    let a = &inp.settings;
+    let Some(dir) = a.simulate_export else {
+        return Ok(None);
+    };
+    let call = simulate::export::call_record(a.out, a.seed);
+    let names = inp.data.column_names()?;
+    simulate::Export::create(dir, &prep.tissue, &names, (run_key, call)).map(Some)
 }
 
 /// `--reference-data` fitted over the program genes of the pairs `order`, each
@@ -967,6 +1044,8 @@ fn fit_reference_program_genes(
 struct PairSim {
     ligand: Vec<f64>,
     receptor: Vec<f64>,
+    /// A complex receptor's subunits' counts, `None` for a single gene.
+    receptor_subunits: Option<Vec<Vec<f64>>>,
     competent: Vec<bool>,
     weights: Vec<f64>,
     bin_means: Vec<f64>,
@@ -994,6 +1073,7 @@ impl PairSim {
         Self {
             ligand,
             receptor,
+            receptor_subunits: prep.subunit_counts(&p.receptor_genes),
             competent,
             weights,
             bin_means: simulate::target_bin_means(tissue, &genes),
@@ -1015,6 +1095,7 @@ impl PairSim {
             target_bin_means: &self.bin_means,
             competent: &self.competent,
             receptor_counts: &self.receptor,
+            receptor_subunits: self.receptor_subunits.as_deref(),
             confounder_gene,
             reference_position_of_target: self.reference_position_of_target.as_deref(),
         }
@@ -1039,6 +1120,7 @@ impl Benchmark<'_> {
             communities: self.communities,
             cell_types: self.cell_types,
             effect_sign_mix: self.effect_sign_mix,
+            export: self.export,
         };
         // Scenarios are independent: run as many at once as the memory
         // budget allows (each holds about a pair's worth of vectors).
@@ -1279,6 +1361,7 @@ pub(super) fn run_grid(
             .transpose()?,
         cell_types: simulate::SimCellTypes::names(cell_types.as_ref()),
         planted_groups: planted_groups(a),
+        field_methods: Some(prep.field_methods.clone()),
     };
     let mine: Vec<usize> = match shard {
         Some(s) => {
@@ -1290,6 +1373,16 @@ pub(super) fn run_grid(
         }
         None => (0..n_runs).collect(),
     };
+    // every run of the call, for the run key: its shards' and its export's;
+    // the options decide every run's row, as the seed, grid and pairs do
+    let names: Vec<String> = order
+        .iter()
+        .map(|&k| format!("{}:{}", prep.pairs[k].ligand, prep.pairs[k].receptor))
+        .collect();
+    let options = serde_json::to_string(&a.options())?;
+    let described = format!("{} {options} {grid:?} {names:?}", a.seed);
+    let run_key = shard::sim_run_key(&prep.tissue_key, &finish, &described);
+    let export = sim_export(inp, &prep, &run_key)?;
     let pb = Progress::new(mine.len(), "benchmark runs");
     let benchmark = Benchmark {
         prep: &prep,
@@ -1303,6 +1396,7 @@ pub(super) fn run_grid(
         communities: communities.as_ref(),
         cell_types: cell_types.as_ref(),
         effect_sign_mix: a.effect_sign_mix,
+        export: export.as_ref(),
     };
     let mut runs: Vec<shard::SimRun> = Vec::new();
     for (o, &k) in order.iter().enumerate() {
@@ -1325,17 +1419,11 @@ pub(super) fn run_grid(
         }
     }
     pb.finish();
+    let export = export.map(simulate::Export::finish).transpose()?;
     if let Some(s) = shard {
-        let names: Vec<String> = order
-            .iter()
-            .map(|&k| format!("{}:{}", prep.pairs[k].ligand, prep.pairs[k].receptor))
-            .collect();
-        // the options decide every run's row, as the seed, grid and pairs do
-        let options = serde_json::to_string(&a.options())?;
-        let described = format!("{} {options} {grid:?} {names:?}", a.seed);
-        return write_sim_shard(a.out, s, &prep, finish, n_runs, runs, &described);
+        return write_sim_shard(a.out, s, run_key, finish, export, n_runs, runs);
     }
-    finish_sim(a.out, &finish, runs)
+    finish_sim(a.out, &finish, runs, export.as_ref())
 }
 
 /// The runs `shard` is dealt of a simulate call, `pair_of_run` each run's
@@ -1375,25 +1463,25 @@ fn run_done(p: &Pair, what: &str, seconds: f64) {
     );
 }
 
-/// `--shard` of a simulate call: its `runs` of the call's `n_runs` and how
-/// the call finishes, to [`shard::sim_path`]; no table. `described` names
-/// every run of the call, for the run key.
+/// `--shard` of a simulate call of run key `run_key`: its `runs` of the
+/// call's `n_runs`, how the call finishes and `--export`'s record, to
+/// [`shard::sim_path`]; no table.
 fn write_sim_shard(
     out: &str,
     s: shard::Shard,
-    prep: &Prepared,
+    run_key: String,
     finish: shard::SimFinish,
+    export: Option<simulate::ExportRecord>,
     n_runs: usize,
     runs: Vec<shard::SimRun>,
-    described: &str,
 ) -> anyhow::Result<()> {
-    let run_key = shard::sim_run_key(&prep.tissue_key, &finish, described);
     let n = runs.len();
     let file = shard::Contents::Simulate(Box::new(shard::SimShardFile {
         header: shard::Header::new(s, run_key),
         n_runs,
         finish,
         runs,
+        export,
     }));
     let path = shard::sim_path(out, s);
     shard::write(&path, &file)?;
@@ -1409,7 +1497,12 @@ fn write_sim_shard(
 /// without `--shard` finishes.
 fn merge_sim(files: Vec<shard::Contents>, out: &str) -> anyhow::Result<()> {
     let count = files.len();
-    let (run_key, mut finish, runs) = shard::merge_sim(files)?;
+    let shard::SimMerged {
+        run_key,
+        mut finish,
+        runs,
+        export,
+    } = shard::merge_sim(files)?;
     if let shard::SimFinish::Grid {
         manifest,
         from_run: false,
@@ -1419,7 +1512,7 @@ fn merge_sim(files: Vec<shard::Contents>, out: &str) -> anyhow::Result<()> {
         *manifest = own_manifest(manifest, out)?;
     }
     info!(target: LOG_TARGET, "Merging {count} shards: {} runs", runs.len());
-    finish_sim(out, &finish, runs)?;
+    finish_sim(out, &finish, runs, export.as_ref())?;
     let text = serde_json::to_string_pretty(&serde_json::json!({
         "run_key": run_key,
         "shards": count,
@@ -1430,11 +1523,12 @@ fn merge_sim(files: Vec<shard::Contents>, out: &str) -> anyhow::Result<()> {
 
 /// A simulate call's end once every run is in (`runs`, in order): the
 /// grid's table, reference-data sidecar and record, or `--one`'s scored
-/// table and sidecar ([`single::finish_one`]).
+/// table and sidecar ([`single::finish_one`]); then `--export`'s record.
 fn finish_sim(
     out: &str,
     finish: &shard::SimFinish,
     runs: Vec<shard::SimRun>,
+    export: Option<&simulate::ExportRecord>,
 ) -> anyhow::Result<()> {
     match finish {
         shard::SimFinish::One {
@@ -1449,13 +1543,15 @@ fn finish_sim(
             plant_region,
             reference_provenance,
             cell_types,
+            field_methods,
             ..
         } => {
             let rows: Vec<simulate::SimRow> = runs.into_iter().filter_map(|r| r.row).collect();
             let plant_region = plant_region.as_deref();
             let path = output::lra_simulate_path(out);
-            output::write_sim(&path, &rows, plant_region)?;
-            output::write_sim_strata(out, (&rows, None), cell_types)?;
+            let read = crate::util::metadata::FieldMethodsRecord::read_of(field_methods.as_ref());
+            output::write_sim(&path, &rows, plant_region, read)?;
+            output::write_sim_strata(out, (&rows, None), cell_types, read)?;
             // the reference data the program genes were drawn with, beside
             // the table
             // (an earlier run's is removed when this one used none)
@@ -1466,8 +1562,10 @@ fn finish_sim(
                 None => {}
             }
             let table = crate::lr_activity::recorded(Path::new(&path));
+            let field_methods = field_methods.clone();
             record(manifest, (*abf_prior_scale, *tile_width), |o| {
-                o.simulate = Some(table)
+                o.simulate = Some(table);
+                o.simulate_field_methods = field_methods;
             })?;
             crate::util::staging::say(output::sim_summary(&rows, plant_region));
             crate::util::staging::say(format!(
@@ -1477,5 +1575,7 @@ fn finish_sim(
             ));
             Ok(())
         }
-    }
+    }?;
+    export.map(simulate::ExportRecord::write).transpose()?;
+    Ok(())
 }

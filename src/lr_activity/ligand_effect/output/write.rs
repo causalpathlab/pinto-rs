@@ -1,7 +1,7 @@
 //! Writing the `lra` and `lra-simulate` tables.
 
 use super::columns::Columns;
-use crate::lr_activity::ligand_effect::field_methods::{FieldMethodResults, MethodResult};
+use crate::lr_activity::ligand_effect::field_methods::{FieldMethodsRead, METHOD_COLUMNS};
 use crate::lr_activity::ligand_effect::null_draws::NullRow;
 use crate::lr_activity::ligand_effect::rows::{CurvePoint, EffectRow};
 use crate::lr_activity::ligand_effect::simulate::{GroupKind, SimRow, StratumRead};
@@ -69,9 +69,14 @@ pub fn refuse_q_value_columns<'a>(mut names: impl Iterator<Item = &'a str>) -> a
 /// `warnings` names, by column, each estimator of the competent effect
 /// without an estimate and why, and each estimator the tile jackknife left
 /// without an SE ([`crate::lr_activity::ligand_effect::report::report`]).
-pub fn write_effects(path: &str, rows: &[EffectRow], q_scope: &str) -> anyhow::Result<()> {
+pub fn write_effects(
+    path: &str,
+    rows: &[EffectRow],
+    q_scope: &str,
+    read: FieldMethodsRead,
+) -> anyhow::Result<()> {
     let mut c = Columns::new(rows);
-    effect_columns(&mut c);
+    effect_columns(&mut c, read);
     c.s("q_scope", |_| q_scope);
     c.write(path)
 }
@@ -88,8 +93,9 @@ impl CarriesEffect for EffectRow {
 }
 
 /// The columns of an effect row, as [`write_effects`] writes them; with
-/// every field method's after them ([`field_method_columns`]).
-pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>) {
+/// every field method's after them in each form `read`
+/// ([`field_method_columns`]).
+pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>, read: FieldMethodsRead) {
     c.s("section", |x| &x.effect().section)
         .s("stratum_kind", |x| &x.effect().stratum_kind)
         .s("ligand", |x| &x.effect().ligand)
@@ -104,9 +110,13 @@ pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>) {
         .method("effect_unadj", |x| x.effect().effects.unadj)
         .method("effect_ipw", |x| x.effect().effects.ipw)
         .method("effect_outcome", |x| x.effect().effects.outcome)
-        .method("effect_dr", |x| x.effect().effects.competent)
-        .f("coexpression_lfdr", |x| x.effect().coexpression_lfdr)
-        .est("effect_dr_section", |x| x.effect().effects.steps[0])
+        .method("effect_dr", |x| x.effect().effects.competent);
+    for form in read.forms() {
+        c.f(&form.column("coexpression_lfdr"), move |x| {
+            x.effect().coexpression_lfdr_in(form)
+        });
+    }
+    c.est("effect_dr_section", |x| x.effect().effects.steps[0])
         .est("effect_dr_spatial", |x| x.effect().effects.steps[1])
         .est("effect_dr_identity", |x| x.effect().effects.steps[2])
         .est("effect_dr_nospill", |x| x.effect().effects.nospill)
@@ -135,59 +145,63 @@ pub(super) fn effect_columns<'r, T: CarriesEffect>(c: &mut Columns<'r, T>) {
         .f("effect_outcome_hi", |x| {
             x.effect().effects.outcome.interval().1
         });
-    field_method_columns(c, |x| &x.effect().field_methods);
+    field_method_columns(c, read, |x| x.effect());
 }
 
 /// Every field method's columns, read off each line's results by `of`
 /// ([`crate::lr_activity::ligand_effect::field_methods`]): each method's
 /// statistic, standard error, its degrees of freedom and its one-sided p,
-/// in f64 so a small p keeps its digits for a `-log10 p`; and the
-/// cell-type test's type pairs tested. Every method has the same four
-/// columns, so one long-form melt reads them all; a method tested on its
-/// permutation null's moments has no sampling SE, so its `_se` and `_df`
-/// are NaN by definition, on every line, not a failure to compute them.
-/// - `cellphonedb_score`, `cellphonedb_p` (`cellphonedb_se`,
-///   `cellphonedb_df` NaN by definition): the cell-type test. The score is
-///   CellChat's law-of-mass-action product, mean ligand in the sender type
-///   × mean receptor in the receiver type, not CellPhoneDB's mean of the
-///   two means, tested under CellPhoneDB's cell-type label permutation
-///   among the stratum's cells, over the type pairs that pass CellPhoneDB's
-///   10% detection threshold; the line's score and p are those of its most
-///   significant tested type pair, the p (a normal tail on the null's
-///   moments) Bonferroni-corrected over the `cellphonedb_type_pairs_tested`
-///   pairs;
-/// - `spatialdm_moran_i`, `spatialdm_p` (`spatialdm_se`, `spatialdm_df` NaN
-///   by definition): SpatialDM's bivariate Moran's I, its z on the moments
-///   of the ligand permuted within sections;
-/// - `niches_contact_score`, `niches_p` (`niches_se`, `niches_df` NaN by
-///   definition): the NICHES/COMMOT contact co-expression score, the same
-///   null and test;
+/// in f64 so a small p keeps its digits for a `-log10 p`; and the cluster
+/// pairs CellPhoneDB tested. Every method has the same four columns, so
+/// one long-form melt reads them all; a method without a sampling SE has
+/// its `_se` and `_df` NaN by definition, on every line, not a failure to
+/// compute them. Each reads the line's stratum's cells (its receivers and
+/// their senders) as its whole input: in the published form the ligand and
+/// receptor alone, never the response; in the response form (the `_resp`
+/// columns) the ligand and the response in the receptor's place.
+/// - `cellphonedb_score`, `cellphonedb_p`: CellPhoneDB's mean
+///   `(m_L(A) + m_R(B)) / 2` and its permutation p (1000 shuffles of the
+///   cell-type labels; no +1, so it can be 0), detection over 10% in each
+///   cluster, as CellPhoneDB 5 computes them. On a sender type → receiver
+///   type line, its own pair: CellPhoneDB's result. On any other line,
+///   pinto's reduction: the pair of smallest p among those it holds (the
+///   larger mean among equal p), uncorrected, so not a calibrated p for
+///   the line; `cellphonedb_type_pairs_tested` counts the pairs that
+///   passed the detection rule (p = 1 where none did). NaN without cell
+///   types;
+/// - `spatialdm_moran_i`, `spatialdm_p`: SpatialDM's global bivariate
+///   Moran's I and its z-score p (SpatialDM 0.3.1, `method='z-score'`),
+///   its kernel and length scale as the manifest records them
+///   (`field_methods`);
+/// - `niches_contact_score` (`niches_p` NaN by definition): NICHES's
+///   neighbourhood-to-cell value (receptor times the mean ligand over
+///   the receiver's 4 mutual nearest neighbours and itself), averaged
+///   over the line's receivers, the average pinto's; NICHES has no test;
 /// - `coexpression_log_odds`, `coexpression_se`, `coexpression_df`,
-///   `coexpression_p`: the co-expression Jeffreys log odds, its SE
-///   tile-clustered, its p on t; the one field method with a sampling SE.
+///   `coexpression_p`: pinto's own, the Jeffreys log odds of ligand
+///   detected in the sender and receptor in the receiver over the
+///   contacts, its SE tile-clustered, its p on t; the one field method
+///   with a sampling SE.
+///
+/// Each in the forms `read`: reading the receptor, the published methods,
+/// under these names; reading the response, the adapted methods, under the
+/// same names with `_resp` after the method's ([`FieldMethodsForm::column`](crate::lr_activity::ligand_effect::field_methods::FieldMethodsForm::column):
+/// `cellphonedb_resp_score`, `cellphonedb_resp_se`, ...).
 pub(super) fn field_method_columns<'r, T>(
     c: &mut Columns<'r, T>,
-    of: fn(&T) -> &FieldMethodResults,
+    read: FieldMethodsRead,
+    of: fn(&T) -> &EffectRow,
 ) {
-    type Pick = fn(&FieldMethodResults) -> MethodResult;
-    let methods: [(&str, &str, Pick); 4] = [
-        ("cellphonedb", "cellphonedb_score", |f| {
-            f.cellphonedb_celltype_test
-        }),
-        ("spatialdm", "spatialdm_moran_i", |f| {
-            f.spatialdm_bivariate_moran
-        }),
-        ("niches", "niches_contact_score", |f| f.niches_contact_score),
-        ("coexpression", "coexpression_log_odds", |f| {
-            f.coexpression_log_odds
-        }),
-    ];
-    for (method, statistic, pick) in methods {
-        c.method_result((method, statistic), move |x| pick(of(x)));
+    for form in read.forms() {
+        for (method, statistic, pick) in METHOD_COLUMNS {
+            c.method_result((&form.method(method), &form.column(statistic)), move |x| {
+                pick(of(x).field_methods_in(form))
+            });
+        }
+        c.i(&form.column("cellphonedb_type_pairs_tested"), move |x| {
+            of(x).field_methods_in(form).cellphonedb_type_pairs_tested
+        });
     }
-    c.i("cellphonedb_type_pairs_tested", move |x| {
-        of(x).cellphonedb_type_pairs_tested
-    });
 }
 
 /// `{table}.null.parquet` ([`super::null_beside`]): one row per pair,
@@ -267,6 +281,14 @@ pub(super) mod sim_cols {
     pub const SCALE: &str = "confound_scale";
     pub const CONFOUNDER: &str = "confounder";
     pub const SHAPE: &str = "confound_shape";
+    /// `keep` or `off` ([`crate::lr_activity::ligand_effect::simulate::Composition`]);
+    /// a table without it was made before the key, every run `keep`.
+    pub const COMPOSITION: &str = "composition";
+    /// The receptor effect's PVE and whose receptor competence was read
+    /// from (`pre` or `reread`); a table without them was made before the
+    /// keys, every run 0 and `pre`.
+    pub const RECEPTOR_EFFECT_PVE: &str = "receptor_effect_pve";
+    pub const COMPETENCE: &str = "competence";
     pub const HETEROGENEOUS: &str = "heterogeneous";
     pub const MARKER: &str = "marker";
     pub const REP: &str = "rep";
@@ -307,8 +329,13 @@ pub(super) mod sim_cols {
 /// `jackknife_ratio`, `jackknife_vs_rest_ratio`. Every other method on the
 /// planted region (the field methods among them) is on that line alone.
 /// `planted` names the region every run's effect was planted in, if one.
-pub fn write_sim(path: &str, rows: &[SimRow], planted: Option<&str>) -> anyhow::Result<()> {
-    sim_columns(rows, planted).write(path)
+pub fn write_sim(
+    path: &str,
+    rows: &[SimRow],
+    planted: Option<&str>,
+    read: FieldMethodsRead,
+) -> anyhow::Result<()> {
+    sim_columns(rows, planted, read).write(path)
 }
 
 /// A single-scenario call's table: [`write_sim`]'s columns, then `planted`
@@ -323,10 +350,11 @@ pub fn write_sim_scored(
     rows: &[SimRow],
     region: Option<&str>,
     planted: &[bool],
+    read: FieldMethodsRead,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(planted.len() == rows.len(), "a label per row");
     let label: Vec<usize> = planted.iter().map(|&p| usize::from(p)).collect();
-    let mut c = sim_columns(rows, region);
+    let mut c = sim_columns(rows, region, read);
     c.v("planted", label);
     c.write(path)
 }
@@ -395,6 +423,7 @@ pub fn write_sim_strata(
     out: &str,
     (rows, planted): (&[SimRow], Option<&[bool]>),
     names: &[(i64, String)],
+    read: FieldMethodsRead,
 ) -> anyhow::Result<String> {
     use crate::lr_activity::ligand_effect::{report::report, INTERNALS};
     let name = |code: i64| {
@@ -469,13 +498,17 @@ pub fn write_sim_strata(
         .f("sign", |x| x.read.sign)
         .f("truth", |x| x.read.truth)
         .f("truth_exposed", |x| x.read.truth_exposed);
-    effect_columns(&mut c);
+    effect_columns(&mut c, read);
     c.write(&path)?;
     Ok(path)
 }
 
 /// The columns of [`write_sim`].
-fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, SimRow> {
+fn sim_columns<'r>(
+    rows: &'r [SimRow],
+    planted: Option<&'r str>,
+    read: FieldMethodsRead,
+) -> Columns<'r, SimRow> {
     use sim_cols::*;
     let mut c = Columns::new(rows);
     c.s("ligand", |r| &r.ligand)
@@ -486,6 +519,9 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
         .f(SCALE, |r| r.scenario.scale)
         .s(CONFOUNDER, |r| r.scenario.confounder.label())
         .s(SHAPE, |r| r.scenario.shape.label())
+        .s(COMPOSITION, |r| r.scenario.composition.label())
+        .f(RECEPTOR_EFFECT_PVE, |r| r.scenario.receptor_effect_pve)
+        .s(COMPETENCE, |r| r.scenario.competence.label())
         .i(HETEROGENEOUS, |r| r.scenario.heterogeneous as usize)
         .i(MARKER, |r| r.scenario.marker as usize)
         .i(REP, |r| r.scenario.rep)
@@ -507,7 +543,7 @@ fn sim_columns<'r>(rows: &'r [SimRow], planted: Option<&'r str>) -> Columns<'r, 
         .f("misclassified", |r| r.misclassified)
         .f("seconds", |r| r.seconds);
     // the whole tissue's field methods, as its line of the by-stratum table
-    field_method_columns(&mut c, |r| &r.whole().row.field_methods);
+    field_method_columns(&mut c, read, |r| &r.whole().row);
     // the planted region's line of the by-stratum table, NaN without one
     let g = |f: fn(&StratumRead) -> f64| move |r: &SimRow| r.planted_region().map_or(f64::NAN, f);
     c.f(REGION, |r| r.scenario.region.map_or(f64::NAN, f64::from))

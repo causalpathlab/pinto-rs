@@ -31,6 +31,13 @@ pub enum EstimateColumn {
     SpatialdmMoranI,
     NichesContactScore,
     CoexpressionLogOdds,
+    /// The field methods' response form (`--field-methods-read
+    /// response`): each published statistic on the receivers' response
+    /// program in the receptor's place, an adapted method.
+    CellphonedbRespScore,
+    SpatialdmRespMoranI,
+    NichesRespContactScore,
+    CoexpressionRespLogOdds,
 }
 
 /// What the plot needs to know of an estimate.
@@ -109,29 +116,57 @@ impl EstimateColumn {
             CellphonedbScore => (
                 "cellphonedb_score",
                 "cellphonedb_p",
-                "cell-type test score",
-                "cell-type test",
+                "CellPhoneDB mean (type pair of smallest p)",
+                "CellPhoneDB",
                 false,
             ),
             SpatialdmMoranI => (
                 "spatialdm_moran_i",
                 "spatialdm_p",
-                "bivariate Moran's I",
-                "Moran's I",
+                "SpatialDM global Moran's I",
+                "SpatialDM",
                 false,
             ),
             NichesContactScore => (
                 "niches_contact_score",
                 "niches_p",
-                "contact co-expression score",
-                "contact score",
+                "NICHES neighbourhood-to-cell, receiver mean",
+                "NICHES",
                 false,
             ),
             CoexpressionLogOdds => (
                 "coexpression_log_odds",
                 "coexpression_p",
-                "co-expression log odds",
+                "co-expression log odds (pinto's)",
                 "co-expression",
+                false,
+            ),
+            CellphonedbRespScore => (
+                "cellphonedb_resp_score",
+                "cellphonedb_resp_p",
+                "CellPhoneDB-style score on the target program (adapted)",
+                "CellPhoneDB on program",
+                false,
+            ),
+            SpatialdmRespMoranI => (
+                "spatialdm_resp_moran_i",
+                "spatialdm_resp_p",
+                "SpatialDM-style Moran's I on the target program (adapted)",
+                "SpatialDM on program",
+                false,
+            ),
+            NichesRespContactScore => (
+                "niches_resp_contact_score",
+                "niches_resp_p",
+                "NICHES-style score on the target program (adapted)",
+                "NICHES on program",
+                false,
+            ),
+            CoexpressionRespLogOdds => (
+                "coexpression_resp_log_odds",
+                "coexpression_resp_p",
+                "co-expression log odds on the target program (adapted)",
+                "co-expression on program",
                 false,
             ),
         };
@@ -152,6 +187,32 @@ impl EstimateColumn {
     /// Its p's column.
     pub fn p_column(self) -> &'static str {
         self.about().p
+    }
+
+    /// The same field method in its other form (the published one reading
+    /// the receptor, the adapted one reading the response); `None` for
+    /// lra's estimators.
+    pub fn other_form(self) -> Option<Self> {
+        use EstimateColumn::*;
+        let pairs = [
+            (CellphonedbScore, CellphonedbRespScore),
+            (SpatialdmMoranI, SpatialdmRespMoranI),
+            (NichesContactScore, NichesRespContactScore),
+            (CoexpressionLogOdds, CoexpressionRespLogOdds),
+        ];
+        pairs.into_iter().find_map(|(a, b)| match self {
+            s if s == a => Some(b),
+            s if s == b => Some(a),
+            _ => None,
+        })
+    }
+
+    /// Whether it has a test: NICHES gives none, its p NaN on every row.
+    pub fn has_test(self) -> bool {
+        !matches!(
+            self,
+            Self::NichesContactScore | Self::NichesRespContactScore
+        )
     }
 
     /// Its name in words, for its axis.
@@ -309,13 +370,29 @@ pub fn holm(p: &[f64]) -> Vec<f64> {
 /// The points of one table's pooled rows with both p values: each
 /// classed by Holm within the table, the y-only pairs labelled, and the
 /// `top_x` x-only pairs of smallest x p, all of those tied with the last.
-pub fn points(rows: Vec<PooledRow<[f64; 4]>>, top_x: usize) -> Vec<Point> {
+/// An estimate without a test (`tested` false for x, y; NICHES) is drawn
+/// by its value, never significant.
+pub fn points(
+    rows: Vec<PooledRow<[f64; 4]>>,
+    top_x: usize,
+    (x_tested, y_tested): (bool, bool),
+) -> Vec<Point> {
     let rows: Vec<_> = rows
         .into_iter()
-        .filter(|(_, _, [_, x_p, _, y_p])| !x_p.is_nan() && !y_p.is_nan())
+        .filter(|(_, _, [x, x_p, y, y_p])| {
+            !x.is_nan() && !y.is_nan() && !(x_tested && x_p.is_nan()) && !(y_tested && y_p.is_nan())
+        })
         .collect();
-    let x_holm = holm(&rows.iter().map(|r| r.2[1]).collect::<Vec<_>>());
-    let y_holm = holm(&rows.iter().map(|r| r.2[3]).collect::<Vec<_>>());
+    // an untested estimate's NaN p stays NaN, so never below the level
+    let adjusted = |k: usize, tested: bool| {
+        let p: Vec<f64> = rows.iter().map(|r| r.2[k]).collect();
+        if tested {
+            holm(&p)
+        } else {
+            p
+        }
+    };
+    let (x_holm, y_holm) = (adjusted(1, x_tested), adjusted(3, y_tested));
     let mut out: Vec<Point> = rows
         .into_iter()
         .zip(x_holm.into_iter().zip(y_holm))
@@ -367,6 +444,22 @@ pub fn read_rows(
     use crate::lr_activity::ligand_effect::output::read_pooled_columns;
     use anyhow::Context;
     let wanted = [x.column(), x.p_column(), y.column(), y.p_column()];
+    // a field method's column in the form the table was not made with:
+    // named with the one it holds
+    let names = legume_numeric::matrix::parquet::peek_parquet_field_names(path)
+        .with_context(|| format!("reading {path} as a contact-effect table (pinto lra)"))?;
+    let has = |c: &str| names.iter().any(|n| &**n == c);
+    for (c, other) in [x, y].map(|e| (e.column(), e.other_form())) {
+        if let Some(other) = other
+            .map(EstimateColumn::column)
+            .filter(|o| !has(c) && has(o))
+        {
+            anyhow::bail!(
+                "{path} has no {c}: its field methods were read in the other form \
+                 (--field-methods-read); it holds {other}"
+            );
+        }
+    }
     let rows = read_pooled_columns(path, &wanted)
         .with_context(|| format!("reading {path} as a contact-effect table (pinto lra)"))?;
     Ok(rows
@@ -434,7 +527,7 @@ pub fn plot_of(
             Ok(Panel {
                 title: title(i),
                 table: given[i].clone(),
-                points: points(rows, e.label_top_x),
+                points: points(rows, e.label_top_x, (e.x.has_test(), e.y.has_test())),
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
@@ -533,7 +626,7 @@ mod tests {
 
     #[test]
     fn classes_count_by_holm_within_the_table() {
-        let ps = points(fixture(), 3);
+        let ps = points(fixture(), 3, (true, true));
         assert_eq!(ps.len(), 10, "the NaN row is left out");
         assert_eq!(
             [Class::Both, Class::YOnly, Class::XOnly, Class::Neither].map(|c| count(&ps, c)),
@@ -555,7 +648,7 @@ mod tests {
         let tied = |ps: &[Point]| -> Vec<String> {
             ps.iter().filter(|p| p.tied).map(Point::label).collect()
         };
-        let ps = points(fixture(), 3);
+        let ps = points(fixture(), 3, (true, true));
         assert_eq!(
             labelled(&ps),
             [
@@ -567,16 +660,32 @@ mod tests {
             ]
         );
         assert_eq!(tied(&ps), ["GENE8→GENE9", "GENE8→GENE10"]);
-        let ps = points(fixture(), 2);
+        let ps = points(fixture(), 2, (true, true));
         assert_eq!(labelled(&ps), ["GENE3→GENE4", "GENE5→GENE6", "GENE5→GENE7"]);
         assert!(tied(&ps).is_empty());
-        let ps = points(fixture(), 4);
+        let ps = points(fixture(), 4, (true, true));
         assert_eq!(labelled(&ps).len(), 5);
         assert!(tied(&ps).is_empty(), "the tie fits in 4: no tie at the cut");
-        let ps = points(fixture(), 0);
+        let ps = points(fixture(), 0, (true, true));
         assert_eq!(labelled(&ps), ["GENE3→GENE4"]);
-        let ps = points(fixture(), 50);
+        let ps = points(fixture(), 50, (true, true));
         assert_eq!(labelled(&ps).len(), 6);
+    }
+
+    /// An estimate without a test (NICHES: its p NaN on every row) is drawn
+    /// by its value: every row kept, each classed by the other estimate's
+    /// p alone. A tested estimate's NaN p still leaves its row out.
+    #[test]
+    fn an_estimate_without_a_test_is_drawn_by_its_value() {
+        let rows: Vec<_> = fixture()
+            .into_iter()
+            .map(|(l, r, [x, x_p, y, _])| (l, r, [x, x_p, y, f64::NAN]))
+            .collect();
+        let ps = points(rows, 3, (true, false));
+        assert_eq!(ps.len(), 10, "only the row without an x p is left out");
+        assert!(ps.iter().all(|p| p.y_holm.is_nan()));
+        assert_eq!(count(&ps, Class::YOnly) + count(&ps, Class::Both), 0);
+        assert_eq!(count(&ps, Class::XOnly), 6);
     }
 
     /// Each estimate is named on the command line as its column.

@@ -1069,6 +1069,7 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
                     "null_pairs": sim("null_pairs", json!({"type": "integer", "minimum": 1})),
                     "pair_assignment": sim("pair_assignment", json!({"enum": choices::<PairAssignment>()})),
                     "shard": long_flag_arg(sim_cmd, "shard", json!({"type": "string", "pattern": "^[0-9]+/[0-9]+$"})),
+                    "export": sim("export", json!({"type": "string"})),
                     "background": background(),
                 },
                 "additionalProperties": false,
@@ -1121,6 +1122,10 @@ fn with_lra_input(cli: &clap::Command, command: &str, mut schema: Value) -> Valu
         "abf_prior_scale": flag("abf_prior_scale", json!({"type": "number", "exclusiveMinimum": 0})),
         "curve_quantiles": flag("curve_quantiles", json!({"type": "array", "items": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}, "minItems": 1, "maxItems": crate::lr_activity::ligand_effect::options_max_curve_quantiles()})),
         "tile_width": flag("tile_width", json!({"type": "number", "minimum": crate::lr_activity::ligand_effect::MIN_TILE_WIDTH})),
+        "spatialdm_l": flag("spatialdm_l", json!({"type": "number", "exclusiveMinimum": 0})),
+        "spatialdm_categories": flag("spatialdm_categories", json!({"type": "string"})),
+        "spatialdm_spots": flag("spatialdm_spots", json!({"type": "boolean"})),
+        "field_methods_read": flag("field_methods_read", json!({"type": "array", "items": {"enum": choices::<crate::lr_activity::args::FieldMethodsForm>()}, "minItems": 1, "uniqueItems": true})),
         "max_threads": max_threads_arg(cli),
         "atomic_outputs": atomic_outputs_arg(cli),
     });

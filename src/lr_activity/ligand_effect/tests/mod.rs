@@ -11,6 +11,7 @@ mod curve_quantiles;
 mod dose_response;
 mod exposure_thresholds;
 mod field_methods;
+mod field_methods_reference;
 mod interface;
 mod link_community;
 mod marginal_run;
@@ -74,14 +75,27 @@ pub(super) fn run_sim(
     opts: &EffectOpts,
     seed: u64,
 ) -> anyhow::Result<SimRow> {
+    run_sim_with(tissue, base, scen, opts, seed, None)
+}
+
+/// [`run_sim`], the program genes drawn with `reference_data` when given.
+pub(super) fn run_sim_with(
+    tissue: &Tissue,
+    base: &SimBase<'_>,
+    scen: &Scenario,
+    opts: &EffectOpts,
+    seed: u64,
+    reference_data: Option<&super::simulate::reference_data::ReferenceProgramGenes>,
+) -> anyhow::Result<SimRow> {
     let shared = SimShared {
         producers: calibrate_producers(tissue, base.ligand_counts),
         gene_fields: &[],
         field: None,
-        reference_data: None,
+        reference_data,
         communities: None,
         cell_types: None,
         effect_sign_mix: 0.0,
+        export: None,
     };
     super::simulate::simulate(tissue, base, &shared, scen, opts, seed)
 }

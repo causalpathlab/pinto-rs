@@ -73,14 +73,16 @@ impl Contacts {
     }
 }
 
-/// Median contact length per section, the unit for tiles and smooths.
-/// Sections without contacts get the overall median.
+/// Median contact length per section, the unit for tiles and smooths
+/// (sections without contacts get the overall median), and the overall
+/// (upper) median, 1 without contacts: the default length scale of
+/// SpatialDM's kernel ([`super::field_methods::FieldMethodSetup`]).
 pub fn median_contact_length(
     coords: &[(f32, f32)],
     section: &[u32],
     n_sections: usize,
     contacts: &Contacts,
-) -> Vec<f64> {
+) -> (Vec<f64>, f64) {
     let mut per: Vec<Vec<f64>> = vec![Vec::new(); n_sections];
     for (i, a) in contacts.adj.iter().enumerate() {
         for &j in a {
@@ -96,9 +98,11 @@ pub fn median_contact_length(
     }
     let mut all: Vec<f64> = per.iter().flatten().copied().collect();
     let overall = upper_median(&mut all).unwrap_or(1.0).max(1e-9);
-    per.iter_mut()
+    let per_section = per
+        .iter_mut()
         .map(|v| upper_median(v).unwrap_or(overall).max(1e-9))
-        .collect()
+        .collect();
+    (per_section, overall)
 }
 
 /// `true` for each row whose identity bin (`bin`, per row) has a share of

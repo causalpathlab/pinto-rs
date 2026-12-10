@@ -152,6 +152,8 @@ fn a_pair_on_the_map_is_what_the_estimate_saw() {
             receptor: "R",
             ligand_counts: &w.ligand,
             receptor_counts: &w.receptor,
+            subunits: Default::default(),
+            shuffle_seed: 7,
             targets: &targets,
             reweighted: None,
             n_removed: 0,

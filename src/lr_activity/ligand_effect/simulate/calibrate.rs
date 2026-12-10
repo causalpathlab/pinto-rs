@@ -4,7 +4,7 @@
 use crate::lr_activity::ligand_effect::tissue::Tissue;
 
 /// Floor on a producer's true rate, in expected counts at median depth.
-const R_FLOOR: f64 = 0.5;
+pub(super) const R_FLOOR: f64 = 0.5;
 
 /// Log-rate lift of the program's baseline in the marker type (signed
 /// per gene, about a doubling).
@@ -27,6 +27,9 @@ pub struct SimBase<'a> {
     /// per-bin mean calibrates the simulated receptor, and it is what the
     /// baselines read when the receptor is not simulated.
     pub receptor_counts: &'a [f64],
+    /// A complex receptor's subunits' counts per row, which the field
+    /// methods read each; `None` for a single gene.
+    pub receptor_subunits: Option<&'a [Vec<f64>]>,
     /// Counts per row of a real gene outside the benchmarked pairs, for
     /// [`super::ConfounderKind::RealGene`].
     pub confounder_gene: Option<&'a [f64]>,
@@ -47,11 +50,22 @@ pub fn n_bins(tissue: &Tissue) -> usize {
 
 /// How many receivers each identity bin holds.
 pub fn receivers_by_bin(tissue: &Tissue) -> Vec<usize> {
+    rows_by_bin(tissue, |_| true)
+}
+
+/// How many of the rows `keep` takes each identity bin holds.
+pub fn rows_by_bin(tissue: &Tissue, keep: impl Fn(usize) -> bool) -> Vec<usize> {
     let mut n = vec![0usize; n_bins(tissue)];
-    for &b in &tissue.identity_bin {
-        n[b] += 1;
+    for (i, &b) in tissue.identity_bin.iter().enumerate() {
+        n[b] += usize::from(keep(i));
     }
     n
+}
+
+/// Each bin's share of `count`, the rows by bin (0 for every bin of none).
+pub fn bin_shares(count: &[usize]) -> Vec<f64> {
+    let total = count.iter().sum::<usize>().max(1) as f64;
+    count.iter().map(|&n| n as f64 / total).collect()
 }
 
 /// Mean count / size factor of each gene (non-zeros by row) per identity

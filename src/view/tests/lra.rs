@@ -307,7 +307,8 @@ fn row(ligand: &str, receptor: &str, p: f64, pct: f64) -> PairRow {
         receptor: receptor.into(),
         key: (ligand.to_uppercase().into(), receptor.to_uppercase().into()),
         warnings: "".into(),
-        coexpression_lfdr: p,
+        coexpression_lfdr: Some(p),
+        coexpression_resp_lfdr: None,
         threshold: 0.0,
         n_receivers: 100,
         n_competent: 40,
@@ -1122,6 +1123,30 @@ fn a_table_with_q_values_is_refused() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("rerun pinto lra"), "{e}");
+}
+
+/// Each form's co-expression lfdr is read where the table holds it: a
+/// response-only table (the default) has the response form's alone, a
+/// table of the published methods the receptor's (by its name before
+/// 0.17.44 too).
+#[test]
+fn each_form_s_lfdr_is_read_where_the_table_holds_it() {
+    use crate::lr_activity::ligand_effect::output::read_pair_rows;
+    let dir = tempfile::tempdir().unwrap();
+    let rows = [("L1", "R1", 0.01, 25.0, 0.5)];
+    let read = |name: fn(&str) -> &str| {
+        let path = dir.path().join("t.parquet");
+        write_table_as(&path, &rows, "all pairs", name);
+        let r = read_pair_rows(&path.to_string_lossy()).unwrap().0.remove(0);
+        (r.coexpression_lfdr, r.coexpression_resp_lfdr)
+    };
+    let p = Some(f64::from(0.01f32));
+    assert_eq!(read(|n| n), (p, None));
+    let response = read(|n| match n {
+        "coexpr_lfdr" => "coexpression_resp_lfdr",
+        other => other,
+    });
+    assert_eq!(response, (None, p));
 }
 
 /// `view_lra`'s marks: pairs marked by name, every pair shown, unmarked and

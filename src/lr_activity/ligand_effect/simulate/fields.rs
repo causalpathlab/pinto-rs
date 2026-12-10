@@ -157,6 +157,8 @@ pub struct SimShared<'a> {
     /// cell types) where the planted effect is negative
     /// ([`super::communities::group_signs`]).
     pub effect_sign_mix: f64,
+    /// `--export`: where each run's field-method inputs are written.
+    pub export: Option<&'a super::Export>,
 }
 
 /// The hex sha256 of a hidden field's values, little-endian f64 bytes: the

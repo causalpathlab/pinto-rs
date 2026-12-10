@@ -17,6 +17,7 @@
 use super::confounders::{self, ConfounderInputs, Group};
 use super::contacts::{median_contact_length, Contacts};
 use super::crossfit::{CrossFit, Design, DesignPrefix, MIN_TILES_PER_FOLD};
+use super::field_methods::FieldMethodSetup;
 use super::folds::spatial_folds;
 use super::link_community_scope::{
     community_scope, restrict_folds_to_community, warn_of_few_tiles, CommunityScope,
@@ -117,6 +118,9 @@ pub struct Tissue {
     /// ([`TissueInputs::region`]); every pair then gets one row per named
     /// region (`section` = `region:<name>`).
     pub region: Option<(Vec<u32>, Vec<Box<str>>)>,
+    /// What the field methods read beyond a pair: SpatialDM's settings and
+    /// each stratum's geometry ([`FieldMethodSetup`]).
+    pub field_methods: FieldMethodSetup,
     /// `--link-community`: the community whose links carry the exposure and
     /// whose receivers alone are fitted and reported
     /// ([`super::link_community_scope`]); `None` for the marginal run.
@@ -241,7 +245,7 @@ impl Tissue {
             })
             .collect();
         let n_sections = section_names.len();
-        let unit = median_contact_length(&coords, &section, n_sections, &contacts);
+        let (unit, overall_unit) = median_contact_length(&coords, &section, n_sections, &contacts);
 
         // A small tissue holds few tiles of the requested width. Narrow the
         // tiles until every fold gets at least `MIN_TILES_PER_FOLD`, down to
@@ -348,7 +352,9 @@ impl Tissue {
             design.p()
         );
 
+        let field_methods = FieldMethodSetup::new(overall_unit);
         let mut tissue = Self {
+            field_methods,
             cell,
             coords,
             section,

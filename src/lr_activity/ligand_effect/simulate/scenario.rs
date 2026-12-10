@@ -10,99 +10,120 @@ use serde::Deserialize as _;
 /// bound (thousands-fold lifts, and draws that take hours).
 pub const MAX_EFFECT_COEF: f64 = 2.0;
 
-/// The hidden confounder's spatial form.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(try_from = "String", into = "&'static str")]
-pub enum ConfounderKind {
-    /// Random Fourier features, the adjustment smooth's own basis
-    Fourier,
-    /// Random Gaussian bumps of width `scale` contact lengths, random signs
-    Bumps,
-    /// A real gene outside the benchmarked pairs, smoothed by a Gaussian of
-    /// width `scale` contact lengths
-    RealGene,
-}
-
-impl ConfounderKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Fourier => "fourier",
-            Self::Bumps => "bumps",
-            Self::RealGene => "realgene",
+/// A scenario key's enum of labelled variants: its `label`, parsed back by
+/// [`FromStr`](std::str::FromStr) (the error naming `what` and every label),
+/// and (de)serialized as the label.
+macro_rules! labelled {
+    (
+        $(#[$doc:meta])*
+        $name:ident, $what:literal,
+        [$($(#[$vdoc:meta])* $variant:ident => $label:literal),+ $(,)?]
+    ) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        #[serde(try_from = "String", into = "&'static str")]
+        pub enum $name {
+            $($(#[$vdoc])* $variant),+
         }
-    }
-}
 
-impl std::str::FromStr for ConfounderKind {
-    type Err = anyhow::Error;
-
-    /// A kind by its [`label`](Self::label).
-    fn from_str(s: &str) -> anyhow::Result<Self> {
-        [Self::Fourier, Self::Bumps, Self::RealGene]
-            .into_iter()
-            .find(|k| k.label() == s)
-            .ok_or_else(|| anyhow::anyhow!("unknown confounder {s:?}"))
-    }
-}
-
-impl TryFrom<String> for ConfounderKind {
-    type Error = anyhow::Error;
-
-    fn try_from(s: String) -> anyhow::Result<Self> {
-        s.parse()
-    }
-}
-
-impl From<ConfounderKind> for &'static str {
-    fn from(k: ConfounderKind) -> Self {
-        k.label()
-    }
-}
-
-/// How the hidden field enters ligand production and response.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(try_from = "String", into = "&'static str")]
-pub enum ConfoundShape {
-    /// Z
-    Linear,
-    /// Z² − 1
-    Quadratic,
-}
-
-impl ConfoundShape {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Linear => "linear",
-            Self::Quadratic => "quadratic",
+        impl $name {
+            pub fn label(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label),+
+                }
+            }
         }
-    }
+
+        impl std::str::FromStr for $name {
+            type Err = anyhow::Error;
+
+            /// A value by its [`label`](Self::label).
+            fn from_str(s: &str) -> anyhow::Result<Self> {
+                [$(Self::$variant),+]
+                    .into_iter()
+                    .find(|k| k.label() == s)
+                    .ok_or_else(|| {
+                        let labels = [$($label),+].join(", ");
+                        anyhow::anyhow!("unknown {} {s:?} (one of {labels})", $what)
+                    })
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = anyhow::Error;
+
+            fn try_from(s: String) -> anyhow::Result<Self> {
+                s.parse()
+            }
+        }
+
+        impl From<$name> for &'static str {
+            fn from(k: $name) -> Self {
+                k.label()
+            }
+        }
+    };
 }
 
-impl std::str::FromStr for ConfoundShape {
-    type Err = anyhow::Error;
+labelled!(
+    /// The hidden confounder's spatial form.
+    ConfounderKind, "confounder",
+    [
+        /// Random Fourier features, the adjustment smooth's own basis
+        Fourier => "fourier",
+        /// Random Gaussian bumps of width `scale` contact lengths, random signs
+        Bumps => "bumps",
+        /// A real gene outside the benchmarked pairs, smoothed by a Gaussian of
+        /// width `scale` contact lengths
+        RealGene => "realgene",
+    ]
+);
 
-    /// A shape by its [`label`](Self::label).
-    fn from_str(s: &str) -> anyhow::Result<Self> {
-        [Self::Linear, Self::Quadratic]
-            .into_iter()
-            .find(|k| k.label() == s)
-            .ok_or_else(|| anyhow::anyhow!("unknown confound shape {s:?}"))
-    }
-}
+labelled!(
+    /// How the hidden field enters ligand production and response.
+    ConfoundShape, "confound shape",
+    [
+        /// Z
+        Linear => "linear",
+        /// Z² − 1
+        Quadratic => "quadratic",
+    ]
+);
 
-impl TryFrom<String> for ConfoundShape {
-    type Error = anyhow::Error;
+labelled!(
+    /// Whether the program's baseline follows the receiver's identity bin,
+    /// as the real gene's does (`keep`, the default), or is one baseline
+    /// pooled over the competent receivers (`off`). The bin's baseline is
+    /// composition confounding: identity sets both who makes the ligand and
+    /// the response, and neighbours' identities are correlated, so the seen
+    /// exposure and the baseline response share the bin with no effect and
+    /// no hidden field. `off` removes that path and keeps the ligand as
+    /// calibrated, per bin.
+    #[derive(Default)]
+    Composition, "composition",
+    [
+        #[default]
+        Keep => "keep",
+        Off => "off",
+    ]
+);
 
-    fn try_from(s: String) -> anyhow::Result<Self> {
-        s.parse()
-    }
-}
-
-impl From<ConfoundShape> for &'static str {
-    fn from(k: ConfoundShape) -> Self {
-        k.label()
-    }
-}
+labelled!(
+    /// Whose receptor lra reads competence from under a receptor effect
+    /// ([`Scenario::receptor_effect_pve`]): the receptor before the lift
+    /// (`pre`, the default), so the run tests lra's estimate alone, or the
+    /// lifted one (`reread`), as lra reads real data where the ligand
+    /// induces its receptor: competence then follows exposure, a selection
+    /// on what the exposure did. Who responds is the competence before the
+    /// lift either way.
+    #[derive(Default)]
+    Competence, "competence",
+    [
+        #[default]
+        Pre => "pre",
+        Reread => "reread",
+    ]
+);
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Scenario {
@@ -123,6 +144,25 @@ pub struct Scenario {
     /// pairs', so the two labels differ by the effect alone.
     #[serde(default)]
     pub noise_effect_pve: Option<f64>,
+    /// The receptor effect's PVE on the program's scale: in every exposed
+    /// receiver the effect is planted in, competent or not, the planted
+    /// effect's exposure terms, calibrated as the program's are to a
+    /// log-rate variance of this times `V` (the variance the program's
+    /// effect and noise share, not the receptor's own), lift the real
+    /// receptor's counts (an added Poisson count for a rise, binomial
+    /// thinning for a fall), so the field methods' receptor form has an
+    /// effect to find; it needs that form read. 0 leaves the real receptor
+    /// bit for bit.
+    #[serde(default)]
+    pub receptor_effect_pve: f64,
+    /// A single scenario's null pair's withheld receptor effect: its
+    /// planted pairs' [`Self::receptor_effect_pve`], so the two read as one
+    /// scenario ([`Self::planted_pairs_scenario`]).
+    #[serde(default)]
+    pub withheld_receptor_effect_pve: Option<f64>,
+    /// Whose receptor lra reads competence from under a receptor effect.
+    #[serde(default)]
+    pub competence: Competence,
     /// Share of the producer log odds' variance (beyond the cell type) that
     /// the hidden field explains; the rest is noise.
     pub ligand_field_pve: f64,
@@ -135,6 +175,9 @@ pub struct Scenario {
     pub scale: f64,
     pub confounder: ConfounderKind,
     pub shape: ConfoundShape,
+    /// The program's baseline per identity bin, or pooled ([`Composition`]).
+    #[serde(default)]
+    pub composition: Composition,
     /// The effect varies by identity bin, scaled by `u_b ~ U[0.5, 1.5]`.
     pub heterogeneous: bool,
     /// Ligand, response and program baseline confined to a marker type.
@@ -170,6 +213,11 @@ impl Scenario {
             self.ligand_field_pve
         );
         anyhow::ensure!(
+            (0.0..1.0).contains(&self.receptor_effect_pve),
+            "receptor_effect_pve {} out of range (a share of variance, below 1)",
+            self.receptor_effect_pve
+        );
+        anyhow::ensure!(
             self.scale.is_finite() && self.scale > 0.0,
             "confound_scale {} is not a positive length",
             self.scale
@@ -179,6 +227,21 @@ impl Scenario {
             "dose response out of range: midpoint {} (a quantile, 0 to 1), order {} (at least 1)",
             self.dose_midpoint,
             self.dose_order
+        );
+        Ok(())
+    }
+
+    /// A receptor effect lifts what only the field methods' receptor form
+    /// reads (`read`): without it the run would show it nowhere, so the
+    /// scenario is refused.
+    pub fn check_reads(
+        &self,
+        read: crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.receptor_effect_pve == 0.0 || read.receptor,
+            "receptor_effect_pve lifts the receptor, which only the field methods' receptor \
+             form reads: give --field-methods-read receptor (or response,receptor)"
         );
         Ok(())
     }
@@ -193,6 +256,22 @@ impl Scenario {
         Scenario {
             effect_pve: self.noise_effect_pve.unwrap_or(self.effect_pve),
             noise_effect_pve: None,
+            receptor_effect_pve: (self.withheld_receptor_effect_pve)
+                .unwrap_or(self.receptor_effect_pve),
+            withheld_receptor_effect_pve: None,
+            ..*self
+        }
+    }
+
+    /// This scenario's null pair: its effects withheld, all else alike, the
+    /// planted pairs' kept to make room for the same noise and to read as
+    /// one scenario with them.
+    pub fn withheld(&self) -> Scenario {
+        Scenario {
+            effect_pve: 0.0,
+            noise_effect_pve: Some(self.effect_pve),
+            receptor_effect_pve: 0.0,
+            withheld_receptor_effect_pve: Some(self.receptor_effect_pve),
             ..*self
         }
     }
@@ -211,6 +290,10 @@ pub struct ScenarioKeys {
     pub confound_scale: f64,
     pub confounder: ConfounderKind,
     pub confound_shape: ConfoundShape,
+    /// A scenario recorded before the key reads as `keep`.
+    pub composition: Composition,
+    pub receptor_effect_pve: f64,
+    pub competence: Competence,
     #[serde(deserialize_with = "flag")]
     pub heterogeneous: bool,
     #[serde(deserialize_with = "flag")]
@@ -250,6 +333,9 @@ impl From<&Scenario> for ScenarioKeys {
             confound_scale: s.scale,
             confounder: s.confounder,
             confound_shape: s.shape,
+            composition: s.composition,
+            receptor_effect_pve: s.receptor_effect_pve,
+            competence: s.competence,
             heterogeneous: s.heterogeneous,
             marker: s.marker,
             dose_response: s.dose_response,
@@ -276,6 +362,9 @@ impl ScenarioKeys {
             scale: self.confound_scale,
             confounder: self.confounder,
             shape: self.confound_shape,
+            composition: self.composition,
+            receptor_effect_pve: self.receptor_effect_pve,
+            competence: self.competence,
             heterogeneous: self.heterogeneous,
             marker: self.marker,
             dose_response: self.dose_response,
@@ -284,6 +373,7 @@ impl ScenarioKeys {
             region: None,
             rep: self.rep,
             noise_effect_pve: None,
+            withheld_receptor_effect_pve: None,
         }
     }
 }
@@ -320,15 +410,15 @@ impl PairAssignment {
                 "pairs ranked by ligand abundance among those with the receivers to benchmark \
                  on, the top planted + null of them labelled: the fewer label (null when equal) \
                  at rank floor((k + 1/2) m / few) for its k-th of few pairs over m ranks, the \
-                 other label at the rest; planted pairs take effect_pve as set, null pairs \
-                 effect_pve 0 with the planted pairs' log-rate noise"
+                 other label at the rest; planted pairs take effect_pve and receptor_effect_pve \
+                 as set, null pairs both 0 with the planted pairs' log-rate noise"
             }
             Self::Random => {
                 "pairs ranked by ligand abundance among those with the receivers to benchmark \
                  on, all of them eligible, ordered by mix_seed(draw_seed, rank): the first \
                  planted of the order planted, the next null null; planted pairs take \
-                 effect_pve as set, null pairs effect_pve 0 with the planted pairs' \
-                 log-rate noise"
+                 effect_pve and receptor_effect_pve as set, null pairs both 0 with the \
+                 planted pairs' log-rate noise"
             }
         }
     }
@@ -344,6 +434,12 @@ impl SingleScenario {
     pub fn new(sets: &[String], planted: usize, null: usize) -> anyhow::Result<Self> {
         let scenario = ScenarioKeys::default().with_overrides(sets)?.scenario();
         scenario.validate()?;
+        // the grid's scenarios read competence before any lift
+        anyhow::ensure!(
+            scenario.competence == Competence::Pre || scenario.receptor_effect_pve > 0.0,
+            "competence=reread reads competence from the lifted receptor: it needs \
+             receptor_effect_pve above 0"
+        );
         anyhow::ensure!(
             planted >= 1 && null >= 1,
             "a single-scenario call needs a planted and a null pair at least (asked {planted} \
@@ -359,7 +455,9 @@ impl SingleScenario {
 }
 
 impl Default for Scenario {
-    /// No effect, no confounding, no departure. The confounder kind only
+    /// No effect, no hidden field, no departure (composition kept: the
+    /// program's baseline follows the bin, so composition still confounds
+    /// the unadjusted difference). The confounder kind only
     /// matters once a field PVE is set: Fourier, the original field, unless
     /// a scenario names another (the grids name theirs).
     fn default() -> Self {
@@ -370,6 +468,10 @@ impl Default for Scenario {
             scale: 32.0,
             confounder: ConfounderKind::Fourier,
             shape: ConfoundShape::Linear,
+            composition: Composition::Keep,
+            receptor_effect_pve: 0.0,
+            withheld_receptor_effect_pve: None,
+            competence: Competence::Pre,
             heterogeneous: false,
             marker: false,
             dose_response: false,

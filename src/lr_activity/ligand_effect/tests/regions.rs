@@ -140,7 +140,13 @@ fn the_planted_region_is_written_by_name() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("o.lra-simulate.parquet");
     let path = path.to_str().unwrap();
-    write_sim(path, &rows, Some("R2")).unwrap();
+    write_sim(
+        path,
+        &rows,
+        Some("R2"),
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
     let planted = read_planted_region(path);
     assert_eq!(planted.as_deref(), Some("R2"));
     let c = scenario_counts(&read_sim_runs(path).unwrap(), planted.as_deref());
@@ -153,7 +159,13 @@ fn the_planted_region_is_written_by_name() {
         },
         ..rows[0].clone()
     };
-    write_sim(path, &[everywhere], None).unwrap();
+    write_sim(
+        path,
+        &[everywhere],
+        None,
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
     assert_eq!(read_planted_region(path), None);
 }
 
@@ -199,6 +211,7 @@ fn region_run(t: &Tissue, p: &RegionPair, (effect_pve, region): (f64, Option<u32
         target_bin_means: &[3.0, 2.0, 2.5],
         competent: &p.competent,
         receptor_counts: &p.receptor,
+        receptor_subunits: None,
         confounder_gene: None,
         reference_position_of_target: None,
     };
@@ -281,8 +294,20 @@ fn the_region_columns_are_the_region_line_of_the_by_stratum_table() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("o").to_string_lossy().into_owned();
     let table = format!("{out}.lra-simulate.parquet");
-    write_sim(&table, &rows, Some("R2")).unwrap();
-    let strata = write_sim_strata(&out, (&rows, None), &[]).unwrap();
+    write_sim(
+        &table,
+        &rows,
+        Some("R2"),
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
+    let strata = write_sim_strata(
+        &out,
+        (&rows, None),
+        &[],
+        crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::BOTH,
+    )
+    .unwrap();
     let keys = ["link_community", "receiver_type", "section"];
     let (s, x) = read_table_columns(&strata, &keys, &["effect_dr", "effect_dr_p"]).unwrap();
     let lines: Vec<[&str; 3]> = (0..s[0].len())

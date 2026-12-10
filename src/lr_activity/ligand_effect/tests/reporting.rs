@@ -106,8 +106,10 @@ fn row(section: &str, ligand: &str, z: f64, zc: f64) -> EffectRow {
             coexpression_log_odds: coexpression_at(zc),
             ..FieldMethodResults::NONE
         },
+        field_methods_response: FieldMethodResults::NONE,
         jackknife: crate::lr_activity::ligand_effect::jackknife::Jackknife::NONE,
         coexpression_lfdr: f64::NAN,
+        coexpression_resp_lfdr: f64::NAN,
         warnings: String::new(),
     }
 }
@@ -156,6 +158,29 @@ fn report_gives_p_values_and_says_why_a_pair_has_no_estimate() {
     assert!(rows[0].coexpression_lfdr < 1e-6);
     // One-sided: a negative co-expression score is null.
     assert_eq!(rows[1].coexpression_lfdr, 1.0);
+}
+
+/// Each form's co-expression gets its own local fdr, fitted to its own
+/// scores: the response form's, moved into its place, reads as the
+/// receptor's did, and a form the run did not read has none.
+#[test]
+fn each_form_s_coexpression_has_its_own_local_fdr() {
+    let mut rows = among_nulls(vec![
+        row("all", "L1", 10.0, 10.0),
+        row("all", "L2", 0.0, -3.0),
+    ]);
+    report(&mut rows, INTERNALS.min_arm);
+    let receptor: Vec<f64> = rows.iter().map(|r| r.coexpression_lfdr).collect();
+    assert!(rows.iter().all(|r| r.coexpression_resp_lfdr.is_nan()));
+    for r in rows.iter_mut() {
+        r.field_methods_response = r.field_methods;
+        r.field_methods = FieldMethodResults::NONE;
+    }
+    report(&mut rows, INTERNALS.min_arm);
+    let response: Vec<f64> = rows.iter().map(|r| r.coexpression_resp_lfdr).collect();
+    assert_eq!(format!("{response:?}"), format!("{receptor:?}"));
+    assert!(rows.iter().all(|r| r.coexpression_lfdr.is_nan()));
+    assert!(response[0] < 1e-6, "{response:?}");
 }
 
 /// Each warning names the estimators it is about. The guard's refusal of

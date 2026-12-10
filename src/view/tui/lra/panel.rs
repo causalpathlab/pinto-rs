@@ -135,11 +135,19 @@ impl App<'_> {
             let by = super::super::super::value_name(&estimator);
             prose(&format!("{by} · {}", change(row, estimator)), plain, 2);
             let fitted_within = if subset { " (subset-fitted)" } else { "" };
+            // each form of co-expression the table holds: the published
+            // one, and the adapted one on the response program
+            let lfdrs: String = [
+                ("coexpr", row.coexpression_lfdr),
+                ("coexpr-on-program", row.coexpression_resp_lfdr),
+            ]
+            .into_iter()
+            .filter_map(|(name, l)| Some(format!(" · {name} lfdr {}", probability_text(l?))))
+            .collect();
             prose(
                 &format!(
-                    "p {} · coexpr lfdr {}{fitted_within}",
+                    "p {}{lfdrs}{fitted_within}",
                     probability_text(shown_estimate.p),
-                    probability_text(row.coexpression_lfdr)
                 ),
                 plain,
                 2,

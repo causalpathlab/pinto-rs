@@ -186,6 +186,72 @@ pub struct LraInputArgs {
     pub tile_width: f64,
 
     #[arg(
+        long,
+        value_name = "LENGTH",
+        value_parser = positive_number,
+        help_heading = "Field methods",
+        help = "Length scale l of SpatialDM's kernel, in coordinate units [default: the median contact length]",
+        long_help = "The length scale l of SpatialDM's radial basis kernel exp(-d²/2l²), in\n\
+                     the coordinates' units. By default the median length of the run's\n\
+                     spatial contacts, recorded in the manifest (SpatialDM itself asks for\n\
+                     l by hand). Only the spatialdm_* columns read it."
+    )]
+    pub spatialdm_l: Option<f64>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        value_hint = ValueHint::FilePath,
+        help_heading = "Field methods",
+        help = "CellChatDB category per pair (ligand, receptor, category), choosing SpatialDM's kernel",
+        long_help = "A table (TSV or CSV) of ligand, receptor and annotation (CellChatDB's\n\
+                     category), the ligand and receptor named as in lra's table. As in\n\
+                     SpatialDM, a \"Secreted Signaling\" pair reads its secreted kernel\n\
+                     (186 nearest cells, weights under 0.1 cut) and any other category\n\
+                     (\"Cell-Cell Contact\", \"ECM-Receptor\", ...) its contact kernel\n\
+                     (each cell's 6 nearest). A pair not in the table, and every pair\n\
+                     without one, is read as secreted; the manifest counts them."
+    )]
+    pub spatialdm_categories: Option<Box<str>>,
+
+    #[arg(
+        long,
+        help_heading = "Field methods",
+        help = "SpatialDM as for spots: a cell's own ligand and receptor count (single_cell=False)",
+        long_help = "SpatialDM's weights keep their diagonal at 1, so a spot's own ligand\n\
+                     and receptor count as signalling: SpatialDM's default, made for spot\n\
+                     data. Without it pinto runs SpatialDM with single_cell=True (diagonal\n\
+                     0), as SpatialDM advises for single cells."
+    )]
+    pub spatialdm_spots: bool,
+
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        default_value = "response",
+        value_name = "FORMS",
+        help_heading = "Field methods",
+        help = "What the field methods read on the receiving side: response (adapted methods), receptor (as published), or response,receptor",
+        long_help = "response: each field method reads the receiver's response program in\n\
+                     the receptor's place, an adapted method (CellPhoneDB-style score on\n\
+                     the target program, and so on), in its own columns: cellphonedb_resp_*,\n\
+                     spatialdm_resp_*, niches_resp_*, coexpression_resp_*. It tests whether\n\
+                     ligand in contact goes with the receivers' program, which a confounder\n\
+                     such as cell-type composition produces too; lra's estimators adjust\n\
+                     for it. It reads the receivers lra reads, those that can respond\n\
+                     (lra's competence), and the cells in contact with them. CellPhoneDB,\n\
+                     SpatialDM and co-expression read the response shifted by its least\n\
+                     value on those cells, detected above its median over the receivers;\n\
+                     NICHES reads it as it is.\n\
+                     receptor: the methods as their published tools run them, on the\n\
+                     receptor (cellphonedb_*, spatialdm_*, niches_*, coexpression_*): they\n\
+                     score co-expression of ligand and receptor.\n\
+                     response,receptor writes both. Recorded in the manifest."
+    )]
+    pub field_methods_read: Vec<FieldMethodsForm>,
+
+    #[arg(
         long = "knn-spatial",
         short = 'k',
         default_value_t = 5,
@@ -198,6 +264,24 @@ pub struct LraInputArgs {
     #[arg(long, default_value_t = DEFAULT_SEED, help = crate::util::common::SEED_HELP)]
     pub seed: u64,
 }
+
+impl LraInputArgs {
+    /// `--spatialdm-l`, `--spatialdm-categories` and `--spatialdm-spots`.
+    pub fn field_method_options(
+        &self,
+    ) -> crate::lr_activity::ligand_effect::FieldMethodOptions<'_> {
+        crate::lr_activity::ligand_effect::FieldMethodOptions {
+            spatialdm_l: self.spatialdm_l,
+            spatialdm_categories: self.spatialdm_categories.as_deref(),
+            spatialdm_spots: self.spatialdm_spots,
+            read: crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::of(
+                &self.field_methods_read,
+            ),
+        }
+    }
+}
+
+pub use crate::lr_activity::ligand_effect::field_methods::FieldMethodsForm;
 
 // * lra
 
@@ -689,10 +773,18 @@ pub struct LraSimulateArgs {
                      the {out}.lra-simulate.parquet columns that record them:\n\
                      effect_pve, ligand_field_pve, response_field_pve (signed),\n\
                      confound_scale, confounder (fourier, bumps or realgene),\n\
-                     confound_shape (linear or quadratic), heterogeneous, marker,\n\
-                     dose_response (true/false or 1/0), dose_midpoint, dose_order and\n\
-                     rep. Unset keys are no effect and no confounding. A point out of\n\
-                     range is refused before any data is read."
+                     confound_shape (linear or quadratic), composition (keep or off),\n\
+                     receptor_effect_pve, competence (pre or reread), heterogeneous,\n\
+                     marker, dose_response (true/false or 1/0), dose_midpoint,\n\
+                     dose_order and rep. Unset keys are no effect and no hidden field,\n\
+                     composition kept: the program's baseline follows the cell type,\n\
+                     which confounds the unadjusted difference; off pools it over the\n\
+                     competent receivers. receptor_effect_pve lifts the receptor with\n\
+                     exposure, on the program's variance scale, for the field methods'\n\
+                     receptor form to find (it needs --field-methods-read receptor);\n\
+                     competence reread has lra read competence from the lifted receptor\n\
+                     (it needs receptor_effect_pve). A point out of range is refused\n\
+                     before any data is read."
     )]
     pub set: Vec<String>,
 
@@ -731,6 +823,31 @@ pub struct LraSimulateArgs {
                      shard of a call draws the same ones. Needs the single scenario."
     )]
     pub pair_assignment: Option<crate::lr_activity::ligand_effect::simulate::PairAssignment>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help_heading = "Field methods",
+        help = "Write what each run's field methods read, and pinto's results, to DIR",
+        long_help = "Write what each run's field methods read, on each stratum it is read on,\n\
+                     and pinto's results to DIR, so CellPhoneDB, SpatialDM and NICHES\n\
+                     themselves can be run on the same inputs: cells.tsv (each cell's\n\
+                     section, coordinates, cell type and size factor), settings.json (the\n\
+                     call's run key and the field methods' settings), and\n\
+                     per run run-<seed>/ with run.json, expression.tsv (each ligand and\n\
+                     receptor subunit as log1p(x / sf), and the response the response\n\
+                     form reads), members.tsv (per stratum and form, the receivers and\n\
+                     senders its methods read; the response form's receivers those that\n\
+                     can respond) and strata.tsv (pinto's result of each method per\n\
+                     stratum in each form read, under the table's column names, with the\n\
+                     response's floor and detection threshold), then, once every run is in (by\n\
+                     pinto lra merge for a sharded call), export.json naming the call.\n\
+                     DIR must be empty or hold an export of the same tissue, options,\n\
+                     scenarios and pairs (the call's shards', or an earlier attempt's,\n\
+                     which is written over). For small scenarios: every run writes its\n\
+                     expression over every cell."
+    )]
+    pub export: Option<Box<str>>,
 }
 
 /// Whether `--one`, `--set`, `--pairs` or `--null-pairs` select the
@@ -764,6 +881,11 @@ impl LraSimulateArgs {
             &self.set,
             self.pairs.unwrap_or(SingleScenario::PAIRS),
             self.null_pairs.unwrap_or(SingleScenario::PAIRS),
+        )?;
+        (one.scenario).check_reads(
+            crate::lr_activity::ligand_effect::field_methods::FieldMethodsRead::of(
+                &self.input.field_methods_read,
+            ),
         )?;
         one.assignment = self.pair_assignment.unwrap_or_default();
         Ok(Some(one))

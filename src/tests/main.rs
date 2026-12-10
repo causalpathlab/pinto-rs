@@ -157,6 +157,29 @@ fn lra_simulate_selects_one_scenario_by_its_flags() {
     .is_err());
 }
 
+/// A receptor effect, which only the field methods' receptor form reads,
+/// is refused at the command line without that form.
+#[test]
+fn lra_simulate_refuses_a_receptor_effect_without_the_receptor_form() {
+    let base = [
+        "--from",
+        "r.pinto.json",
+        "-o",
+        "x",
+        "--set",
+        "receptor_effect_pve=0.2",
+    ];
+    let with = |extra: &[&str]| lra_simulate(&[&base[..], extra].concat()).single();
+    let err = with(&[]).unwrap_err().to_string();
+    assert!(err.contains("--field-methods-read receptor"), "{err}");
+    for form in ["receptor", "response,receptor"] {
+        assert!(
+            with(&["--field-methods-read", form]).unwrap().is_some(),
+            "{form}"
+        );
+    }
+}
+
 /// A single-scenario call checks its point and its `--out` before reading
 /// any data: the data files here do not exist, and the error is the point's.
 #[test]
@@ -185,6 +208,35 @@ fn lra_simulate_refuses_a_bad_point_before_reading_data() {
             .unwrap_err()
             .to_string();
     assert!(e.contains("--out"), "{e}");
+}
+
+/// A simulate shard, grid or single scenario, takes its earlier shard file
+/// away before reading any data, so a shard file is always of its latest
+/// attempt finished (a merge never records an `--export` the attempt is
+/// rewriting as complete).
+#[test]
+fn lra_simulate_shard_clears_its_earlier_shard_file_first() {
+    use crate::lr_activity::ligand_effect::shard::{sim_path, Shard};
+    use std::path::Path;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("sim").to_string_lossy().into_owned();
+    let s = Shard { index: 0, count: 2 };
+    let other = sim_path(&out, Shard { index: 1, count: 2 });
+    for single in [false, true] {
+        std::fs::write(sim_path(&out, s), b"an earlier attempt's").unwrap();
+        std::fs::write(&other, b"the other shard's").unwrap();
+        let mut argv = vec!["missing.zarr", "--coord", "missing.csv", "-o", &out];
+        argv.extend(["--shard", "0/2"]);
+        if single {
+            argv.extend(["--set", "effect_pve=0.05"]);
+        }
+        assert!(lr_activity::fit_lra_simulate(&lra_simulate(&argv)).is_err());
+        assert!(!Path::new(&sim_path(&out, s)).exists(), "single {single}");
+        assert!(
+            Path::new(&other).exists(),
+            "single {single}: another shard's file kept"
+        );
+    }
 }
 
 #[test]

@@ -3,7 +3,10 @@
 use super::summary::PooledEffect;
 use super::write::{refuse_q_value_columns, sim_cols, COEXPRESSION_LFDR_BEFORE_0_17_44};
 use super::Estimator;
-use crate::lr_activity::ligand_effect::simulate::{ConfoundShape, ConfounderKind, Scenario};
+use crate::lr_activity::ligand_effect::field_methods::FieldMethodsForm;
+use crate::lr_activity::ligand_effect::simulate::{
+    Competence, Composition, ConfoundShape, ConfounderKind, Scenario,
+};
 
 /// The effect against one negative control: the effect minus the
 /// control's (log rate ratio), and the two-sided p of that difference, so a
@@ -43,8 +46,12 @@ pub struct PairRow {
     /// sorts by.
     pub key: (Box<str>, Box<str>),
     pub warnings: Box<str>,
-    /// Co-expression's local fdr (under the null fitted to the bulk).
-    pub coexpression_lfdr: f64,
+    /// Co-expression's local fdr (under the null fitted to the bulk), in
+    /// the published form (reading the receptor) and in the response form
+    /// (`coexpression_resp_lfdr`); `None` where the table does not hold
+    /// that form (`--field-methods-read`).
+    pub coexpression_lfdr: Option<f64>,
+    pub coexpression_resp_lfdr: Option<f64>,
     /// The pair's own exposure threshold τ (`exposure_threshold`): the one
     /// the counts and the sensitivity fits read.
     pub threshold: f64,
@@ -144,17 +151,7 @@ pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
     let strings = ["section", "ligand", "receptor", "warnings", "q_scope"];
     let names = legume_numeric::matrix::parquet::peek_parquet_field_names(path)?;
     refuse_q_value_columns(names.iter().map(|n| &**n))?;
-    // a table before 0.17.44 names it as it was
-    let lfdr = if names
-        .iter()
-        .any(|n| &**n == COEXPRESSION_LFDR_BEFORE_0_17_44)
-    {
-        COEXPRESSION_LFDR_BEFORE_0_17_44
-    } else {
-        "coexpression_lfdr"
-    };
     let numbers = [
-        lfdr,
         "exposure_threshold",
         "n_receivers",
         "n_competent",
@@ -169,20 +166,34 @@ pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
         .chain(CONTROLS.iter().flat_map(|c| [c.column, c.column_p]))
         .collect();
     let (s, mut x) = read_table_columns(path, &strings, &numbers)?;
+    // each form's co-expression lfdr where the table holds it (a table
+    // before 0.17.44 names the receptor's as it was)
+    let has = |c: &str| names.iter().any(|n| &**n == c);
+    let receptor_name = ["coexpression_lfdr", COEXPRESSION_LFDR_BEFORE_0_17_44]
+        .into_iter()
+        .find(|c| has(c));
+    let response_name =
+        Some(FieldMethodsForm::Response.column("coexpression_lfdr")).filter(|c| has(c));
     // every estimator alike, each with its SE, p and interval, read where
-    // the table has them
+    // the table has them, and those lfdr
     const READ: [Estimator; 3] = [Estimator::Dr, Estimator::Outcome, Estimator::Ipw];
     const SUFFIXES: [&str; 5] = ["", "_se", "_p", "_lo", "_hi"];
     let estimator_columns: Vec<String> = READ
         .iter()
         .flat_map(|e| SUFFIXES.map(|s| format!("{}{s}", e.column())))
         .collect();
-    let present: Vec<&str> = estimator_columns
-        .iter()
+    let present: Vec<&str> = (estimator_columns.iter())
         .map(String::as_str)
-        .filter(|c| names.iter().any(|n| &**n == *c))
+        .filter(|c| has(c))
+        .chain(receptor_name)
+        .chain(response_name.as_deref())
         .collect();
     let (_, estimates) = read_table_columns(path, &[], &present)?;
+    let column = |c: Option<&str>| {
+        let at = present.iter().position(|p| Some(*p) == c)?;
+        Some(&estimates[at])
+    };
+    let (receptor_lfdr, response_lfdr) = (column(receptor_name), column(response_name.as_deref()));
     // each estimator column's place among those read, once: none where absent
     let read_at: Vec<Option<usize>> = estimator_columns
         .iter()
@@ -215,11 +226,12 @@ pub fn read_pair_rows(path: &str) -> anyhow::Result<(Vec<PairRow>, Box<str>)> {
             receptor: s[2][i].clone(),
             key: (s[1][i].to_uppercase().into(), s[2][i].to_uppercase().into()),
             warnings: s[3][i].clone(),
-            coexpression_lfdr: x[0][i],
-            threshold: x[1][i],
-            n_receivers: count(x[2][i]),
-            n_competent: count(x[3][i]),
-            n_exposed: count(x[4][i]),
+            coexpression_lfdr: receptor_lfdr.map(|v| v[i]),
+            coexpression_resp_lfdr: response_lfdr.map(|v| v[i]),
+            threshold: x[0][i],
+            n_receivers: count(x[1][i]),
+            n_competent: count(x[2][i]),
+            n_exposed: count(x[3][i]),
             tau_top: tau_top[i],
             tau_top_weight: tau_top_weight[i],
             controls: std::array::from_fn(|c| Control {
@@ -398,13 +410,14 @@ fn as_written(v: f64) -> f64 {
 }
 
 /// `{out}.lra-simulate.parquet` as read: confounder and shape,
-/// and [`SIM_NUMBERS`].
+/// [`SIM_NUMBERS`] and `region`, and the columns of later keys where the
+/// table has them.
 struct SimTable<'p> {
     path: &'p str,
-    strings: Vec<Vec<Box<str>>>,
-    numbers: Vec<Vec<f64>>,
-    /// The `region` column.
-    region: Vec<f64>,
+    /// The string columns the table has, by name.
+    strings: Vec<(&'static str, Vec<Box<str>>)>,
+    /// The number columns the table has, by name.
+    numbers: Vec<(&'static str, Vec<f64>)>,
 }
 
 impl<'p> SimTable<'p> {
@@ -413,26 +426,54 @@ impl<'p> SimTable<'p> {
     fn read(path: &'p str) -> anyhow::Result<Self> {
         use anyhow::Context;
         use sim_cols::*;
-        let names: Vec<&str> = SIM_NUMBERS.into_iter().chain([REGION]).collect();
-        let (strings, mut numbers) =
-            legume_numeric::matrix::parquet::read_table_columns(path, &[CONFOUNDER, SHAPE], &names)
+        // the later keys' columns where the table has them (a table before
+        // a key reads as its default)
+        let fields =
+            legume_numeric::matrix::parquet::peek_parquet_field_names(path).unwrap_or_default();
+        let with = |required: &[&'static str], later: &[&'static str]| -> Vec<&'static str> {
+            let has = |c: &&str| fields.iter().any(|n| &**n == *c);
+            let later = later.iter().copied().filter(has);
+            required.iter().copied().chain(later).collect()
+        };
+        let string_names = with(&[CONFOUNDER, SHAPE], &[COMPOSITION, COMPETENCE]);
+        let number_names = with(
+            &[&SIM_NUMBERS[..], &[REGION]].concat(),
+            &[RECEPTOR_EFFECT_PVE],
+        );
+        let (strings, numbers) =
+            legume_numeric::matrix::parquet::read_table_columns(path, &string_names, &number_names)
                 .with_context(|| {
                     format!("{path} is not a table this version of lra-simulate wrote")
                 })?;
-        let region = numbers.pop().expect("the region column read last");
         Ok(Self {
             path,
-            strings,
-            numbers,
-            region,
+            strings: string_names.into_iter().zip(strings).collect(),
+            numbers: number_names.into_iter().zip(numbers).collect(),
         })
     }
 
+    /// The number column `name`; `None` where the table lacks it.
+    fn numbers(&self, name: &str) -> Option<&[f64]> {
+        let found = self.numbers.iter().find(|(n, _)| *n == name);
+        found.map(|(_, c)| c.as_slice())
+    }
+
+    /// Row `i`'s value of the string column `name`, parsed; `None` where
+    /// the table lacks the column.
+    fn parsed<T: std::str::FromStr<Err = anyhow::Error>>(
+        &self,
+        name: &str,
+        i: usize,
+    ) -> anyhow::Result<Option<T>> {
+        let Some((_, column)) = self.strings.iter().find(|(n, _)| *n == name) else {
+            return Ok(None);
+        };
+        let path = self.path;
+        (column[i].parse().map(Some)).map_err(|e: anyhow::Error| anyhow::anyhow!("{path}: {e}"))
+    }
+
     fn col(&self, name: &str) -> &[f64] {
-        &self.numbers[SIM_NUMBERS
-            .iter()
-            .position(|&n| n == name)
-            .expect("a column read")]
+        self.numbers(name).expect("a column read")
     }
 
     fn num(&self, name: &str, i: usize) -> f64 {
@@ -446,13 +487,12 @@ impl<'p> SimTable<'p> {
     /// Row `i`'s scenario.
     fn scenario(&self, i: usize) -> anyhow::Result<Scenario> {
         use sim_cols::*;
-        let path = self.path;
-        let confounder: ConfounderKind = self.strings[0][i]
-            .parse()
-            .map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
-        let shape: ConfoundShape = self.strings[1][i]
-            .parse()
-            .map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+        let required = || anyhow::anyhow!("{}: a column read", self.path);
+        let confounder: ConfounderKind = self.parsed(CONFOUNDER, i)?.ok_or_else(required)?;
+        let shape: ConfoundShape = self.parsed(SHAPE, i)?.ok_or_else(required)?;
+        let composition: Composition = self.parsed(COMPOSITION, i)?.unwrap_or_default();
+        let competence: Competence = self.parsed(COMPETENCE, i)?.unwrap_or_default();
+        let region = self.col(REGION)[i];
         Ok(Scenario {
             effect_pve: self.num(EFFECT_PVE, i),
             ligand_field_pve: self.num(LIGAND_FIELD_PVE, i),
@@ -460,15 +500,21 @@ impl<'p> SimTable<'p> {
             scale: self.num(SCALE, i),
             confounder,
             shape,
+            composition,
+            receptor_effect_pve: self
+                .numbers(RECEPTOR_EFFECT_PVE)
+                .map_or(0.0, |c| as_written(c[i])),
+            competence,
             heterogeneous: self.flag(HETEROGENEOUS, i),
             marker: self.flag(MARKER, i),
             rep: self.col(REP)[i] as usize,
             dose_response: self.flag(DOSE_RESPONSE, i),
             dose_midpoint: self.num(DOSE_MIDPOINT, i),
             dose_order: self.col(DOSE_ORDER)[i] as i32,
-            region: self.region[i].is_finite().then(|| self.region[i] as u32),
+            region: region.is_finite().then_some(region as u32),
             // the table keeps no noise of its own: a row reads as its PVE's
             noise_effect_pve: None,
+            withheld_receptor_effect_pve: None,
         })
     }
 
@@ -503,7 +549,9 @@ pub fn read_planted_region(path: &str) -> Option<Box<str>> {
 /// ([`super::sim_cols`]).
 pub fn read_sim_runs(path: &str) -> anyhow::Result<Vec<SimRun>> {
     let table = SimTable::read(path)?;
-    (0..table.strings[0].len()).map(|i| table.run(i)).collect()
+    (0..table.col(sim_cols::REGION).len())
+        .map(|i| table.run(i))
+        .collect()
 }
 
 /// One group's runs at one effect size in a simulation's table of stratum

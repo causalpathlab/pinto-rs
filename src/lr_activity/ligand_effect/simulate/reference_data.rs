@@ -161,11 +161,7 @@ impl ReferenceProgramGenes {
             .iter()
             .map(|profile| most_correlated_profile(profile, &cell_group_profiles))
             .collect();
-        let n_receivers: usize = receivers_by_bin.iter().sum();
-        let receiver_share_by_bin: Vec<f64> = receivers_by_bin
-            .iter()
-            .map(|&n| n as f64 / n_receivers.max(1) as f64)
-            .collect();
+        let receiver_share_by_bin = super::calibrate::bin_shares(receivers_by_bin);
         let log_mean_variance_within = within_bins(
             &cell_group_of_bin,
             &receiver_share_by_bin,
@@ -244,6 +240,19 @@ impl ReferenceProgramGenes {
             self.copula_row[j],
             factors,
             own,
+        )
+    }
+
+    /// [`Self::log_mean_variance_within`] with each bin's cell group at
+    /// `bin_shares` rather than its share of the receivers: `composition=off`'s,
+    /// whose receivers take their counts' shape from groups drawn at the
+    /// competent receivers' shares.
+    pub fn log_mean_variance_at(&self, bin_shares: &[f64]) -> f64 {
+        within_bins(
+            &self.cell_group_of_bin,
+            bin_shares,
+            &self.mean_count,
+            &self.mixture,
         )
     }
 

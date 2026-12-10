@@ -445,53 +445,143 @@ tissue's `type:B` line and the `* -> B` stratum's `all` line are both
 `receiver_type`, the same receivers in two fits; `sender_type` and
 `receiver_type` (`*`, `*` for the whole tissue) tell them apart.
 
-Every table line also carries the accepted field methods, read on the same
-stratum as lra's estimators (its receivers and the contacts their exposure
-is read through) from the same detected ligand and receptor, as
-depth-normalized `log1p(x / sf)`. None adjusts for a confounder; each is
-one-sided (more co-expression than chance), with an analytic p from the
-exact moments of its published permutation null, so reading them costs one
-pass over the stratum's receivers and contacts:
+Every table line also carries the accepted field methods, each its
+published tool's algorithm at the tool's defaults, checked against the tool
+itself (scores equal to floating point, permutation p within its noise).
+Each reads the line's stratum's cells (its receivers and the senders in
+contact with them; every cell for the whole tissue) as its whole input,
+from the ligand and receptor counts (a complex its subunits) as
+`log1p(x / sf)`, `sf` a cell's depth over the median depth (scanpy's
+`normalize_total` then `log1p`). None adjusts for a confounder. As
+published, none reads the response: they score whether ligand and receptor
+are expressed together, which a ligand made by one cell type and a
+receptor carried by another satisfies whatever the receivers do. Each p is
+one-sided (more than chance). The columns below are this published form
+(`--field-methods-read receptor`); by default each method reads the
+receivers' response instead, an adapted method in columns of its own
+(below the list).
 
 - `cellphonedb_score`, `cellphonedb_p`, `cellphonedb_type_pairs_tested`:
-  the cell-type test (CellPhoneDB v2, Efremova 2020) with CellChat's
-  law-of-mass-action score, mean ligand in the sender type times mean
-  receptor in the receiver type (Jin 2021), not CellPhoneDB's mean of the
-  two means, so its values and ranking differ from CellPhoneDB's output; a
-  type pair is tested when at least 10% of each side detects its gene. Its null permutes the cell-type labels
-  among the stratum's cells; each type pair's p is the normal tail at its z
-  from the score's exact null mean and variance, and the line's score and
-  p are its most significant type pair's, the p Bonferroni-corrected over
-  the tested type pairs (a sender type →
-  receiver type stratum tests its own pair alone, a receiver type stratum
-  every sender type into it). The types are the run's own (`--cell-types` or
-  the lupin round), `unassigned` permuted with the rest but never a tested
-  type; a run with none falls back to the identity bins coarsened to at most
-  8 types.
-- `spatialdm_moran_i`, `spatialdm_p`: bivariate Moran's I of ligand in
-  senders and receptor in the stratum's receivers over the row-standardized
-  contacts (SpatialDM, Li 2023), its p SpatialDM's z-score test on the exact
-  moments of the ligand permuted within sections.
-- `niches_contact_score`, `niches_p`: the contact co-expression score
-  `Σ L_i R_j` over the stratum's contacts (NICHES, Raredon 2022; COMMOT,
-  Cang 2023, without its optimal transport), the same null and test.
+  CellPhoneDB's statistical analysis (Efremova 2020; version 5). For each
+  ordered sender cluster A → receiver cluster B, the mean
+  `(m_L(A) + m_R(B)) / 2` (a complex its least subunit), tested where each
+  gene is detected in more than 10% of its cluster; p is the share of 1000
+  shuffles of the cell-type labels whose mean exceeds the real one (no +1,
+  so it can be 0, in steps of 0.001), and 1 where untested. Clusters are
+  the run's cell types (`--cell-types` or the lupin round), `unassigned`
+  among them as CellPhoneDB treats any label; without cell types these
+  columns are NaN. On a sender type → receiver type line the result is
+  CellPhoneDB's own for that pair. Any other line (the whole tissue, a
+  section, a region, a link community, a receiver type) reads every cluster
+  pair it holds and reports the one of smallest p (the larger mean among
+  equal p), uncorrected: pinto's reduction to one number per line, how
+  CellPhoneDB's output is commonly read, but not a calibrated p for the
+  line. `cellphonedb_type_pairs_tested` counts the pairs that passed the
+  detection rule.
+- `spatialdm_moran_i`, `spatialdm_p`: SpatialDM's global test (Li 2023;
+  version 0.3.1, `method='z-score'`): the global bivariate Moran's I of
+  ligand and receptor over a radial basis kernel `exp(-d²/2l²)`, its p the
+  normal tail of `I / σ`. A secreted pair reads each cell's 186 nearest
+  cells, weights under 0.1 cut; a pair of any other CellChatDB category
+  (cell-cell contact, ECM-receptor, ...) its 6 nearest, as in SpatialDM
+  (`--spatialdm-categories`, the category per pair; a pair not listed is
+  secreted). `l` is the median contact length unless
+  `--spatialdm-l` sets it. The weights' diagonal is 0 (SpatialDM's
+  `single_cell=True`, for cells); `--spatialdm-spots` sets SpatialDM's
+  own default, 1. Each section is its own block.
+- `niches_contact_score` (`niches_p` NaN): NICHES's neighbourhood-to-cell
+  value (Raredon 2022; version 1.2 at its defaults): a receiver's receptor
+  times the mean ligand over its 4 mutual nearest neighbours and itself (a
+  complex the product of its subunits). NICHES gives a value per cell and
+  no test; the line's value is their mean over its receivers, pinto's
+  summary.
 - `coexpression_log_odds`, `coexpression_se`, `coexpression_df`,
-  `coexpression_p`: the Jeffreys log odds of ligand detected in the sender
-  and receptor detected in the receiver, over the stratum's contacts, its SE
-  clustered by tile as every lra SE is, its p on t.
+  `coexpression_p`: pinto's own, the Jeffreys log odds of ligand detected
+  in the sender and receptor detected in the receiver over the stratum's
+  contacts, its SE clustered by tile as every lra SE is, its p on t.
+
+By default (`--field-methods-read response`) each method reads the
+receivers' response program in the receptor's place: the published
+statistic on lra's response, an adapted method rather than the published
+one, labelled so wherever it is shown ("CellPhoneDB-style score on the
+target program", ...). Its columns are the published form's with `_resp`
+after the method's name: `cellphonedb_resp_score`, `cellphonedb_resp_p`,
+`cellphonedb_resp_type_pairs_tested`, `spatialdm_resp_moran_i`,
+`niches_resp_contact_score`, `coexpression_resp_log_odds`, and so on, with
+`coexpression_resp_lfdr`. The response form reads the receivers lra's
+estimators read: those of the stratum that can respond, the cells of
+identity bins where the receptor is detected often enough (lra's
+competence), and the cells in contact with them as senders. Receivers that
+cannot respond would only dilute the response, and the receptor form's
+detection rule, which the response takes the place of, would have kept
+them out. Each method runs as published on those cells, as on any subset
+of a tissue. A cell that cannot respond but touches one that can stays as
+its sender, its ligand part of the exposure; NICHES and co-expression
+read the response at the receivers alone, while CellPhoneDB (by cluster)
+and SpatialDM (symmetric) read it at every cell they are given, as they
+read a sender's receptor in the published form. The response is the program's own weighting as
+lra reads it, the signed weighted mean of its genes' `log1p(x / sf)`. It
+can be negative and is never undetected, so CellPhoneDB, SpatialDM and
+co-expression read it shifted by its least value on those cells
+(SpatialDM's I and CellPhoneDB's p are unchanged by the shift), NICHES
+reads it as it is, and a receiver's shifted response counts as detected
+(CellPhoneDB's 10% rule, co-expression's table) above its median over the
+receivers read. About
+half the receivers are so detected by construction: on a stratum of one
+receiver type CellPhoneDB's 10% rule always passes the receiving side, and
+`cellphonedb_resp_type_pairs_tested` tells little there. The response form
+tests whether ligand in contact goes with the receivers'
+program, which a confounder such as cell-type composition produces as
+well: lra's estimators adjust for it, these do not.
+
+Their p values test their own nulls, not "no contact effect". On a
+simulated tissue with nothing confounding (`composition=off`, no hidden
+field) and no effect, co-expression's p is uniform, but SpatialDM's and
+CellPhoneDB's are not, as their published tests define them. SpatialDM's
+z-test takes `σ` from the weights alone, which holds when neither
+variable is spatially structured; a ligand made in patches varies more
+once smoothed, so its null z spreads wider than the normal and the test
+rejects more often than its level. CellPhoneDB's p asks whether the
+pair's expression is specific to the cell types; a ligand made by one
+type is, so its p is 0 with no contact effect at all. Their statistics
+still rank: each method's AUPRC rises with the planted effect.
+`--field-methods-read receptor` writes the published methods alone,
+`response,receptor` both; the manifest records which
+(`options.field_methods.read`). A table made before the response form
+holds the published form alone.
 
 Each method has three columns beside its statistic, named by the method:
 `cellphonedb_se`, `cellphonedb_df`, `cellphonedb_p` (likewise `spatialdm_`,
 `niches_` and `coexpression_`), the same four for every method so one
-long-form melt reads them all. The cell-type test, Moran's I and the
-contact score are tested on their permutation nulls' moments and have no
-sampling SE: `cellphonedb_se`, `cellphonedb_df`, `spatialdm_se`,
-`spatialdm_df`, `niches_se` and `niches_df` are NaN on every line by
-definition, not a failure to compute them; only the co-expression log odds
-has an SE and df. They score co-expression, not response: a
-ligand made by one cell type and a receptor carried by another score as an
-interaction whatever the receivers do, which is what `lra-simulate` shows
-them doing. They are for comparison.
+long-form melt reads them all. Only the co-expression log odds has a
+sampling SE: the other methods' `_se` and `_df` are NaN on every line by
+definition, not a failure to compute them. The manifest records what the
+field methods used (`options.field_methods` of the table: its version,
+SpatialDM's `l`, `single_cell` and kernels, and how many pairs
+`--spatialdm-categories` left unlisted). A table without that record was
+made before these methods (pinto 0.17.52 or earlier): its `cellphonedb_*`,
+`spatialdm_*` and `niches_*` columns are pinto's earlier approximations,
+not the published methods, and should be remade before they are compared.
+
+To run CellPhoneDB, SpatialDM and NICHES themselves on what pinto read,
+`pinto lra simulate --export DIR` (a small scenario: every run writes its
+expression over every cell) writes `cells.tsv` (each cell's section,
+coordinates, cell type and size factor), `settings.json` (the call's run
+key and the field methods' settings), and per run
+`run-<seed>/` with `run.json` (the pair, scenario, CellPhoneDB's shuffle
+seed and SpatialDM's kernel), `expression.tsv` (each ligand and receptor
+subunit as `log1p(x / sf)`, and the receivers' response the response form
+reads, `response`), `members.tsv` (per stratum and form, the cells its
+methods read, receivers and senders: the response form's receivers are
+those that can respond)
+and `strata.tsv` (pinto's result of each method per stratum in each form
+the run reads, under the table's column names, with the response form's
+`response_floor` and `response_detected_above` on its cells), then, once
+every run is in (for a sharded call, by `pinto lra merge`), `export.json`
+naming the call. DIR must be empty or hold an export of the same tissue,
+options, scenarios and pairs: a call's shards write into one folder, and a
+call cut off before its `export.json` is run again into the folder it left. Each tool is then run
+on a stratum's cells, its sections laid far apart in one frame.
 
 These field methods, the co-expression log odds and its local fdr
 (`coexpression_lfdr`) among them, need no lc run. Two other methods, run
@@ -640,12 +730,11 @@ then points to it.
 The receptor stays the real one: the hidden field never touches it, so the
 receivers analyzed are a fixed set of cell types. Every run's lines also
 carry the field methods, which do not adjust for confounders, each with its
-statistic and p as `pinto lra` writes them: CellChat's product score under
-CellPhoneDB's cell-type label permutation (Efremova 2020; Jin 2021; over the
-run's cell types, or each cell's identity bin's 3 leading bits, 8 types,
-where the run has none; Bonferroni over the tested type pairs), bivariate
-Moran's I over contacts (SpatialDM, Li 2023), a contact co-expression score
-`Σ L_i R_j` (NICHES, Raredon 2022; COMMOT, Cang 2023), and lra's own
+statistic and p as `pinto lra` writes them: CellPhoneDB's mean and
+permutation p (Efremova 2020; over the run's cell types), SpatialDM's
+global bivariate Moran's I and z-score p (Li 2023), NICHES's
+neighbourhood-to-cell value averaged over the receivers (Raredon 2022; no
+p), and lra's own
 co-expression log odds. The summary gives, per scenario, the share of runs
 with an estimate and each view's mean estimate, truth, bias, SE and spread;
 every run's p values are in the tables.
@@ -684,11 +773,48 @@ variance), `ligand_field_pve` and `response_field_pve` (the hidden field's
 share of the producer log odds and, signed, of the response),
 `confound_scale` (the field's length scale, in contact lengths),
 `confounder` (`fourier`, `bumps` or `realgene`), `confound_shape`
-(`linear` or `quadratic`), `heterogeneous`, `marker` and `dose_response`
-(`true`/`false` or `1`/`0`), `dose_midpoint` and `dose_order` (the dose
-response's half-way quantile and Hill order) and `rep`. Unset keys are no
-effect and no confounding; a point out of range is refused before any data
-is read, and the mode needs `-o`.
+(`linear` or `quadratic`), `composition` (`keep` or `off`),
+`receptor_effect_pve` (the receptor's lift, below), `competence` (`pre`
+or `reread`), `heterogeneous`, `marker` and `dose_response` (`true`/`false`
+or `1`/`0`), `dose_midpoint` and `dose_order` (the dose response's
+half-way quantile and Hill order) and `rep`. Unset keys are no effect and no hidden field,
+composition kept; a point out of range is refused before any data is read,
+and the mode needs `-o`.
+
+No hidden field is not no confounding. Each program gene's baseline is the
+real gene's mean in the receiver's identity bin, and the ligand is
+calibrated per bin too, so cell type sets both who makes the ligand and the
+receivers' response, and neighbours' identities are correlated: with no
+effect and no field, the seen exposure and the baseline response still
+share the bin (composition confounding), which lra adjusts for and the
+unadjusted difference, `marginal_cor` and the field methods do not.
+`composition=off` removes that path: every cell's program is drawn from one
+baseline per gene, the bins' means at their shares of the competent
+receivers, and under `--reference-data` each receiver's counts take their
+shape from a cell group drawn at those shares rather than its own. The
+ligand stays calibrated per bin. The table's `composition` column records
+it (a table without the column was made before the key, `keep`).
+
+The field methods read the receptor, which the planted effect leaves
+alone, so on their own null they have nothing to find. `receptor_effect_pve`
+gives them something, read by their receptor form (`--field-methods-read
+receptor`, which the key needs): in every exposed receiver the effect is
+planted in, competent or not, the receptor's log rate rises with the same
+exposure terms the program's does, calibrated within identity bins to a
+variance of `receptor_effect_pve` times the `V` the program's effect and
+noise share (on the program's scale, not a share of the receptor's own
+variance). A rise adds a Poisson count at the bin's receptor rate,
+floored so a type that never detects the receptor can gain it; a fall
+under `--effect-sign-mix` thins the counts; a complex's subunits are each
+lifted, its count the scarcest. 0 leaves the real receptor bit for bit,
+and a null pair withholds it with its effect. Who responds is the
+competence before the lift. lra reads it from the receptor before the lift
+too (`competence=pre`, the default), so its columns are those of the run
+without the lift, bit for bit; `competence=reread` has it read competence
+from the lifted receptor, as on real data where the ligand induces its
+receptor, which makes competence follow exposure (it needs
+`receptor_effect_pve` above 0). The table records both
+keys (a table without the columns reads as 0 and `pre`).
 
 Every call holds both labels: the pairs fit to benchmark are ranked by
 ligand abundance and the top `--pairs` plus `--null-pairs` (default 10

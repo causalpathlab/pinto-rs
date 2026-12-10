@@ -2,7 +2,8 @@
 //!
 //! | Column | Estimand |
 //! |---|---|
-//! | `cellphonedb_score`, `spatialdm_moran_i`, `niches_contact_score`, `coexpression_log_odds` | the field methods on the same stratum (association; [`super::field_methods`]), each with its method's `cellphonedb_se`, `_df`, `_p` (`spatialdm_`, `niches_`, `coexpression_` likewise). `cellphonedb_score` is CellChat's law-of-mass-action product (mean ligand in the sender type × mean receptor in the receiver type), not CellPhoneDB's mean of the two means, tested under CellPhoneDB's cell-type label permutation; the first three are tested on their permutation null's moments, so their `_se` and `_df` are NaN by definition, only `coexpression_` has an SE |
+//! | `cellphonedb_score`, `spatialdm_moran_i`, `niches_contact_score`, `coexpression_log_odds` | the field methods on the same stratum's cells (co-expression of ligand and receptor, not an effect; [`super::field_methods`]), each with its method's `cellphonedb_se`, `_df`, `_p` (`spatialdm_`, `niches_`, `coexpression_` likewise): CellPhoneDB's mean and permutation p (a line other than a type pair's: its pair of smallest p, uncorrected), SpatialDM's global Moran's I and z-score p, NICHES's neighbourhood-to-cell value averaged over the receivers (no p), pinto's co-expression log odds; only `coexpression_` has an SE |
+//! | `cellphonedb_resp_score`, `spatialdm_resp_moran_i`, `niches_resp_contact_score`, `coexpression_resp_log_odds` | the same methods reading the receivers' response (the program's own weighting) in the receptor's place, on the receivers that can respond (lra's competent ones) and their senders: adapted methods, not the published ones (`--field-methods-read response`, the default; [`super::field_methods::field_method_forms`]), each with its `_resp_se`, `_resp_df`, `_resp_p`; ligand in contact with the program, not an effect, confounded as `effect_unadj` is |
 //! | `marginal_cor` | Pearson correlation of the response and `log1p` contact ligand over competent receivers, on its own scale (association) |
 //! | `effect_unadj` | the unadjusted difference: mean response of the exposed minus mean response of the unexposed, over competent receivers, every receiver weighted 1 and nothing adjusted for (association) |
 //! | `effect_ipw` | the competent effect by overlap weights alone, no outcome model: the Hájek overlap-weighted contrast (exposed weighted `1 − e`, unexposed `e`, normalized within each arm), the overlap population's (ATO) effect as `effect_dr`'s, despite its name not inverse-probability weighting; consistent if the propensity is right; with `_se`, `_lo`, `_hi`, `_df`, `_p` |
@@ -136,7 +137,8 @@ use super::curve::threshold_curve;
 use super::dose::Exposure;
 use super::effects::{ScopeEffects, Sensitivity};
 use super::field_methods::{
-    field_method_results, FieldMethodResults, PairExpression, Stratum, TypeLabels,
+    field_method_forms, FieldMethodResults, PairExpression, PairMethodInputs, Stratum,
+    StratumInputs, SubunitCounts, TypeLabels,
 };
 use super::fits::{LigandShare, Rows};
 use super::inference::Estimate;
@@ -148,7 +150,7 @@ use super::rows::{stratum_kind, CurvePoint, EffectRow};
 use super::thresholds::{aligned, pair_exposure, thresholds};
 use super::timing;
 use super::tissue::{Scope, Tissue};
-use legume_numeric::matrix::rand_util::mix_seed;
+use legume_numeric::matrix::rand_util::{mix_seed, name_seed};
 
 /// A pair's raw data on the tissue's rows.
 pub struct PairData<'a> {
@@ -156,6 +158,13 @@ pub struct PairData<'a> {
     pub receptor: &'a str,
     pub ligand_counts: &'a [f64],
     pub receptor_counts: &'a [f64],
+    /// A complex ligand's or receptor's subunits' counts, which the field
+    /// methods read each.
+    pub subunits: SubunitCounts<'a>,
+    /// The seed of the field methods' shuffles: the pair's own under the
+    /// run's seed ([`field_method_seed`]), a simulated run's its own so its
+    /// replicates draw apart.
+    pub shuffle_seed: u64,
     /// `(weight, non-zero counts by row)` for each program gene.
     pub targets: &'a [(f64, &'a [(u32, f32)])],
     /// The program reweighted (hub targets down-weighted by
@@ -370,10 +379,14 @@ struct BesideEstimatorsInputs<'a> {
     /// A cell-type stratum's (sender, receiver) type codes, the sender
     /// `None` for any; `None` otherwise ([`Stratum`]).
     sender_receiver_type_pair: Option<(Option<u32>, u32)>,
-    /// The pair's ligand and receptor as the field methods read them.
+    /// The pair's ligand and receptor as the field methods read them (the
+    /// response form reads the response in the receptor's place,
+    /// [`Self::response_read`]).
     expression: PairExpression,
-    /// The cell types the cell-type test (`cellphonedb_*`) reads.
-    cell_types: TypeLabels<'a>,
+    /// The cell types CellPhoneDB reads as clusters, the seed of its
+    /// shuffles (the pair's own, [`field_method_seed`]) and SpatialDM's
+    /// kernel for the pair.
+    method_inputs: PairMethodInputs<'a>,
     /// The pair's responses, one per weighting of its program, and
     /// `log1p` of each receiver's dose: what `marginal_cor` correlates.
     responses: &'a [Response],
@@ -395,15 +408,27 @@ impl<'a> PairReads<'a> {
         lines: LinesFor,
     ) -> Self {
         let community = community.or(tissue.community.as_ref());
-        let beside = lines.every_method().then(|| BesideEstimatorsInputs {
-            exposure_contacts: community
-                .map_or(tissue.exposure_contacts(), |c| &c.exposure_contacts),
-            sender_receiver_type_pair: community
-                .and_then(super::link_community_scope::CommunityScope::sender_receiver_type_pair),
-            expression: PairExpression::new(tissue, pair.ligand_counts, pair.receptor_counts),
-            cell_types: TypeLabels::of(tissue),
-            responses,
-            log_dose: ex.dose.iter().map(|d| d.ln_1p()).collect(),
+        let beside = lines.every_method().then(|| {
+            let expression = PairExpression::new(
+                tissue,
+                (pair.ligand_counts, pair.receptor_counts),
+                pair.subunits,
+            );
+            BesideEstimatorsInputs {
+                exposure_contacts: community
+                    .map_or(tissue.exposure_contacts(), |c| &c.exposure_contacts),
+                sender_receiver_type_pair: community.and_then(
+                    super::link_community_scope::CommunityScope::sender_receiver_type_pair,
+                ),
+                expression,
+                method_inputs: PairMethodInputs {
+                    labels: TypeLabels::of(tissue),
+                    seed: pair.shuffle_seed,
+                    kernel: tissue.field_methods.kernel(pair.ligand, pair.receptor),
+                },
+                responses,
+                log_dose: ex.dose.iter().map(|d| d.ln_1p()).collect(),
+            }
         });
         Self {
             tissue,
@@ -413,6 +438,13 @@ impl<'a> PairReads<'a> {
             competent,
             beside,
         }
+    }
+
+    /// The competent receivers among `inside_rows`.
+    fn competent_of(&self, inside_rows: &[u32]) -> Vec<u32> {
+        (inside_rows.iter().copied())
+            .filter(|&i| self.competent[i as usize])
+            .collect()
     }
 
     /// The table line of scope `scope`, labelled `label`, whose receivers
@@ -428,14 +460,14 @@ impl<'a> PairReads<'a> {
         curve: Vec<CurvePoint>,
     ) -> EffectRow {
         let (pair, ex) = (self.pair, self.ex);
-        let comp: Vec<u32> = inside_rows
-            .iter()
-            .copied()
-            .filter(|&i| self.competent[i as usize])
-            .collect();
-        let (field_methods, marginal_cor) = match &self.beside {
+        let comp = self.competent_of(inside_rows);
+        let (field_methods, field_methods_response, marginal_cor) = match &self.beside {
             Some(beside) => beside.methods(self, receiver_type_of(&scope), inside_rows, &comp),
-            None => (FieldMethodResults::NONE, Estimate::nan(0, 0)),
+            None => (
+                FieldMethodResults::NONE,
+                FieldMethodResults::NONE,
+                Estimate::nan(0, 0),
+            ),
         };
         EffectRow {
             section: label.into(),
@@ -450,35 +482,60 @@ impl<'a> PairReads<'a> {
             threshold: ex.tau,
             marginal_cor,
             curve,
+            field_methods_response,
             ..EffectRow::pending(e, field_methods)
         }
     }
 }
 
 impl BesideEstimatorsInputs<'_> {
-    /// The methods a line of `pair` carries beside lra's estimators, on the
-    /// stratum whose receivers are `inside_rows` (all of type
-    /// `receiver_type` on a receiver type's line; `comp` the competent
-    /// ones): the field methods and `marginal_cor` (combined over the
-    /// program's weightings).
-    fn methods(
-        &self,
-        pair: &PairReads<'_>,
-        receiver_type: Option<u32>,
-        inside_rows: &[u32],
-        comp: &[u32],
-    ) -> (FieldMethodResults, Estimate) {
-        let tissue = pair.tissue;
-        let stratum = Stratum {
+    /// The response the field methods' response form reads, the program's
+    /// own weighting (`responses[0]`); `None` where the run does not read
+    /// that form ([`super::field_methods::FieldMethodsRead`]). It is read on
+    /// the receivers that can respond ([`field_method_forms`]).
+    fn response_read(&self, tissue: &Tissue) -> Option<&[f64]> {
+        (tissue.field_methods.read.response).then(|| &*self.responses[0].y)
+    }
+
+    /// The stratum whose receivers are `inside_rows`, all of type
+    /// `receiver_type` on a receiver type's line.
+    fn stratum<'s>(&'s self, receiver_type: Option<u32>, inside_rows: &'s [u32]) -> Stratum<'s> {
+        Stratum {
             receiver_rows: inside_rows,
             exposure_contacts: self.exposure_contacts,
             // a cell-type stratum's own pair, else the line's receiver type
             sender_receiver_type_pair: self
                 .sender_receiver_type_pair
                 .or(receiver_type.map(|t| (None, t))),
-        };
-        let field_methods =
-            field_method_results(tissue, &stratum, &self.expression, &self.cell_types);
+        }
+    }
+
+    /// The methods a line of `pair` carries beside lra's estimators, on the
+    /// stratum whose receivers are `inside_rows` (all of type
+    /// `receiver_type` on a receiver type's line; `comp` the competent
+    /// ones): the field methods on the receptor and on the response, each
+    /// `NONE` where the run does not read it, and `marginal_cor` (combined
+    /// over the program's weightings).
+    fn methods(
+        &self,
+        pair: &PairReads<'_>,
+        receiver_type: Option<u32>,
+        inside_rows: &[u32],
+        comp: &[u32],
+    ) -> (FieldMethodResults, FieldMethodResults, Estimate) {
+        let tissue = pair.tissue;
+        let stratum = self.stratum(receiver_type, inside_rows);
+        let inputs = &self.method_inputs;
+        let (field_methods, field_methods_response) = field_method_forms(
+            tissue,
+            &stratum,
+            &self.expression,
+            (
+                tissue.field_methods.read.receptor,
+                self.response_read(tissue).map(|y| (y, comp)),
+            ),
+            inputs,
+        );
         let marginal_cor = combine(
             &self
                 .responses
@@ -486,8 +543,15 @@ impl BesideEstimatorsInputs<'_> {
                 .map(|r| marginal_correlation(&r.y, &self.log_dose, comp, &tissue.cf))
                 .collect::<Vec<_>>(),
         );
-        (field_methods, marginal_cor)
+        (field_methods, field_methods_response, marginal_cor)
     }
+}
+
+/// The seed of a pair's field-method shuffles under the run's `seed`: its
+/// names' ([`name_seed`]), so a pair draws the same shuffles whatever else
+/// a run holds and in whatever order its pairs run.
+pub(super) fn field_method_seed(seed: u64, ligand: &str, receptor: &str) -> u64 {
+    name_seed(seed, &format!("{ligand}\0{receptor}"))
 }
 
 /// The row regular `lra` writes for one stratum of a pair ([`PairReads::row`]):
@@ -501,6 +565,8 @@ impl BesideEstimatorsInputs<'_> {
 /// `(e, jackknife)`, as [`estimate_pair_shared`] attaches each line's; its
 /// p-values and local fdrs left for [`super::report::report`]. What
 /// `lra simulate` reports per stratum, so its rows are regular `lra` rows.
+/// What its field methods read is handed to `inputs`, when given, with the
+/// row (`lra simulate --export`).
 pub(super) fn stratum_row(
     tissue: &Tissue,
     (line, stratum, inside_rows): (
@@ -509,22 +575,41 @@ pub(super) fn stratum_row(
         &[u32],
     ),
     pair: &PairData<'_>,
-    ex: &Exposure,
-    responses: &[Response],
+    (ex, responses): (&Exposure, &[Response]),
     competent: &[bool],
     (e, jackknife): (ScopeEffects, super::jackknife::Jackknife),
+    inputs: Option<InputsSink<'_>>,
 ) -> EffectRow {
-    let row = PairReads::new(
+    let reads = PairReads::new(
         tissue,
         stratum,
         pair,
         (ex, responses),
         competent,
         LinesFor::ContactEffectTable,
-    )
-    .row(line, inside_rows, e, Vec::new());
-    EffectRow { jackknife, ..row }
+    );
+    let row = EffectRow {
+        jackknife,
+        ..reads.row(line, inside_rows, e, Vec::new())
+    };
+    if let (Some(sink), Some(b)) = (inputs, reads.beside.as_ref()) {
+        let stratum = b.stratum(receiver_type_of(&line.1), inside_rows);
+        let comp = reads.competent_of(inside_rows);
+        let expression = (
+            &b.expression,
+            b.response_read(tissue).map(|y| (y, &comp[..])),
+        );
+        sink(
+            &StratumInputs::new(tissue, &stratum, expression, &b.method_inputs),
+            &row,
+        );
+    }
+    row
 }
+
+/// Where [`stratum_row`] hands what a stratum's field methods read, with
+/// its row.
+pub(super) type InputsSink<'s> = &'s mut dyn FnMut(&StratumInputs<'_>, &EffectRow);
 
 /// The receiver cell type of a scope's line: its type for a receiver type's
 /// line (`type:X`), else none.
