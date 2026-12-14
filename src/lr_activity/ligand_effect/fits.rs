@@ -173,6 +173,8 @@ type BaseKey = (u64, Option<usize>);
 #[derive(Default)]
 pub struct LigandShare {
     fits: Mutex<HashMap<BaseKey, Arc<Propensity>>>,
+    /// The thresholds the ligand's pairs read their effects at, as bits.
+    own_thresholds: Vec<u64>,
     /// Base propensities fitted, reuses not counted: the map alone would not
     /// show a base fitted twice.
     #[cfg(test)]
@@ -184,6 +186,30 @@ impl LigandShare {
     #[cfg(test)]
     pub fn fits(&self) -> usize {
         self.fitted.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A share whose pairs read their effects at `taus`.
+    pub fn with_own_thresholds(taus: impl IntoIterator<Item = f64>) -> Self {
+        Self {
+            own_thresholds: taus.into_iter().map(f64::to_bits).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Every propensity on the full design so far: its threshold, whether
+    /// a pair reads its effect there, and the fit.
+    pub fn full_design_fits(&self) -> Vec<(f64, bool, Arc<Propensity>)> {
+        let fits = self.fits.lock().expect("a share is not poisoned");
+        fits.iter()
+            .filter(|((_, step), _)| step.is_none())
+            .map(|(&(tau, _), p)| {
+                (
+                    f64::from_bits(tau),
+                    self.own_thresholds.contains(&tau),
+                    p.clone(),
+                )
+            })
+            .collect()
     }
 
     /// Give the share its propensity at threshold `tau` of `step`, fitted
@@ -238,10 +264,19 @@ fn pair_propensity(
 /// ligand and niche, and, under a stratum whose exposure contacts' count
 /// differs from the design's, that count, log and linear.
 pub(super) fn ligand_col_count(tissue: &Tissue) -> usize {
-    2 + super::confounders::CONTACT_COUNT_COLS
-        * usize::from(super::dose::counts_stratum_contacts(
-            tissue.community.as_ref(),
-        ))
+    ligand_col_names(tissue).len()
+}
+
+/// Each of a ligand's own propensity columns on `tissue`, in
+/// [`ligand_cols`]' order: its name and its index under that name.
+pub(super) fn ligand_col_names(tissue: &Tissue) -> Vec<(&'static str, usize)> {
+    let mut names = vec![("own ligand", 0), ("ligand niche", 0)];
+    if super::dose::counts_stratum_contacts(tissue.community.as_ref()) {
+        names.extend(
+            (0..super::confounders::CONTACT_COUNT_COLS).map(|i| ("stratum contact count", i)),
+        );
+    }
+    names
 }
 
 /// A ligand's own propensity columns at `exposure`: own ligand and niche,

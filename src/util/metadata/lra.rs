@@ -163,6 +163,9 @@ pub struct LraOptions {
     /// `--null-permutations`, when the null table was made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub null_permutations: Option<u32>,
+    /// `--propensity-coefficients`, when the propensity table was made.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub propensity_coefficients: bool,
     /// `--link-community`: the stage-1 link community whose contacts carry
     /// the exposure, and whose receivers alone are fitted; `None` for the
     /// marginal run.
@@ -294,6 +297,7 @@ impl Default for LraOptions {
             curve_quantiles: default_curve_quantiles(),
             tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
             null_permutations: None,
+            propensity_coefficients: false,
             link_community: None,
             cell_type_stratum: None,
             field_methods: None,

@@ -52,6 +52,9 @@ fn subset_args(manifest: &Path, prefix: &str, options: &LraOptions, only: &[Stri
     if let Some(k) = options.null_permutations {
         a["null_permutations"] = k.into();
     }
+    if options.propensity_coefficients {
+        a["propensity_coefficients"] = true.into();
+    }
     // SpatialDM's choices, as the table's field methods used them
     if let Some(f) = &options.field_methods {
         if let Some(l) = f.spatialdm_l_given {

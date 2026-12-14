@@ -129,6 +129,7 @@ mod pairs;
 pub mod pipeline;
 #[cfg(feature = "view")]
 pub mod potential_outcomes;
+mod propensity_coefficients;
 #[cfg(feature = "view")]
 pub mod propensity_curves;
 mod propensity_influence;
@@ -282,6 +283,10 @@ pub struct Settings<'a> {
     /// again into the null table ([`null_draws`]); 0 for none, and always
     /// for `lra-simulate`.
     pub null_permutations: u32,
+    /// `--propensity-coefficients`: write every ligand's propensity
+    /// coefficients beside the table ([`propensity_coefficients`]); always
+    /// off for `lra-simulate`.
+    pub propensity_coefficients: bool,
     /// `--spatialdm-l`, `--spatialdm-categories` and `--spatialdm-spots`
     /// ([`field_methods::FieldMethodOptions`]).
     pub field_methods: field_methods::FieldMethodOptions<'a>,
@@ -317,6 +322,7 @@ impl Settings<'_> {
             curve_quantiles: self.curve_quantiles.as_slice().to_vec(),
             tile_width: self.tile_width,
             null_permutations: (self.null_permutations > 0).then_some(self.null_permutations),
+            propensity_coefficients: self.propensity_coefficients,
             link_community: self.link_community,
             cell_type_stratum: self.cell_type_stratum.cloned(),
             // filled in by the run, which knows the length scale it used

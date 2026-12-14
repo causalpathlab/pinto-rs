@@ -97,7 +97,12 @@ pub(super) fn ligand_shares(
         .zip(counts)
         .map(|(g, c)| needs(prep, g, c))
         .collect();
-    let shares: Vec<LigandShare> = groups.iter().map(|_| LigandShare::default()).collect();
+    let shares: Vec<LigandShare> = needs
+        .iter()
+        .map(|n| {
+            LigandShare::with_own_thresholds(n.exposures[..n.own_thresholds].iter().map(|x| x.tau))
+        })
+        .collect();
     let steps: Vec<(DesignView<'_>, usize)> = match sensitivity.steps {
         true => (tissue.steps.iter().enumerate())
             .map(|(k, s)| (s.design.view(&tissue.design), k))

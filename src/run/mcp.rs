@@ -1021,6 +1021,7 @@ fn specs(cli: &clap::Command) -> Vec<ToolSpec> {
                     "n_permutations": lra("n_permutations", json!({"type": "integer", "minimum": 1})),
                     "min_gene_count": lra("min_gene_count", json!({"type": "number"})),
                     "null_permutations": lra("null_permutations", json!({"type": "integer", "minimum": 1})),
+                    "propensity_coefficients": lra("propensity_coefficients", json!({"type": "boolean"})),
                     "cluster_shards": {"type": "integer", "minimum": 1, "description": "Run nothing here: write {out}.lra.cluster.json, a legume benchmark spec running this call as that many shards (--shard) on a cluster and merging them, and reply with the legume-mcp calls that run it (benchmark_plan, benchmark_start, benchmark_status)"},
                     "background": background(),
                 },

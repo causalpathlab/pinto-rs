@@ -4,14 +4,14 @@
 /// contact-effect table `table`, the full one or a subset's:
 /// `{table without .parquet}.thresholds.parquet`.
 pub fn thresholds_beside(table: &str) -> String {
-    beside(table, "thresholds")
+    beside(table, THRESHOLDS)
 }
 
 /// [`thresholds_beside`] as runs before 0.17.31 named it,
 /// `{table without .parquet}.curve.parquet`: read, never written (and
 /// removed when its table is written again).
 pub fn curve_beside(table: &str) -> String {
-    beside(table, "curve")
+    beside(table, CURVE)
 }
 
 /// The tables older runs wrote beside `table` and this one does not: the
@@ -19,7 +19,7 @@ pub fn curve_beside(table: &str) -> String {
 /// `--marginal-baselines` (before 0.17.44), removed when `table` is written
 /// again so none is read as its.
 pub fn retired_beside(table: &str) -> [String; 2] {
-    [curve_beside(table), beside(table, "celltype")]
+    [curve_beside(table), beside(table, CELL_TYPE)]
 }
 
 /// The thresholds table beside `table` as it is on disk: [`thresholds_beside`],
@@ -35,7 +35,32 @@ pub fn existing_thresholds_beside(table: &str) -> Option<String> {
 /// The null draws' estimates (`--null-permutations`) beside the
 /// contact-effect table `table`: `{table without .parquet}.null.parquet`.
 pub fn null_beside(table: &str) -> String {
-    beside(table, "null")
+    beside(table, NULL)
+}
+
+/// Every ligand's propensity coefficients (`--propensity-coefficients`)
+/// beside the contact-effect table `table`:
+/// `{table without .parquet}.propensity.parquet`.
+pub fn propensity_beside(table: &str) -> String {
+    beside(table, PROPENSITY)
+}
+
+/// What every table written beside a contact-effect table, now or by an
+/// older run, is named by after the table's name: none of them is an
+/// effect table.
+const BESIDE_TABLES: [&str; 5] = [THRESHOLDS, CURVE, NULL, PROPENSITY, CELL_TYPE];
+const THRESHOLDS: &str = "thresholds";
+const CURVE: &str = "curve";
+const NULL: &str = "null";
+const PROPENSITY: &str = "propensity";
+const CELL_TYPE: &str = "celltype";
+
+/// Whether `path` is a table beside a contact-effect table
+/// ([`BESIDE_TABLES`]).
+pub fn is_beside_table(path: &str) -> bool {
+    path.strip_suffix(".parquet")
+        .and_then(|p| p.rsplit_once('.'))
+        .is_some_and(|(_, what)| BESIDE_TABLES.contains(&what))
 }
 
 /// `{table without .parquet}.{what}.parquet`.

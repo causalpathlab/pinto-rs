@@ -17,6 +17,7 @@
 //! local fdr over every pair, recording them in the run's manifest.
 
 use super::null_draws::NullRow;
+use super::propensity_coefficients::PropensityCoefficients;
 use super::reference::hex;
 use super::rows::EffectRow;
 use crate::util::metadata::LraOptions;
@@ -25,7 +26,7 @@ use sha2::Digest;
 use std::path::PathBuf;
 
 /// The shard file's layout; a merge refuses any other.
-pub const FORMAT: u32 = 4;
+pub const FORMAT: u32 = 5;
 
 /// Shard `index` (0-based) of `count`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +212,8 @@ pub struct ShardFile {
     /// Each of the shard's pairs: its place in the full list, and its table
     /// lines before [`super::report::report`], every method on each.
     pub pairs: Vec<ShardPair>,
+    /// With `--propensity-coefficients`, its ligands' propensity fits.
+    pub propensity: Option<PropensityCoefficients>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -446,6 +449,9 @@ pub struct Merged {
     pub rows: Vec<EffectRow>,
     /// With `--null-permutations`, every pair's null rows.
     pub null: Option<Vec<NullRow>>,
+    /// With `--propensity-coefficients`, every ligand's propensity fits,
+    /// each once.
+    pub propensity: Option<PropensityCoefficients>,
 }
 
 /// [`read_set`]'s files as one `pinto lra` run.
@@ -462,7 +468,13 @@ pub fn merge_lra(files: Vec<Contents>) -> anyhow::Result<Merged> {
         .collect::<anyhow::Result<_>>()?;
     let run_key = files[0].header.run_key.clone();
     let record = files[0].record.clone();
-    let mut pairs: Vec<ShardPair> = files.into_iter().flat_map(|f| f.pairs).collect();
+    // one run key, so every shard was asked for the coefficients or none
+    let mut propensity = Vec::new();
+    let mut pairs: Vec<ShardPair> = Vec::new();
+    for f in files {
+        propensity.extend(f.propensity);
+        pairs.extend(f.pairs);
+    }
     pairs.sort_by_key(|p| p.index);
     anyhow::ensure!(
         pairs.len() == record.n_all && pairs.iter().enumerate().all(|(k, p)| p.index == k),
@@ -475,12 +487,16 @@ pub fn merge_lra(files: Vec<Contents>) -> anyhow::Result<Merged> {
         .options
         .null_permutations
         .map(|_| pairs.iter_mut().flat_map(|p| p.null.drain(..)).collect());
+    let propensity = (record.options.propensity_coefficients)
+        .then(|| PropensityCoefficients::merge(propensity))
+        .transpose()?;
     Ok(Merged {
         run_key,
         record,
         count,
         rows,
         null,
+        propensity,
     })
 }
 

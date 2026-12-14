@@ -717,6 +717,30 @@ estimate, as the table does. Each draw costs about one more run's fits:
 what the null table does not hold (the field methods, `marginal_cor`, the
 sensitivity fits and the threshold–response curve) is not read on a draw.
 
+`--propensity-coefficients` writes what each ligand's propensity of
+exposure is fitted on to `{table}.propensity.parquet` beside the table (for
+a link community, `{out}.lra.link-community-K.propensity.parquet`): one row
+per ligand, exposure threshold `tau`, fold and column of the full design's
+fit (the adjustment steps' fits are not written). `own_threshold` is 1 where
+a pair of the ligand reads its effect at `tau`, 0 for a point of the
+threshold–response curve alone. `group` names the column's confounder group
+(`intercept`, `section`, `smooth@<scale>`, `identity`, `neighbour identity`,
+`cell type`, `neighbour cell type`, `region`, `depth`, `contact count`) or
+the ligand's own columns (`own ligand`, `ligand niche`, and where a link
+community's exposure contacts differ from the tissue's, `stratum contact
+count`), and `index` the column within it. `coefficient` is the fold's
+logistic ridge coefficient on the standardized scale (each column centred
+and scaled over the tissue's receivers, the intercept as is): the change in
+log-odds of exposure per standard deviation of the column, the others held,
+shrunk by the ridge. The fit stops at a propensity's tolerance, so a
+coefficient moves by up to a few thousandths between fits that agree on
+every propensity. Pairs whose ligands name one gene otherwise share its
+fits, written under each name. A sharded run's shards each keep their
+ligands' fits and
+`pinto lra merge` writes the table, a fit two shards both made once; a
+merge refuses shards of which only some were run with the flag (the flag
+is part of the run's recorded options).
+
 ### `lra-simulate`: power and calibration check
 
 Can this tissue detect ligand effects of a given size, and does the
@@ -1814,7 +1838,7 @@ flag's short help, and a flag hidden from `--help` is in no tool's schema nor in
 | `run_predict` | `pinto apply predict` as a recorded job: on an lc model, held-out pairs scored by count thinning or `ablate-features`, beside the training null, a pooled K=1 profile and the ceiling; returns the manifest's `holdout` block when run to its end |
 | `run_region` | the cells of a run inside a polygon (world coordinates as `view_map` shows them, or a GeoJSON file in section coordinates) written as `{out}.cells.txt` for `run_fit`'s `mask-cells` |
 | `run_compare` | `pinto compare` on two runs (prefix or `.pinto.json`): ARI, NMI, a Hungarian community matching with each pair's Jaccard, and A's communities that vanish, split or merge in B (partners hold ≥ `tau` of a community's cells); writes `{out}.compare.json` and `{out}.contingency.parquet`. With `paired: true`, two models' `run_predict` scores on the same held-out cells, tested over donors (`{out}.paired.json`) |
-| `run_lra` | `pinto lra --from <run>` as a recorded job, or `pinto lra` on `data_files` with `coord_files` (`batch_files`, `knn_spatial`): `method` (contact-effect, coexpression-test, coexpression-scores), `out`, `lr_pairs`, `targets`, `species`, `seed`, `only`, `link_community` with `min_receivers`, `coord_column_names` (with data files), `shard` (`I/N`: only shard I of the pairs, to `{out}.lra.shard-I-of-N.cbor`, no table; each shard its own job, e.g. a Slurm array task, then `run_lra_merge`), `cluster_shards` (`N`: runs nothing; writes `{out}.lra.cluster.json`, a legume benchmark spec of the N shards and their merge, and replies with the legume-mcp `benchmark_plan`, `benchmark_start` and `benchmark_status` calls that run it on a cluster), `null_permutations` (`--null-permutations`, also writing `{out}.lra.null.parquet`, slot `lra.null`), and for the link-community co-expression methods (coexpression-test, coexpression-scores) `n_permutations` and `min_gene_count`; writes `{out}.lra.parquet` and `{out}.lra.thresholds.parquet` (slots `lra.table` and `lra.thresholds` in the run's manifest; with `only`, `{out}.lra.only-<tag>.parquet` under `lra.subsets`, co-expression's lfdr fitted within the subset) and replies with how many pairs have an estimate by the estimator it names (`estimate`: `effect_outcome`, read first unless the reader chooses another; none above another) and those with its smallest p (percent change with its 95% CI, p) and, when the tissue has no power check yet, `run_lra_simulate` as the next call (with the same `lr_pairs`, `targets` and `species`); called again on a finished `out`, it reads the tables back, and refuses a call whose options differ from those the manifest records for them |
+| `run_lra` | `pinto lra --from <run>` as a recorded job, or `pinto lra` on `data_files` with `coord_files` (`batch_files`, `knn_spatial`): `method` (contact-effect, coexpression-test, coexpression-scores), `out`, `lr_pairs`, `targets`, `species`, `seed`, `only`, `link_community` with `min_receivers`, `coord_column_names` (with data files), `shard` (`I/N`: only shard I of the pairs, to `{out}.lra.shard-I-of-N.cbor`, no table; each shard its own job, e.g. a Slurm array task, then `run_lra_merge`), `cluster_shards` (`N`: runs nothing; writes `{out}.lra.cluster.json`, a legume benchmark spec of the N shards and their merge, and replies with the legume-mcp `benchmark_plan`, `benchmark_start` and `benchmark_status` calls that run it on a cluster), `null_permutations` (`--null-permutations`, also writing `{out}.lra.null.parquet`, slot `lra.null`), `propensity_coefficients` (`--propensity-coefficients`, also writing `{out}.lra.propensity.parquet`), and for the link-community co-expression methods (coexpression-test, coexpression-scores) `n_permutations` and `min_gene_count`; writes `{out}.lra.parquet` and `{out}.lra.thresholds.parquet` (slots `lra.table` and `lra.thresholds` in the run's manifest; with `only`, `{out}.lra.only-<tag>.parquet` under `lra.subsets`, co-expression's lfdr fitted within the subset) and replies with how many pairs have an estimate by the estimator it names (`estimate`: `effect_outcome`, read first unless the reader chooses another; none above another) and those with its smallest p (percent change with its 95% CI, p) and, when the tissue has no power check yet, `run_lra_simulate` as the next call (with the same `lr_pairs`, `targets` and `species`); called again on a finished `out`, it reads the tables back, and refuses a call whose options differ from those the manifest records for them |
 | `run_lra_link_communities` | `pinto lra link-communities` in the call: the run's link communities with their links and receivers, and `fitted`, whether `run_lra` with `link_community` fits each (`min_receivers`); writes nothing |
 | `run_lra_merge` | `pinto lra merge` as a recorded job: `shards` (every `{out}.lra.shard-I-of-N.cbor` of one `run_lra` run with `shard`, in any order) and `out`; writes the tables a run without `shard` writes, its p-values and co-expression's local fdr over every pair, recorded in the run's manifest, and replies as `run_lra` does; called again on a finished `out`, it reads the tables back |
 | `run_lra_simulate` | `pinto lra simulate --from <run>` as a recorded job, or on `data_files` with `coord_files` (`batch_files`, `knn_spatial`): `out`, `species`, `seed`; writes `{out}.lra-simulate.parquet` (slot `lra.simulate`) and replies with numbers only: per scenario its runs and the share with an estimate, and under an effect planted in groups each group's runs, mean estimate and mean truth by role; every run's estimates, SEs, p values and truths are in the tables. `one`, `set`, `pairs` and `null_pairs` run one scenario instead (`--one`, `--set`, `--pairs`, `--null-pairs`): the table with its `planted` label and p columns, then `{out}.lra-simulate.json`, nothing recorded in the manifest |

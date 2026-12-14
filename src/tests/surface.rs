@@ -43,7 +43,7 @@ fn each_command_s_help_shows_a_short_list_of_flags() {
         ("apply predict", 23),
         ("apply impute", 21),
         ("apply propensity", 11),
-        ("lra", 30),
+        ("lra", 31),
         ("lra simulate", 37),
         ("sim new", 10),
         ("sim score-by-set", 8),

@@ -37,10 +37,9 @@ pub fn are_tables(inputs: &[String]) -> bool {
 /// `….lra[.only-TAG].parquet`; an error for any other table (a curve).
 fn link_community_of_table(path: &str) -> anyhow::Result<String> {
     anyhow::ensure!(
-        ![".thresholds.parquet", ".curve.parquet", ".null.parquet",]
-            .iter()
-            .any(|s| path.ends_with(s)),
-        "{path}: a curve or null table, not an effect table"
+        !super::is_beside_table(path),
+        "{path}: a table beside an effect table (thresholds, curve, null draws or \
+         propensity coefficients), not an effect table"
     );
     if let Some(k) = super::super::link_community_scope::link_community_in_name(path) {
         return Ok(k.to_string());
