@@ -115,6 +115,9 @@ impl crate::util::metadata::LraOptions {
         if let Some(k) = self.null_permutations {
             argv.push(flag_value("--null-permutations", k));
         }
+        if self.propensity_coefficients {
+            argv.push("--propensity-coefficients".into());
+        }
         let field = self.field_methods.as_ref();
         if field.is_some_and(|f| !f.spatialdm_single_cell) {
             argv.push("--spatialdm-spots".into());

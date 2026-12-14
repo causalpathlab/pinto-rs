@@ -3,6 +3,9 @@
 use super::columns::Columns;
 use crate::lr_activity::ligand_effect::field_methods::{FieldMethodsRead, METHOD_COLUMNS};
 use crate::lr_activity::ligand_effect::null_draws::NullRow;
+use crate::lr_activity::ligand_effect::propensity_coefficients::{
+    PropensityCoefficients, PropensityFit,
+};
 use crate::lr_activity::ligand_effect::rows::{CurvePoint, EffectRow};
 use crate::lr_activity::ligand_effect::simulate::{GroupKind, SimRow, StratumRead};
 
@@ -574,4 +577,27 @@ fn sim_columns<'r>(
         GroupKind::LinkCommunity.reads(r).count()
     });
     c
+}
+
+/// `{table}.propensity.parquet` (`--propensity-coefficients`): one row per
+/// coefficient of every ligand's propensity fit on the full design, in the
+/// fits' order ([`PropensityCoefficients`]): `ligand`, the exposure
+/// threshold `tau`, `own_threshold` (1 where a pair of the ligand reads its
+/// effect at `tau`), `fold`, the column's `group` and `index` within it, and
+/// the `coefficient` on the standardized scale.
+pub fn write_propensity(path: &str, p: &PropensityCoefficients) -> anyhow::Result<()> {
+    let rows: Vec<(&PropensityFit, usize)> = p
+        .fits
+        .iter()
+        .flat_map(|f| (0..f.coef.len()).map(move |c| (f, c)))
+        .collect();
+    Columns::new(&rows)
+        .s("ligand", |(f, _)| &f.ligand)
+        .f("tau", |(f, _)| f.tau)
+        .i("own_threshold", |(f, _)| usize::from(f.own_threshold))
+        .i("fold", |(f, _)| f.fold)
+        .s("group", |&(_, c)| &p.columns[c].0)
+        .i("index", |&(_, c)| p.columns[c].1)
+        .d("coefficient", |&(f, c)| f.coef[c])
+        .write(path)
 }

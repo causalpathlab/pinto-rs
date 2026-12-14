@@ -11,6 +11,7 @@ use super::null_draws::NullRow;
 use super::options::EffectOpts;
 use super::overlap::NuisanceOpts;
 use super::pairs::{pair_genes, reference_pairs, scarcest_subunit, signalling_genes, Pair};
+use super::propensity_coefficients::{self, PropensityCoefficients};
 use super::shard::{self, TableRecord};
 use super::simulate::{self, default_grid, simulate, SimBase, SimShared};
 use super::tissue::{identity_bins, Tissue, TissueInputs, TissueOpts};
@@ -439,21 +440,15 @@ fn ligands_at_once(prep: &Prepared, ligands: usize) -> usize {
 /// ([`ligand_chunks`]): every propensity a chunk's pairs will read is
 /// fitted first, all its ligands together ([`ligand_shares`]), then its
 /// pairs run, one ligand's after another on one worker, ligands side by
-/// side. Each pair's index with its rows.
-/// One ligand of a chunk as its worker reads it: its pairs, its counts and
-/// its share of propensities.
-struct LigandWork<'a> {
-    group: &'a Vec<usize>,
-    lig: &'a [f64],
-    share: &'a LigandShare,
-}
-
+/// side, and `after_chunk` reads the chunk's ligands before their shares
+/// are dropped. Each pair's index with its rows.
 fn estimate_in_chunks(
     prep: &Prepared,
     groups: &[Vec<usize>],
     counts: impl Fn(&[usize]) -> Vec<f64> + Sync,
     lines: LinesFor,
     pb: &Progress,
+    mut after_chunk: impl FnMut(&[LigandWork<'_>]) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<(usize, Vec<rows::EffectRow>)>> {
     let concurrent = ligands_at_once(prep, groups.len());
     let mut by_pair = Vec::with_capacity(prep.pairs.len());
@@ -479,8 +474,17 @@ fn estimate_in_chunks(
                     .collect()
             },
         ));
+        after_chunk(&work)?;
     }
     Ok(by_pair)
+}
+
+/// One ligand of a chunk as its worker reads it: its pairs, its counts and
+/// its share of propensities.
+struct LigandWork<'a> {
+    group: &'a Vec<usize>,
+    lig: &'a [f64],
+    share: &'a LigandShare,
 }
 
 /// The pairs grouped by ligand (its genes, so a complex is one ligand), each
@@ -488,6 +492,20 @@ fn estimate_in_chunks(
 fn ligand_groups(pairs: &[Pair]) -> Vec<Vec<usize>> {
     use crate::util::ablation::{dense_ids, group};
     group(&dense_ids(pairs.iter().map(|p| p.ligand_genes.as_slice())))
+}
+
+/// The ligand names of the pairs `group` (indices into `pairs`, one
+/// ligand's), each once, in pair order: pairs naming one gene by other
+/// names share its propensities.
+pub(super) fn ligand_names<'p>(pairs: &'p [Pair], group: &[usize]) -> Vec<&'p str> {
+    let mut names: Vec<&str> = Vec::new();
+    for &k in group {
+        let name = &*pairs[k].ligand;
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// One pair's rows on the ligand counts `lig` (its own, or a null draw's),
@@ -525,8 +543,12 @@ fn estimate_one(
 /// ([`ligand_chunks`]): every propensity a chunk's pairs will read is
 /// fitted first, all ligands together ([`super::ligand_propensities`]), then
 /// the pairs run, one ligand's after another on one worker, ligands side by
-/// side.
-fn estimate_pairs(prep: &Prepared) -> anyhow::Result<Vec<Vec<rows::EffectRow>>> {
+/// side. With `coefficients`, every ligand's propensity fits on the full
+/// design beside them ([`PropensityCoefficients`]).
+fn estimate_pairs(
+    prep: &Prepared,
+    coefficients: bool,
+) -> anyhow::Result<(Vec<Vec<rows::EffectRow>>, Option<PropensityCoefficients>)> {
     let pb = Progress::new(prep.pairs.len(), "ligand-receptor pairs");
     // Largest first, so a ligand with many pairs does not start last and
     // set the finishing time; the rows are put back in pair order below.
@@ -538,7 +560,26 @@ fn estimate_pairs(prep: &Prepared) -> anyhow::Result<Vec<Vec<rows::EffectRow>>> 
     }
     let t_pairs = std::time::Instant::now();
     let real = |group: &[usize]| prep.ligand_counts(&prep.pairs[group[0]]);
-    let mut by_pair = estimate_in_chunks(prep, &groups, real, LinesFor::ContactEffectTable, &pb)?;
+    let mut propensity = coefficients.then(|| {
+        let tissue = &prep.tissue;
+        PropensityCoefficients::new(propensity_coefficients::columns(
+            &tissue.groups,
+            &super::fits::ligand_col_names(tissue),
+        ))
+    });
+    // after the pairs, so a fit one of them made on first use is kept too
+    let keep = |work: &[LigandWork<'_>]| {
+        if let Some(c) = propensity.as_mut() {
+            for w in work {
+                for ligand in ligand_names(&prep.pairs, w.group) {
+                    c.add(ligand, w.share)?;
+                }
+            }
+        }
+        Ok(())
+    };
+    let mut by_pair =
+        estimate_in_chunks(prep, &groups, real, LinesFor::ContactEffectTable, &pb, keep)?;
     by_pair.sort_by_key(|(k, _)| *k);
     let rows: Vec<Vec<rows::EffectRow>> = by_pair.into_iter().map(|(_, r)| r).collect();
     pb.finish();
@@ -549,7 +590,7 @@ fn estimate_pairs(prep: &Prepared) -> anyhow::Result<Vec<Vec<rows::EffectRow>>> 
         t_pairs.elapsed().as_secs_f64(),
         timing::summary()
     );
-    Ok(rows)
+    Ok((rows, propensity.map(PropensityCoefficients::settled)))
 }
 
 /// What the run's tables are recorded with ([`shard::TableRecord`]).
@@ -625,7 +666,7 @@ fn write_tables(
     record: &TableRecord,
     n_pairs: usize,
     rows: &[rows::EffectRow],
-    null: Option<&[NullRow]>,
+    outputs: &Outputs,
 ) -> anyhow::Result<(String, String)> {
     let link_community = record.options.link_community;
     let stratum = record.cell_type_stratum.as_ref();
@@ -646,22 +687,40 @@ fn write_tables(
         crate::util::staging::remove_file_if_present(retired)?;
     }
     let null_path = output::null_beside(&path);
-    match null {
-        Some(null) => {
-            output::write_null(&null_path, null)?;
-            info!(
-                target: LOG_TARGET,
-                "Wrote {} null estimates to {}",
-                null.len(),
-                crate::util::staging::final_str(&null_path)
-            );
-        }
-        // an earlier run's null draws are not this table's
-        None => crate::util::staging::remove_file_if_present(&null_path)?,
-    }
-    let null = null.map(|_| null_path.as_str());
+    write_or_remove(&null_path, outputs.null.as_deref(), |path, null| {
+        output::write_null(path, null)?;
+        Ok(format!("{} null estimates", null.len()))
+    })?;
+    let propensity_path = output::propensity_beside(&path);
+    write_or_remove(&propensity_path, outputs.propensity.as_ref(), |path, p| {
+        output::write_propensity(path, p)?;
+        Ok(format!("{} propensity fits' coefficients", p.fits.len()))
+    })?;
+    let null = outputs.null.as_ref().map(|_| null_path.as_str());
     record_tables(record, only, n_pairs, &path, &thresholds_path, null)?;
     Ok((path, q_scope))
+}
+
+/// A table beside the effect table at `path`: `write` it from `what` when
+/// the run made it, saying what it wrote, else remove an earlier run's,
+/// which is not this table's.
+fn write_or_remove<T: ?Sized>(
+    path: &str,
+    what: Option<&T>,
+    write: impl FnOnce(&str, &T) -> anyhow::Result<String>,
+) -> anyhow::Result<()> {
+    match what {
+        Some(what) => {
+            let wrote = write(path, what)?;
+            info!(
+                target: LOG_TARGET,
+                "Wrote {wrote} to {}",
+                crate::util::staging::final_str(path)
+            );
+            Ok(())
+        }
+        None => Ok(crate::util::staging::remove_file_if_present(path)?),
+    }
 }
 
 /// The lines a run ends with.
@@ -692,6 +751,7 @@ fn write_shard(
     prep: &Prepared,
     by_pair: Vec<Vec<rows::EffectRow>>,
     mut null: Option<Vec<Vec<NullRow>>>,
+    propensity: Option<PropensityCoefficients>,
 ) -> anyhow::Result<()> {
     let record = table_record(a, prep);
     let names = prep.all_names.iter().map(|(l, r)| (&**l, &**r));
@@ -713,6 +773,7 @@ fn write_shard(
         header: shard::Header::new(s, run_key),
         record,
         pairs,
+        propensity,
     }));
     let path = super::link_community_scope::shard_path(a.out, s, a.link_community);
     shard::write(&path, &file)?;
@@ -733,18 +794,27 @@ pub fn run(inp: &RunInputs<'_>) -> anyhow::Result<()> {
 /// (its tissue under `inp`'s link community, if any).
 pub(super) fn run_prepared(inp: &RunInputs<'_>, prep: &Prepared) -> anyhow::Result<()> {
     let a = &inp.settings;
-    let by_pair = estimate_pairs(prep)?;
+    let (by_pair, propensity) = estimate_pairs(prep, a.propensity_coefficients)?;
     let null = (a.null_permutations > 0)
         .then(|| null::estimate_null_draws(prep, a.null_permutations, a.seed))
         .transpose()?;
     if let Some(s) = a.shard {
-        return write_shard(a, s, prep, by_pair, null);
+        return write_shard(a, s, prep, by_pair, null, propensity);
     }
     let record = table_record(a, prep);
     let rows = by_pair.into_iter().flatten().collect();
     let null = null.map(|n| n.into_iter().flatten().collect());
-    finish(a.out, a.only, &record, prep.pairs.len(), rows, null)?;
+    let outputs = Outputs { null, propensity };
+    finish(a.out, a.only, &record, prep.pairs.len(), rows, outputs)?;
     Ok(())
+}
+
+/// What a run writes beside its table when asked: the null draws'
+/// estimates (`--null-permutations`) and the propensity coefficients
+/// (`--propensity-coefficients`).
+struct Outputs {
+    null: Option<Vec<NullRow>>,
+    propensity: Option<PropensityCoefficients>,
 }
 
 /// Every estimated pair's `rows` (`n_pairs` pairs) judged across pairs
@@ -757,10 +827,10 @@ fn finish(
     record: &TableRecord,
     n_pairs: usize,
     mut rows: Vec<rows::EffectRow>,
-    null: Option<Vec<NullRow>>,
+    outputs: Outputs,
 ) -> anyhow::Result<String> {
     report::report(&mut rows, INTERNALS.min_arm);
-    let (path, q_scope) = write_tables(out, only, record, n_pairs, &rows, null.as_deref())?;
+    let (path, q_scope) = write_tables(out, only, record, n_pairs, &rows, &outputs)?;
     // a cell-type stratum ends in the run's by-cell-type summary
     if record.cell_type_stratum.is_none() {
         print_run_summary(&record.manifest, only, &rows, &path, &q_scope);
@@ -801,6 +871,7 @@ pub fn merge(shards: &[String], out: &str) -> anyhow::Result<()> {
         count,
         rows,
         null,
+        propensity,
     } = shard::merge_lra(files)?;
     if !record.from_run {
         // a run on data files: the merge's own manifest, as the shards' own
@@ -812,7 +883,14 @@ pub fn merge(shards: &[String], out: &str) -> anyhow::Result<()> {
         record.n_all,
         rows.len()
     );
-    finish(out, &[], &record, record.n_all, rows, null)?;
+    finish(
+        out,
+        &[],
+        &record,
+        record.n_all,
+        rows,
+        Outputs { null, propensity },
+    )?;
     // which shards made these tables, for a later call to check, and their
     // options, for a viewer the manifest's record never reaches
     let text = serde_json::to_string_pretty(&serde_json::json!({

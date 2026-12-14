@@ -24,6 +24,7 @@ mod planted_cell_type;
 mod planted_community;
 #[cfg(feature = "view")]
 mod potential_outcomes;
+mod propensity_coefficients;
 #[cfg(feature = "view")]
 mod propensity_curves;
 mod propensity_influence;
@@ -186,6 +187,18 @@ pub(super) fn rows_of(mask: &[bool]) -> Vec<u32> {
     (0..mask.len() as u32)
         .filter(|&i| mask[i as usize])
         .collect()
+}
+
+/// A `pinto lra` run's manifest in `dir`, recording nothing yet.
+pub(super) fn manifest_in(dir: &std::path::Path) -> std::path::PathBuf {
+    let manifest = dir.join("run.pinto.json");
+    crate::util::metadata::PintoMetadata {
+        command: "lra".into(),
+        ..Default::default()
+    }
+    .write(&manifest)
+    .unwrap();
+    manifest
 }
 
 /// `{out}.lra.parquet`, the marginal run's contact-effect table.

@@ -292,11 +292,24 @@ fn collecting_tables_adds_their_link_community() {
     let path = collect_link_community_tables(&[subset], &at("x")).unwrap();
     let (labels, _) = read_table_columns(&path, &["link_community"], &[]).unwrap();
     assert_eq!(&*labels[0][0], "3");
-    // nor a thresholds table, nor an older run's curve table
-    for name in ["run.lra.thresholds.parquet", "run.lra.curve.parquet"] {
+    // nor any table beside one: thresholds, an older run's curve, null
+    // draws, propensity coefficients, of the marginal run or a community
+    for name in [
+        "run.lra.thresholds.parquet",
+        "run.lra.curve.parquet",
+        "run.lra.null.parquet",
+        "run.lra.propensity.parquet",
+        "run.lra.celltype.parquet",
+        "run.lra.link-community-3.thresholds.parquet",
+        "run.lra.link-community-3.null.parquet",
+        "run.lra.link-community-3.propensity.parquet",
+    ] {
         let beside = at(name);
         write(&beside, &["L1:R1"], &[0.2]);
-        assert!(collect_link_community_tables(&[beside], &at("y")).is_err());
+        assert!(
+            collect_link_community_tables(&[beside], &at("y")).is_err(),
+            "{name}"
+        );
     }
 }
 

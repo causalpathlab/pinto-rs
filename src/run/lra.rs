@@ -145,6 +145,9 @@ lra_tool_args!(LraToolArgs {
     /// `--null-permutations`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub null_permutations: Option<u32>,
+    /// `--propensity-coefficients`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub propensity_coefficients: bool,
     /// Write the call as this many shards in a legume benchmark spec
     /// ([`super::lra_cluster`]) instead of running it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,6 +229,9 @@ impl LraToolArgs {
         let contact_effect = method == LraMethod::ContactEffect;
         if self.null_permutations.unwrap_or(0) > 0 && contact_effect {
             made.push(output::null_beside(&table).into());
+        }
+        if self.propensity_coefficients && contact_effect {
+            made.push(output::propensity_beside(&table).into());
         }
         made
     }
@@ -320,6 +326,7 @@ impl LraToolArgs {
             tile_width: self.tile_width.unwrap_or(d.tile_width),
             link_community: self.link_community,
             null_permutations: self.null_permutations.filter(|&k| k > 0),
+            propensity_coefficients: self.propensity_coefficients,
             ..d
         }
     }

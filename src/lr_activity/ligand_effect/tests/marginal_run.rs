@@ -217,6 +217,7 @@ pub(super) fn with_test_tissue_inputs<R>(
                 abf_prior_scale: crate::lr_activity::ligand_effect::ABF_PRIOR_SCALE,
                 curve_quantiles: Default::default(),
                 null_permutations,
+                propensity_coefficients: false,
                 // both forms, so every test reads the published methods
                 // and their response form alike
                 field_methods: crate::lr_activity::ligand_effect::FieldMethodOptions {

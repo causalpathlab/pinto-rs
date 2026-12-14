@@ -482,6 +482,27 @@ pub struct SrtLrActivityArgs {
     )]
     pub null_permutations: u32,
 
+    #[arg(
+        long,
+        help = "Also write every ligand's propensity coefficients beside the table",
+        long_help = "Also write the coefficients of every ligand's propensity of exposure\n\
+                     to {table}.propensity.parquet beside the table: one row per ligand,\n\
+                     exposure threshold `tau`, fold and design column. `own_threshold` is\n\
+                     1 where a pair of the ligand reads its effect at `tau` (0 for a point\n\
+                     of the threshold-response curve alone); `group` names the column's\n\
+                     confounder group (intercept, section, smooth@<scale>, identity,\n\
+                     neighbour identity, cell type, neighbour cell type, region, depth,\n\
+                     contact count) or the ligand's own column (own ligand, ligand niche,\n\
+                     and under a link community its own contact count, stratum contact\n\
+                     count), `index` the column within it. `coefficient` is the fold's\n\
+                     logistic ridge coefficient on the standardized scale: the change in\n\
+                     log-odds of exposure per standard deviation of the column, given\n\
+                     the others. The full design's fits only, not the adjustment steps'.\n\
+                     With --shard, each shard keeps its own and `pinto lra merge` writes\n\
+                     the table. Off by default."
+    )]
+    pub propensity_coefficients: bool,
+
     // * The link-community co-expression methods (--method coexpression-test,
     // coexpression-scores)
     #[arg(

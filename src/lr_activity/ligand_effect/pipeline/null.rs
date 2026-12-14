@@ -32,7 +32,9 @@ pub(super) fn estimate_null_draws(
             let seed_of_draw = draw_seed(seed, &first.ligand, draw);
             permuted_within_strata(&prep.tissue, &prep.ligand_counts(first), seed_of_draw)
         };
-        for (k, effect) in estimate_in_chunks(prep, &groups, permuted, LinesFor::NullDraw, &pb)? {
+        for (k, effect) in
+            estimate_in_chunks(prep, &groups, permuted, LinesFor::NullDraw, &pb, |_| Ok(()))?
+        {
             rows[k].extend(null_rows(&effect, draw));
         }
     }

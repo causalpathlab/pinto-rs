@@ -10,9 +10,8 @@ use super::super::output::thresholds_beside;
 use super::super::pipeline::{merge, run};
 use super::super::shard::Shard;
 use super::super::RunInputs;
-use super::lra_path;
 use super::marginal_run::{with_test_tissue_inputs, TestRunChoices};
-use crate::util::metadata::PintoMetadata;
+use super::{lra_path, manifest_in};
 use std::path::Path;
 
 /// `pinto lra` on the test tissue into `out` with `quantiles` (the default
@@ -38,17 +37,6 @@ fn run_with(
         }
         run(&RunInputs { settings, ..*inp })
     })
-}
-
-fn manifest_in(dir: &Path) -> std::path::PathBuf {
-    let manifest = dir.join("run.pinto.json");
-    PintoMetadata {
-        command: "lra".into(),
-        ..Default::default()
-    }
-    .write(&manifest)
-    .unwrap();
-    manifest
 }
 
 #[test]

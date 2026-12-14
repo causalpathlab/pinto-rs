@@ -87,6 +87,9 @@ pub struct Tissue {
     pub second: Vec<Vec<u32>>,
     pub cf: CrossFit,
     pub design: Design,
+    /// The design's confounder groups, each its columns, in order
+    /// ([`confounders::build`]).
+    pub groups: Vec<Group>,
     /// Nested adjustment steps, coarsest first, all short of the full
     /// design: section, spatial, identity.
     pub steps: Vec<AdjustmentStep>,
@@ -364,6 +367,7 @@ impl Tissue {
             second,
             cf,
             design,
+            groups,
             steps,
             size_factor,
             identity_bin,

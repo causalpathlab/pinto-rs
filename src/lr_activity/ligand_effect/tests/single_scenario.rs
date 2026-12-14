@@ -194,6 +194,7 @@ impl Fixture {
                 curve_quantiles: Default::default(),
                 tile_width: crate::lr_activity::ligand_effect::TILE_WIDTH,
                 null_permutations: 0,
+                propensity_coefficients: false,
                 // both forms, so every test reads the published methods
                 // and their response form alike
                 field_methods: crate::lr_activity::ligand_effect::FieldMethodOptions {
